@@ -1,0 +1,7 @@
+# What the gate asks of you
+
+The gate that judges this step refuses the card without the evidence below. Put each on the card with attach_evidence (a file you wrote under /outbox/evidence/) or do it with your tools, as each line says. The word in brackets ends each line and names its kind of task.
+- report "Proposal on the card": attach_evidence kind report [kind:report]
+- screenshot "Screenshots": attach_evidence kind screenshot, an image: a screenshot must be a PNG, JPEG or WebP image [kind:screenshot]
+- diff "Diff": attach_evidence kind diff [kind:diff]
+

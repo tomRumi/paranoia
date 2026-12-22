@@ -1,0 +1,185 @@
+{
+ "schema": 1,
+ "implicit": {
+  "backlog": {
+   "key": "backlog",
+   "name": "Backlog",
+   "owners": [
+    "owner"
+   ]
+  },
+  "blocked": {
+   "key": "blocked",
+   "name": "Blocked"
+  }
+ },
+ "nodes": [
+  {
+   "id": "n1",
+   "type": "trigger",
+   "x": 30,
+   "y": 20,
+   "cfg": {
+    "name": "Card placed",
+    "kind": "owner_places"
+   }
+  },
+  {
+   "id": "n2",
+   "type": "stage",
+   "x": 216,
+   "y": 20,
+   "cfg": {
+    "key": "publish",
+    "name": "Publish",
+    "icon": "build",
+    "kind": "work",
+    "owners": [
+     "engineer"
+    ],
+    "wip": true
+   }
+  },
+  {
+   "id": "n3",
+   "type": "gate",
+   "x": 402,
+   "y": 20,
+   "cfg": {
+    "name": "Publish gate",
+    "gate": "owner",
+    "publish": true,
+    "evidence": [
+     {
+      "kind": "restore_point",
+      "label": "Restore point",
+      "required": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "n4",
+   "type": "connector",
+   "x": 588,
+   "y": 20,
+   "cfg": {
+    "name": "Publish",
+    "action": "publish"
+   }
+  },
+  {
+   "id": "n5",
+   "type": "agent",
+   "x": 30,
+   "y": 150,
+   "cfg": {
+    "name": "Live check",
+    "agent": "tester",
+    "env": "review",
+    "mode": "ro",
+    "mcp": [],
+    "timeout_minutes": 10,
+    "retries": 1
+   }
+  },
+  {
+   "id": "n6",
+   "type": "condition",
+   "x": 216,
+   "y": 150,
+   "cfg": {
+    "name": "Live result",
+    "on": "verdict",
+    "values": [
+     "pass",
+     "fail"
+    ]
+   }
+  },
+  {
+   "id": "n7",
+   "type": "stage",
+   "x": 402,
+   "y": 150,
+   "cfg": {
+    "key": "done",
+    "name": "Done",
+    "icon": "done",
+    "kind": "done",
+    "owners": []
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "n1",
+   "to": "n2",
+   "kind": "next"
+  },
+  {
+   "from": "n2",
+   "to": "n3",
+   "kind": "next"
+  },
+  {
+   "from": "n3",
+   "to": "n4",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n5",
+   "kind": "next"
+  },
+  {
+   "from": "n5",
+   "to": "n6",
+   "kind": "next"
+  },
+  {
+   "from": "n6",
+   "to": "n7",
+   "kind": "pass"
+  },
+  {
+   "from": "n6",
+   "to": "@blocked",
+   "kind": "fail",
+   "decision": "restore"
+  },
+  {
+   "from": "n3",
+   "to": "n2",
+   "kind": "back"
+  }
+ ],
+ "moves": {
+  "owner": [
+   [
+    "backlog",
+    "publish"
+   ],
+   [
+    "publish",
+    "backlog"
+   ],
+   [
+    "publish",
+    "blocked"
+   ],
+   [
+    "blocked",
+    "publish"
+   ],
+   [
+    "blocked",
+    "backlog"
+   ],
+   [
+    "done",
+    "backlog"
+   ]
+  ]
+ }
+}

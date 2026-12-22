@@ -1,0 +1,274 @@
+// Package gitsync is the product's side of how work moves between agents (design 9.4, backlog M5.3). The git commands live in ops/git/gitsync.sh, the one place besides the skills store that runs
+// git, and it runs it only on the project's own bare repository and, for an agent's /work, inside a helper container with no network: never on the host in a tree an agent wrote (6.7).
+// This package names the repository of a project, calls the script, and turns its "CONFLICT files" answer into an error that says which files.
+// A project whose repository is on the code host (Remote: the project's connector config names it, LLD 4.2) keeps the bare repository as the host's working copy: before a wake main and
+// the card's branch come from the host, after a take-back the card's branch goes to it. git talks to the host from here, on the bare repository only; the helper that reads or writes an
+// agent's /work keeps no network.
+package gitsync
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"agent_orchestrator/pkg/boximages"
+	"agent_orchestrator/pkg/redact"
+)
+
+// Store is where the projects' repositories live on this box.
+type Store struct {
+	Script string // ops/git/gitsync.sh as installed
+	Dir    string // <Dir>/<project>.git
+	Image  string // the container image with git that does the work in an agent's clone
+	// Remote says whether a project's repository is on the code host, where, and with which token for this one call. nil, or ok false: the bare repository on this box is the
+	// project's only one.
+	Remote func(ctx context.Context, project string) (r Remote, ok bool, err error)
+}
+
+// Remote is a project's repository on the code host.
+type Remote struct {
+	URL   string // the clone address, https://host/owner/name.git
+	Base  string // the host's branch merges go to, which the bare repository calls main; empty is main
+	Token string // the bot's token, for one call: it reaches git through the environment (http.extraHeader), never a command line, and is taken out of any error text
+	User  string // the user name sent with the token as HTTP basic (GitHub: x-access-token); "" = "Authorization: token <token>" (Forgejo)
+}
+
+// authHeader is the Authorization value git sends to the host for r.
+func (r Remote) authHeader() string {
+	if r.User != "" {
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(r.User+":"+r.Token))
+	}
+	return "token " + r.Token
+}
+
+var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+// Repo is the bare repository of a project; ok is false when the project keeps no work in git (a project with no repository: /work is scratch, the work happens on the target through MCP).
+func (s *Store) Repo(project string) (path string, ok bool) {
+	if !slugRe.MatchString(project) {
+		return "", false
+	}
+	p := filepath.Join(s.Dir, project+".git")
+	_, err := os.Stat(filepath.Join(p, "HEAD"))
+	return p, err == nil
+}
+
+// Branch is the branch of a card.
+func Branch(cardKey string) string { return "card/" + cardKey }
+
+// ConflictError says what stopped the work from being brought to an agent's clone: the files.
+type ConflictError struct{ Files []string }
+
+func (e *ConflictError) Error() string {
+	return "the card's branch and this agent's own work disagree in: " + strings.Join(e.Files, ", ") + ". A person has to settle it (the files are in this agent's /work for the card)."
+}
+
+func (s *Store) run(ctx context.Context, args ...string) (string, int, error) {
+	return s.runEnv(ctx, nil, args...)
+}
+
+// runEnv is run with env added to the script's environment.
+func (s *Store) runEnv(ctx context.Context, env []string, args ...string) (string, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.Script, args...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	// The script starts children (the helper container's client, a fetch). When the time runs out the whole process group goes, not bash alone: nothing the script started may finish after
+	// the caller has been told "not in time" (slice-5 recheck N4). WaitDelay bounds the wait for pipes a survivor might still hold.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	rc := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		rc = ee.ExitCode()
+	}
+	if err != nil && rc == 0 {
+		return "", -1, fmt.Errorf("gitsync %s: %v", args[0], err)
+	}
+	if err != nil {
+		return strings.TrimSpace(out.String()), rc, &scriptError{cmd: args[0], err: err, rc: rc, said: strings.TrimSpace(errb.String())}
+	}
+	return strings.TrimSpace(out.String()), 0, nil
+}
+
+// scriptError is a failed call of the script: what it said (stderr) and how it ended.
+type scriptError struct {
+	cmd  string
+	err  error
+	rc   int
+	said string
+}
+
+func (e *scriptError) Error() string { return fmt.Sprintf("gitsync %s: %v: %s", e.cmd, e.err, e.said) }
+func (e *scriptError) Unwrap() error { return e.err }
+
+// exitAgentWork is the script's exit for work the agent left outside the card's branch (takeback): the agent's own doing, never the box's.
+const exitAgentWork = 7
+
+// AgentWorkError is a take-back that failed because of what the agent left in its /work: uncommitted or untracked files, commits on another branch, a copy that is no longer a git repository.
+// The words are the script's own (they say what to do: commit on the card's branch). AgentFault is how the engine tells it from a take-back the box failed (the engine reads the method, not
+// this package).
+type AgentWorkError struct{ Words string }
+
+func (e *AgentWorkError) Error() string    { return e.Words }
+func (e *AgentWorkError) AgentFault() bool { return true }
+
+// Init makes a project's repository (idempotent), the files of source as its first commit when it has none.
+func (s *Store) Init(ctx context.Context, project, source string) error {
+	if !slugRe.MatchString(project) {
+		return fmt.Errorf("%q cannot name a repository", project)
+	}
+	args := []string{"init", filepath.Join(s.Dir, project+".git")}
+	if source != "" {
+		args = append(args, source)
+	}
+	_, _, err := s.run(ctx, args...)
+	return err
+}
+
+// remote runs one of the script's commands that talk to the code host (pull before a wake, push after a take-back) for a project that has a Remote; for one without, nothing. branch is the
+// card's branch; "" (a pull only) is main alone.
+func (s *Store) remote(ctx context.Context, cmd, project, branch string) error {
+	if s.Remote == nil {
+		return nil
+	}
+	r, ok, err := s.Remote(ctx, project)
+	if err != nil || !ok {
+		return err
+	}
+	if !slugRe.MatchString(project) {
+		return fmt.Errorf("%q cannot name a repository", project)
+	}
+	if err := checkRemoteURL(project, r.URL); err != nil {
+		return err
+	}
+	auth := r.authHeader()
+	env := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: " + auth}
+	if r.Base == "" {
+		r.Base = "main"
+	}
+	if _, _, err = s.runEnv(ctx, env, cmd, filepath.Join(s.Dir, project+".git"), r.URL, branch, r.Base); err != nil {
+		msg, _ := redact.New(r.Token, strings.TrimPrefix(strings.TrimPrefix(auth, "Basic "), "token ")).String(err.Error())
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// checkRemoteURL lets through only an address the bot token may travel to: https, or http to this machine itself (the code host on the loopback). Not file:, ext: or ssh: (the script
+// allows the file protocol for the bare repository), and not http to another host, where the token would cross the network in clear.
+func checkRemoteURL(project, raw string) error {
+	u, err := url.Parse(raw)
+	if err == nil && (u.Scheme == "https" || u.Scheme == "http" && isLoopback(u.Hostname())) && u.Host != "" {
+		return nil
+	}
+	return fmt.Errorf("the code host address of %s must be https (http only for an address on this machine), not %q", project, raw)
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// imageErr turns exit 9 of the script (the helper's image is not on this box: nothing started, and nothing but building the image changes that) into a
+// *boximages.MissingError; any other result is as it came.
+func (s *Store) imageErr(rc int, err error) error {
+	if err != nil && rc == 9 {
+		return &boximages.MissingError{Ref: s.Image, Why: "the git helper needs it"}
+	}
+	return err
+}
+
+// Prepare brings an agent's clone (work) up to the card's branch before a wake. A conflict is a *ConflictError naming the files.
+func (s *Store) Prepare(ctx context.Context, project, cardKey, work string) error {
+	if err := s.remote(ctx, "pull", project, Branch(cardKey)); err != nil {
+		return err
+	}
+	repo, ok := s.Repo(project)
+	if !ok {
+		return nil
+	}
+	out, rc, err := s.run(ctx, "prepare", repo, work, s.Image, Branch(cardKey))
+	if rc == 3 {
+		return &ConflictError{Files: strings.Fields(strings.TrimPrefix(out, "CONFLICT"))}
+	}
+	return s.imageErr(rc, err)
+}
+
+var revRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// IsRevision says whether s names a commit by its hex id (a build that knows no revision says "unknown", which is none).
+func IsRevision(s string) bool { return revRe.MatchString(s) }
+
+// Snapshot fills the /work of a run that has no card (a chat, a check) with the project's files at commit rev, or at the host's main when rev is "": a read-only look at what the project is.
+// Nothing of it is ever taken back (there is no TakeBack for it, no branch, no push), and the helper resets the tree every time, so what an agent wrote there does not stay. The clone in work
+// stays between runs of the same workspace: a later run only moves the tree. The code host is asked (pull) only when rev is not already in the box's repository, or is "" (main moves). A project
+// with no repository (no code host, none made on this box) leaves /work as it was. A rev the repository does not hold is an error that says so.
+func (s *Store) Snapshot(ctx context.Context, project, rev, work string) error {
+	if rev != "" && !IsRevision(rev) {
+		return fmt.Errorf("%q is not a commit id", rev)
+	}
+	if repo, ok := s.Repo(project); !ok || rev == "" || !s.has(ctx, repo, rev) {
+		if err := s.remote(ctx, "pull", project, ""); err != nil {
+			return err
+		}
+	}
+	repo, ok := s.Repo(project)
+	if !ok {
+		return nil
+	}
+	_, rc, err := s.run(ctx, "snapshot", repo, work, s.Image, rev)
+	return s.imageErr(rc, err)
+}
+
+// has says whether the box's repository holds the commit.
+func (s *Store) has(ctx context.Context, repo, rev string) bool {
+	_, _, err := s.run(ctx, "has", repo, rev)
+	return err == nil
+}
+
+// TakeBack reads what the agent committed on the card's branch back into the repository, after a wake in rw mode, and sends the branch to the code host when the project has one. Work the agent left anywhere else (uncommitted or untracked files, commits on
+// another branch) is an error whose words say so, never a quiet success: the engine blocks the card with it.
+func (s *Store) TakeBack(ctx context.Context, project, cardKey, work string) error {
+	repo, ok := s.Repo(project)
+	if !ok {
+		return nil
+	}
+	if _, rc, err := s.run(ctx, "takeback", repo, work, s.Image, Branch(cardKey)); err != nil {
+		if se := (*scriptError)(nil); rc == exitAgentWork && errors.As(err, &se) {
+			return &AgentWorkError{Words: se.said}
+		}
+		return s.imageErr(rc, err)
+	}
+	return s.remote(ctx, "push", project, Branch(cardKey))
+}
+
+// Diff is what the card's branch changes against the project's main, read from the bare repository: the product's own record of the changed files, not anything the agent wrote. A card with no
+// branch yet, or a branch equal to main, has changed no file and the answer is "".
+func (s *Store) Diff(ctx context.Context, project, cardKey string) (string, error) {
+	repo, ok := s.Repo(project)
+	if !ok {
+		return "", nil
+	}
+	out, _, err := s.run(ctx, "diff", repo, Branch(cardKey))
+	return out, err
+}

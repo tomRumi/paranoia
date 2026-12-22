@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent Orchestrator CI: ci/run-all slice (the slice-end form; ops/slice-end.sh starts it)
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/ao_ci
+ExecStart=/srv/ao_ci/src/ci/run-all slice
+# 2 h = 1.5 x the normal 1 h 17 (the median of the 14 slice runs the journal holds for this unit, 9-12 Nov: 69 to 100 min, newest 1 h 16 min 8 s; `journalctl --user -u ao-ci-slice.service`, "wall clock time").
+# The wait for ci.lock counts too. Keep ci/run-all's slice CI_MAX in step.
+TimeoutStartSec=2h
+# Stopping this unit (systemctl stop, or TimeoutStartSec) must stop the WHOLE run: the default KillMode=control-group TERMs every process in the unit's cgroup (then KILLs what is left at TimeoutStopSec),
+# and the main process, ci/lock.sh, keeps ci.lock until all of it is gone. The shared test stack (containers, conmon, pasta) is not in this cgroup: ci/services.sh and ci/engine/pg.sh start it in a scope of
+# their own. (KillMode=process, tried before, killed only ci/lock.sh: the run went on unlocked for hours and overlapped the next ones.)
+TimeoutStopSec=2min

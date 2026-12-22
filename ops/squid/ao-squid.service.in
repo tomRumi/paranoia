@@ -1,0 +1,15 @@
+# The egress proxy as a plain user unit (design 2.2). Not a Quadlet .container: Quadlet runs `podman run --replace --rm` and stops with `podman rm -f`, so every restart of the
+# proxy would remove the container and with it its attachments to the run networks; S7 measured that kill-and-start WITHOUT --rm keeps them. The container is created once (the
+# install starts it; ops/squid/refresh.sh makes it anew when this create line changes and attaches the run networks it had again, and restarts it when the helper or squid.conf
+# changed, at install and at every deploy) and this unit only starts and stops it.
+# @PREFIX@ names things (ao in production), @IMAGE@ is the pinned digest, @DIR@ holds squid.conf, aclhelper, private-ok.conf and lists/.
+[Unit]
+Description=Agent Orchestrator egress proxy (@PREFIX@-squid)
+[Service]
+ExecStartPre=/bin/sh -c 'podman container exists @PREFIX@-squid || podman create --name @PREFIX@-squid --label ao.infra=@INSTANCE@ --network @PREFIX@-egress -v @DIR@/squid.conf:/etc/squid/squid.conf:ro -v @DIR@/aclhelper:/etc/squid/aclhelper:ro -v @DIR@/lists:/etc/squid/lists:ro -v @DIR@/private-ok.conf:/etc/squid/private-ok.conf:ro @IMAGE@'
+ExecStart=/usr/bin/podman start --attach @PREFIX@-squid
+ExecStop=/usr/bin/podman stop -t 5 @PREFIX@-squid
+Restart=always
+RestartSec=1
+[Install]
+WantedBy=default.target

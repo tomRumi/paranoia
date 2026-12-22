@@ -1,0 +1,226 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"agent_orchestrator/pkg/blockfix"
+	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/graph"
+	"agent_orchestrator/pkg/naive"
+	"agent_orchestrator/pkg/ready"
+)
+
+// What one look at a running container decides (design 4.3 "running", exit table 4.5): a pure function of what was seen, no database and no clock of its own, so a
+// test walks the table. applyOutcome acts on the outcome in the card's transaction; nothing else decides a run's fate.
+const ( // what the card does next
+	thenPoll    = "poll"    // the run goes on: look again soon
+	thenAsk     = "ask"     // podman did not answer: leave the run alone and ask again
+	thenBlock   = "block"   // Blocked, with tag and words
+	thenRetry   = "retry"   // an infrastructure failure: start a fresh run if the node has retries left, else Blocked (tag, words)
+	thenWait    = "wait"    // the provider asked for a pause
+	thenAdvance = "advance" // the run finished well: route by its verdict
+	thenNudge   = "nudge"   // the run ended its turn with no result submitted: it is asked once, in the same session, before the card is Blocked
+	thenPark    = "park"    // the run finished its turn with a question open for the owner: the card waits for the answer (design 5.5)
+)
+
+type ending struct{ status, tag, reason string }
+
+type outcome struct {
+	end     *ending // how the run ends; nil when it goes on
+	exit    bool    // record the container's exit code and result with the ending
+	then    string
+	tag     string     // thenBlock, thenRetry: the Blocked tag
+	why     string     // thenBlock, thenRetry: the words; thenWait: what the provider said
+	fix     *ready.Fix // thenBlock: the page that fixes the stop, recorded with the block (the card, its tile and the run page link to it)
+	note    string     // thenRetry: the history row when a retry follows
+	verdict string     // thenAdvance
+	summary string
+}
+
+// seen is everything a decision needs.
+type seen struct {
+	run   *liveRun
+	st    contract.ContainerState
+	asked error // podman did not answer
+	now   time.Time
+	grace time.Duration // how long a created container may be a start in flight
+	node  string        // the node's name, for the words
+	// tookBack: the container had exited and its work could not be taken back into the project's repository (an error, or the step's time ran out). nil: it was, or there was none to take.
+	tookBack error
+	// question: the run left a question open for the owner (ask_owner), found by the caller in the database. Only an exit 0 turns it into a park.
+	question bool
+	// hung: the words of pkg/progress, set by the look when a live run is to be stopped (no progress for N minutes, or past the horizon); "" otherwise.
+	hung    string
+	hungTag string // the Blocked tag for it: AGENT (no progress) or OWNER (the horizon)
+	// refusal: the typed problem the broker recorded on the run when it refused a submit for the project's configuration (run.refused), read by the caller only when the harness exited 13.
+	refusal *ready.Problem
+	slug    string // the card's project, for the address of the page that fixes a stop
+}
+
+func classify(s seen) outcome {
+	r, st := s.run, s.st
+	switch {
+	case s.asked != nil:
+		// Only an authoritative "this container does not exist" means missing (G3). An error, a hang, a warning in place of the state proves nothing.
+		return outcome{then: thenAsk}
+	case !st.Exists:
+		return outcome{end: &ending{"lost", "INFRA", "container vanished"}, then: thenBlock, tag: "INFRA", why: fmt.Sprintf("Container %s vanished (removed by someone else, or lost in a restore). Press Re-run.", r.Name)}
+	case st.Status == "created" && r.StartedAt != nil && s.now.Sub(*r.StartedAt) > s.grace:
+		// created and never started, long after the start: it will never run
+		return outcome{end: &ending{"failed", "INFRA", "container was created and never started"}, then: thenRetry, tag: "INFRA",
+			why: "The container was created and never started, and the retries are used up.", note: "the container was created and never started, trying again"}
+	case st.Status == "running" || st.Status == "created" || st.Status == "stopping" || st.Status == "paused":
+		if s.hung != "" && !naive.On("hungcheck") { // A10 switches the rule off
+			return outcome{end: &ending{"timeout", s.hungTag, s.hung}, then: thenBlock, tag: s.hungTag, why: fmt.Sprintf("The run at %s was stopped: %s.", s.node, s.hung)}
+		}
+		return outcome{then: thenPoll}
+	}
+	// exited
+	code := st.ExitCode
+	stopped := func(status, tag, reason, why string) outcome {
+		return outcome{end: &ending{status, tag, reason}, exit: true, then: thenBlock, tag: tag, why: why}
+	}
+	if s.tookBack != nil { // before the exit code is read: the work is the card's, whatever the run said, and the next agent must not start without it
+		var af interface{ AgentFault() bool } // work the agent left outside the card's branch (pkg/gitsync AgentWorkError) is the agent's doing: nothing in the setup is wrong, and Re-run asks the agent again
+		if errors.As(s.tookBack, &af) && af.AgentFault() {
+			return stopped("failed", "AGENT", "work not committed: "+s.tookBack.Error(), "The agent did not commit its work: "+s.tookBack.Error()+". The files are still in the agent's own copy. Re-run asks the agent again, and the delta tells it what was left.")
+		}
+		why := "The agent's work could not be taken back into the project's repository: " + s.tookBack.Error() + ". It is still in the agent's own copy. Fix the cause, then Re-run: the work is taken back again."
+		if errors.Is(s.tookBack, context.DeadlineExceeded) {
+			why = "The agent's work could not be taken back into the project's repository in time. It is still in the agent's own copy. Re-run takes it back again."
+		}
+		return stopped("failed", "INFRA", "work not taken back", why)
+	}
+	switch {
+	case code == 0 && s.question: // the turn ended, and it ended by asking: no verdict is expected (design 4.5 exit table, 5.5)
+		return outcome{end: &ending{"parked", "", "waiting for the owner's answer"}, exit: true, then: thenPark}
+	case code == 0:
+		var res reported
+		switch {
+		case len(st.Result) == 0 || json.Unmarshal(st.Result, &res) != nil || res.Verdict == "":
+			o := stopped("failed", "AGENT", "Harness ended without a typed result, exit 0", "The run ended without a typed result (no verdict). Re-run it or move the card.")
+			o.then = thenNudge
+			return o
+		case res.Verdict == graph.CouldNotFinish: // no automatic retry: the agent said it cannot
+			return couldNotFinish(s.slug, res.Cause, res.Needs, res.Summary, res.Missing)
+		}
+		return outcome{end: &ending{"ok", "", ""}, exit: true, then: thenAdvance, verdict: res.Verdict, summary: res.Summary}
+	case code == 15:
+		return stopped("stopped", "AGENT", "stopped at a cap", capWords(st.Report))
+	case code == 2 || code == 10 || code == 11:
+		why := map[int]string{2: "Contract error: the harness did not follow the contract.", 10: "Session missing: the harness could not resume.", 11: fmt.Sprintf("Authentication failed with provider %s: check its key. Fix it, then Re-run.", r.Provider) + providerSaid(st.Report)}[code]
+		return stopped("failed", "INFRA", why, why)
+	case code == 12:
+		return outcome{end: &ending{"failed", "INFRA", "rate limit or overload"}, exit: true, then: thenWait, why: strings.TrimSpace(providerSaid(st.Report))}
+	case code == 13 || ((code == 137 || code == 143) && !st.OOMKilled):
+		// 143 has no cancel behind it (a cancel ends the run in its own transaction): someone ran podman stop, or the host is shutting down. Like 137 it is an
+		// infrastructure event, retried within node.retries (design 4.5), never counted against the agent.
+		if code == 13 && s.refusal != nil { // the harness gave up because the broker refused its pass for the project's configuration: a retry meets the same refusal, so the card stops with the refusal's own sentence (its fix link is recorded with the block)
+			o := stopped("failed", "INFRA", s.refusal.Text, s.refusal.Text)
+			o.fix = s.refusal.Fix
+			return o
+		}
+		if code == 13 {
+			return outcome{end: &ending{"failed", "INFRA", "harness crash (exit 13)"}, exit: true, then: thenRetry, tag: "INFRA", why: "The harness failed (exit 13) and the retries are used up.",
+				note: "infrastructure failure (exit 13), trying again"}
+		}
+		return outcome{end: &ending{"failed", "INFRA", fmt.Sprintf("stopped from outside (exit %d: podman stop, a kill, or a host shutdown)", code)}, exit: true, then: thenRetry, tag: "INFRA",
+			why:  fmt.Sprintf("The run was stopped from outside (exit %d: podman stop, a kill, or a host shutdown) and the retries are used up. Press Re-run.", code),
+			note: fmt.Sprintf("infrastructure failure (exit %d), trying again", code)}
+	case code == 137 && st.OOMKilled:
+		return stopped("failed", "INFRA", "out of memory", "The container ran out of memory; raise the env's memory limit.")
+	}
+	return stopped("failed", "INFRA", fmt.Sprintf("unknown exit %d", code), fmt.Sprintf("The harness ended with exit %d, which is not in the exit table.", code))
+}
+
+// reported is the typed result a harness that exited 0 left: the verdict and, for could_not_finish, the cause, what is needed and the programs the environment lacks.
+type reported struct {
+	Verdict string   `json:"verdict"`
+	Summary string   `json:"summary"`
+	Cause   string   `json:"cause"`
+	Needs   string   `json:"needs"`
+	Missing []string `json:"missing"`
+}
+
+// couldNotFinish maps the agent's typed cause (the broker requires cause and needs) onto the Blocked tag, and the tile's words are needs. The run itself ends failed/AGENT: runs have no OWNER tag, and a cause the agent
+// chose (infra too) is its own word, tagged INFRA only when the product itself saw a setup problem (exit codes, readiness) or the agent named the programs its environment lacks (missing):
+// that is the image's gap, whatever the program or the stack, and the block records the Image page's recipe section as its fix.
+func couldNotFinish(slug, cause, needs, summary string, missing []string) outcome {
+	if needs = strings.TrimSpace(needs); needs == "" {
+		needs = summary
+	}
+	tag, runTag, why := "AGENT", "AGENT", "The agent could not finish: "+needs
+	switch cause {
+	case "infra":
+		if names := programNames(missing); names != "" && slug != "" {
+			href, label := blockfix.ImageRecipe(slug)
+			return outcome{end: &ending{"failed", "INFRA", "the environment lacks a program: " + names}, exit: true, then: thenBlock, tag: "INFRA", fix: &ready.Fix{Href: href, Label: label},
+				why: "The run's environment lacks " + names + ", which the agent needs: " + strings.TrimRight(needs, ". ") + "."}
+		}
+		// the agent's word that the setup lacks something: the product's own check ran before the run started and found no problem (a run with one does not start), so nothing is labelled a setup problem here
+		tag, runTag, why = "AGENT", "AGENT", "The agent says the setup lacks something it needs: "+needs+". That is the agent's own report; the product has not judged it."
+	case "owner":
+		tag, why = "OWNER", "Waits for you: "+needs
+	}
+	return outcome{end: &ending{"failed", runTag, "the agent says it could not finish: " + needs}, exit: true, then: thenBlock, tag: tag, why: why}
+}
+
+// programNames is the programs a report names as missing, trimmed and without blanks, as one list for the words ("pytest, cargo").
+func programNames(missing []string) string {
+	var out []string
+	for _, m := range missing {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// providerSaid is what the provider answered, in its own words: the harness puts the failed call's error text (the response body) in the report's summary. "" when there is none.
+func providerSaid(report json.RawMessage) string {
+	var r struct {
+		Summary string `json:"summary"`
+	}
+	if len(report) == 0 || json.Unmarshal(report, &r) != nil {
+		return ""
+	}
+	if s := strings.Join(strings.Fields(r.Summary), " "); s != "" {
+		return " The provider said: " + s
+	}
+	return ""
+}
+
+// capWords is the card's sentence for a run that stopped at a cap (design 8.4): which cap, after how many turns, and the last thing the agent said, from the harness's own report. A
+// report that is missing, is not JSON or names no cap gets the generic sentence: the card never claims what it was not told.
+func capWords(report json.RawMessage) string {
+	const generic = "The agent stopped at a cap and left a report. Re-run continues it."
+	var r struct {
+		Stop    string `json:"stop_reason"`
+		Turns   int    `json:"turns"`
+		Summary string `json:"summary"`
+	}
+	if len(report) == 0 || json.Unmarshal(report, &r) != nil {
+		return generic
+	}
+	which, ok := map[string]string{"turn_cap": "the turn cap", "context": "the context limit"}[r.Stop]
+	if !ok {
+		return generic
+	}
+	w := "Stopped at " + which
+	if r.Stop == "turn_cap" && r.Turns > 0 {
+		w += fmt.Sprintf(" after %d turns", r.Turns)
+	}
+	w += "."
+	if s := strings.Join(strings.Fields(r.Summary), " "); s != "" {
+		if len(s) > 300 {
+			s = s[:300] + "..."
+		}
+		w += " Last statement: " + strings.TrimRight(s, ". ") + "."
+	}
+	return w + " Re-run continues it."
+}

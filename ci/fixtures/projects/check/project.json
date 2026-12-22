@@ -1,0 +1,2 @@
+{"slug": "check", "prefix": "CHK", "kind": "software", "workflow": "check", "evidence": {"kind": "files"}, "description": "A throwaway project that proves the walls: a card goes through Refinement, Build and QA to Done on the fake harness. No publish.",
+ "goals": "Prove that a card moves through the stages with the walled launcher and the broker, and that the owner's gates stop it.", "wip_limit": 1, "max_agents": 2, "review_rounds": 3, "cards": []}

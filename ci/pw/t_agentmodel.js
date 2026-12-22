@@ -1,0 +1,28 @@
+// fn-ui1 item 5: the agent config's Model list follows the Provider. Change the provider: the model list changes to that provider's own models (the select, not a datalist filtered by the typed text);
+// change it back, pick another model, save, reopen: the page shows it. Needs BASE, LOGIN, PASSWORD, BROWSER (and the seeded agent engineer on provider anthropic-max with two enabled models).
+const L=require('./lib.js');const B=L.B;
+const opts=(p,id)=>p.$$eval(`#${id} option`,o=>o.map(x=>x.value));
+(async()=>{const b=await L.launch();
+ const ctx=await b.newContext({viewport:{width:1440,height:900}});const p=await ctx.newPage();
+ await L.login(p);await L.left(p);
+ await p.goto(B+'/agents/engineer/config');
+ L.ok('Model is a select, not a free-text box',await p.locator('select#model').count()===1&&await p.locator('input#model').count()===0);
+ const first=await opts(p,'model'),cur=await p.inputValue('#model'),home=await p.inputValue('#provider');
+ L.ok('the list holds the provider\'s models, the current one among them',first.length>=2&&first.includes(cur),JSON.stringify(first));
+ L.ok('Manage models links to the provider',(await p.getAttribute('#manage-models','href'))===`/integrations/providers/${home}/models`);
+ const other=(await p.$$eval('#provider option',o=>o.map(x=>x.value))).find(v=>v!==home);
+ await p.selectOption('#provider',other);
+ await p.waitForFunction(h=>document.querySelector('#manage-models').getAttribute('href')===`/integrations/providers/${h}/models`,other);
+ const second=await opts(p,'model');
+ L.ok('another provider: the model list changed to its own models',second.length>0&&!second.some(m=>first.includes(m)),JSON.stringify(second));
+ L.ok('the Subagent model keeps its empty option',(await opts(p,'subagent_model'))[0]==='');
+ await p.selectOption('#provider',home);
+ await p.waitForFunction(h=>document.querySelector('#manage-models').getAttribute('href')===`/integrations/providers/${h}/models`,home);
+ const back=await opts(p,'model');
+ L.ok('back to the first provider: its list is back',JSON.stringify(back)===JSON.stringify(first));
+ const pick=back.find(m=>m!==cur);
+ await p.selectOption('#model',pick);
+ await Promise.all([p.waitForNavigation(),p.click('#save')]);
+ await p.goto(B+'/agents/engineer/config');
+ L.ok('saved and reopened: the other model is selected',(await p.inputValue('#model'))===pick,pick);
+ await ctx.close();await L.done(b)})().catch(e=>{console.log('SCRIPT ERROR',e.message);process.exit(1)});

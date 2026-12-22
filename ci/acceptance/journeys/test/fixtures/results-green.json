@@ -1,0 +1,117 @@
+{
+  "base": "http://127.0.0.1:1",
+  "project": "jr1",
+  "journeys": [
+    {
+      "id": "j1",
+      "title": "Install and first login",
+      "steps": [
+        {
+          "journey": "j1",
+          "step": "1.1",
+          "name": "install.sh prints one URL",
+          "status": "PASS",
+          "reason": "one URL",
+          "typed_urls": [],
+          "ux_pages": []
+        },
+        {
+          "journey": "j1",
+          "step": "1.2",
+          "name": "open the printed URL",
+          "status": "PASS",
+          "reason": "ok",
+          "typed_urls": [],
+          "ux_pages": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "j2",
+      "title": "Connect the outside world",
+      "steps": [
+        {
+          "journey": "j2",
+          "step": "2.1",
+          "name": "model provider",
+          "status": "PASS",
+          "reason": "ok",
+          "typed_urls": [],
+          "ux_pages": [
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "id": "j3",
+      "title": "Set up a project",
+      "pass": 1,
+      "fail": 0,
+      "blocked": 0,
+      "error": 0,
+      "steps": [
+        {
+          "journey": "j3",
+          "step": "3.1",
+          "name": "model provider",
+          "status": "PASS",
+          "reason": "ok",
+          "typed_urls": [],
+          "ux_pages": [
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "id": "j4",
+      "title": "Get work done",
+      "pass": 1,
+      "fail": 0,
+      "blocked": 0,
+      "error": 0,
+      "steps": [
+        {
+          "journey": "j4",
+          "step": "4.1",
+          "name": "model provider",
+          "status": "PASS",
+          "reason": "ok",
+          "typed_urls": [],
+          "ux_pages": [
+            2
+          ]
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "n": 1,
+      "path": "/login",
+      "label": "j1 1.2",
+      "overflow": {
+        "1440": [],
+        "390": []
+      },
+      "console": [],
+      "broken": [],
+      "findings": []
+    },
+    {
+      "n": 2,
+      "path": "/integrations/providers",
+      "label": "j2 2.1",
+      "overflow": {
+        "1440": [],
+        "390": []
+      },
+      "console": [],
+      "broken": [],
+      "findings": []
+    }
+  ]
+}

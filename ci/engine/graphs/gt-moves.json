@@ -1,0 +1,368 @@
+{
+ "schema": 1,
+ "implicit": {
+  "backlog": {
+   "key": "backlog",
+   "name": "Backlog",
+   "owners": [
+    "owner"
+   ]
+  },
+  "blocked": {
+   "key": "blocked",
+   "name": "Blocked"
+  }
+ },
+ "nodes": [
+  {
+   "id": "n1",
+   "type": "trigger",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "placed",
+    "kind": "owner_places"
+   }
+  },
+  {
+   "id": "n2",
+   "type": "stage",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "key": "refine",
+    "name": "Refine",
+    "kind": "work",
+    "owners": [
+     "engineer"
+    ]
+   }
+  },
+  {
+   "id": "n11",
+   "type": "agent",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Scope",
+    "agent": "architect",
+    "env": "build",
+    "mode": "ro",
+    "mcp": [],
+    "timeout_minutes": 10,
+    "retries": 1
+   }
+  },
+  {
+   "id": "n13",
+   "type": "stage",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "key": "build",
+    "name": "Build",
+    "kind": "work",
+    "owners": [
+     "engineer"
+    ]
+   }
+  },
+  {
+   "id": "n3",
+   "type": "agent",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Work",
+    "agent": "engineer",
+    "env": "build",
+    "mode": "ro",
+    "mcp": [],
+    "timeout_minutes": 10,
+    "retries": 1
+   }
+  },
+  {
+   "id": "n4",
+   "type": "gate",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Build gate",
+    "gate": "owner",
+    "evidence": [
+     {
+      "kind": "report",
+      "label": "Report",
+      "required": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "n9",
+   "type": "agent",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Rework",
+    "agent": "engineer",
+    "env": "build",
+    "mode": "ro",
+    "mcp": [],
+    "timeout_minutes": 10,
+    "retries": 1
+   }
+  },
+  {
+   "id": "n10",
+   "type": "gate",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Rework gate",
+    "gate": "owner",
+    "evidence": [
+     {
+      "kind": "report",
+      "label": "Report",
+      "required": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "n5",
+   "type": "stage",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "key": "qa",
+    "name": "QA",
+    "kind": "work",
+    "owners": [
+     "engineer"
+    ]
+   }
+  },
+  {
+   "id": "n6",
+   "type": "agent",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Check",
+    "agent": "tester",
+    "env": "build",
+    "mode": "ro",
+    "mcp": [],
+    "timeout_minutes": 10,
+    "retries": 1
+   }
+  },
+  {
+   "id": "n7",
+   "type": "gate",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "QA gate",
+    "gate": "owner",
+    "evidence": [
+     {
+      "kind": "report",
+      "label": "Report",
+      "required": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "n8",
+   "type": "stage",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "key": "done",
+    "name": "Done",
+    "kind": "done",
+    "owners": [
+     "engineer"
+    ]
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "n1",
+   "to": "n2",
+   "kind": "next"
+  },
+  {
+   "from": "n2",
+   "to": "n11",
+   "kind": "next"
+  },
+  {
+   "from": "n11",
+   "to": "n13",
+   "kind": "next"
+  },
+  {
+   "from": "n13",
+   "to": "n3",
+   "kind": "next"
+  },
+  {
+   "from": "n3",
+   "to": "n4",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n5",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n9",
+   "kind": "back"
+  },
+  {
+   "from": "n9",
+   "to": "n10",
+   "kind": "next"
+  },
+  {
+   "from": "n10",
+   "to": "n4",
+   "kind": "next"
+  },
+  {
+   "from": "n5",
+   "to": "n6",
+   "kind": "next"
+  },
+  {
+   "from": "n6",
+   "to": "n7",
+   "kind": "next"
+  },
+  {
+   "from": "n7",
+   "to": "n8",
+   "kind": "next"
+  },
+  {
+   "from": "n7",
+   "to": "n3",
+   "kind": "back"
+  }
+ ],
+ "moves": {
+  "owner": [
+   [
+    "backlog",
+    "refine"
+   ],
+   [
+    "backlog",
+    "build"
+   ],
+   [
+    "backlog",
+    "qa"
+   ],
+   [
+    "refine",
+    "backlog"
+   ],
+   [
+    "build",
+    "backlog"
+   ],
+   [
+    "qa",
+    "backlog"
+   ],
+   [
+    "done",
+    "backlog"
+   ],
+   [
+    "qa",
+    "refine"
+   ],
+   [
+    "qa",
+    "build"
+   ],
+   [
+    "build",
+    "refine"
+   ],
+   [
+    "done",
+    "refine"
+   ],
+   [
+    "done",
+    "build"
+   ],
+   [
+    "refine",
+    "blocked"
+   ],
+   [
+    "build",
+    "blocked"
+   ],
+   [
+    "qa",
+    "blocked"
+   ],
+   [
+    "blocked",
+    "backlog"
+   ],
+   [
+    "blocked",
+    "refine"
+   ],
+   [
+    "blocked",
+    "build"
+   ],
+   [
+    "blocked",
+    "qa"
+   ]
+  ],
+  "reviewer": [
+   [
+    "refine",
+    "build"
+   ],
+   [
+    "refine",
+    "done"
+   ],
+   [
+    "build",
+    "qa"
+   ],
+   [
+    "build",
+    "done"
+   ],
+   [
+    "qa",
+    "done"
+   ],
+   [
+    "qa",
+    "build"
+   ]
+  ]
+ }
+}

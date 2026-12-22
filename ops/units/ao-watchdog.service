@@ -1,0 +1,11 @@
+# A USER unit of ao_app (linger on), installed by ops/install.sh: the watchdog runs outside the app's process and unit, so it does not share their fate (design 13.3).
+# It needs no root and no secret: it reads /healthz and ao.service's restart count, and asks the broker's admin socket to push (the broker holds the ntfy token).
+# Its addresses (AO_LISTEN, AO_ADMIN_SOCK, AO_WATCHDOG_HEARTBEAT) are the app's own, from app.env: one place, not repeated here.
+[Unit]
+Description=Agent Orchestrator watchdog: /healthz, and the phone through the broker when the app is dead or its engine stalled
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/ao_app/app.env
+ExecStart=/srv/ao_app/bin/ao-watchdog
+TimeoutStartSec=90

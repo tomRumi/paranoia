@@ -1,0 +1,8 @@
+# every 5 minutes: ops/autodeploy.sh (a tick with nothing to do ends at once)
+[Unit]
+Description=Paranoia: deploy Forgejo's protected main when it moves
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target

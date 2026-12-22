@@ -1,0 +1,11 @@
+# 3 minutes after the timer starts, then hourly. The timer starts at every boot (did everything come back), and at its first install during a deploy: OnActiveSec, not OnBootSec,
+# because a timer started long after boot fires an elapsed OnBootSec at once, and the first install's run then took the release that was still recorded as deployed
+# (2026-12-18: "ops/box-check.sh: No such file" in the old release, one failed run).
+[Unit]
+Description=Paranoia: box check
+[Timer]
+OnActiveSec=3min
+OnUnitActiveSec=1h
+RandomizedDelaySec=2min
+[Install]
+WantedBy=timers.target

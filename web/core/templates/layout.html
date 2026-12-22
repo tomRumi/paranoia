@@ -1,0 +1,28 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · Paranoia</title><link rel="icon" href="/static/paranoia-icon.svg" type="image/svg+xml"><script src="/static/theme.js"></script><link rel="stylesheet" href="/static/bootstrap.min.css"><link rel="stylesheet" href="/static/theme.css"><link rel="stylesheet" href="/static/shell.css"><link rel="stylesheet" href="/static/app.css">{{range .Sheets}}<link rel="stylesheet" href="{{.}}">{{end}}</head><body class="{{.BodyClass}}">{{end}}
+{{define "foot"}}<script src="/static/bootstrap.bundle.min.js"></script><script src="/static/htmx.min.js"></script><script src="/static/hx-sse.min.js"></script><script src="/static/Sortable.min.js"></script><script src="/static/app.js"></script></body></html>{{end}}
+{{define "version"}}<footer class="ver" id="version">{{version}}</footer>{{end}}
+{{define "shell"}}{{template "head" .}}
+<div id="app">
+<aside class="side offcanvas-md offcanvas-start" id="side" tabindex="-1" aria-label="Sidebar">
+ <div class="offcanvas-header"><div class="ws"><span class="ws-mark">AO</span><span class="wn grow">Paranoia</span></div><button type="button" class="btn-close" data-bs-dismiss="offcanvas" data-bs-target="#side" aria-label="Close menu"></button></div>
+ <div class="offcanvas-body">
+ <div class="ws d-none d-md-flex"><span class="ws-mark">AO</span><span class="wn grow">Paranoia</span></div>
+ <nav class="nav flex-column" aria-label="Main">
+  <button class="ni" id="nav-new" title="New card" hx-get="/cards/new" hx-target="#ov-root" hx-swap="innerHTML">{{ic "compose"}}<span>New card</span><span class="kb"><span class="kbd">C</span></span></button>
+  <div class="nsep" style="height:8px;flex:none"></div>
+  {{range .Nav}}{{if not .Foot}}{{if eq .Group groupBare}}<hr>{{else if .Group}}<div class="nl">{{.Group}}</div>{{end}}{{template "navitem" (navCtx . $.NavOn)}}{{end}}{{end}}
+ </nav>
+ <div class="side-ft">{{range .Nav}}{{if .Foot}}{{template "navitem" (navCtx . $.NavOn)}}{{end}}{{end}}<div class="note row"><span class="grow trunc" id="who">{{.User}}</span><form method="post" action="/logout"><button class="btn s g" type="submit" id="logout">Sign out</button></form></div></div>
+ </div></aside>
+<main class="panel"><header class="ph" id="ph"><button class="ic menu-btn" type="button" data-bs-toggle="offcanvas" data-bs-target="#side" aria-controls="side" aria-label="Open menu">{{ic "menu"}}</button><div class="crumbs"><ol class="breadcrumb" aria-label="Breadcrumb">{{range $i, $c := .Crumbs}}<li class="breadcrumb-item{{if $c.Last}} cur active{{else}} hm{{end}}"{{if $c.Last}} aria-current="page"{{end}}>{{if $c.HTML}}{{$c.HTML}}{{else if $c.Href}}<a class="{{if $c.Last}}cur{{else}}hm{{end}}" href="{{$c.Href}}">{{$c.Label}}</a>{{else}}<span class="c {{if $c.Last}}cur{{else}}hm{{end}}">{{$c.Label}}</span>{{end}}</li>{{end}}</ol>{{if .Count}}<span class="ct num">{{.Count}}</span>{{end}}</div><div class="ph-a">{{.Actions}}</div><img class="ph-logo" id="logo" src="/static/paranoia-logo.svg" alt="Paranoia" height="28"></header>
+{{if .Tabs}}<nav class="tabs" id="section-tabs" aria-label="Project">{{range .Tabs}}<a class="tab{{if .On}} on{{end}}" id="{{.ID}}" href="{{.Href}}"{{if .On}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>{{end}}
+{{if .Paused}}<div class="rr" id="paused-banner" role="status" style="margin:8px 16px;border-color:var(--high)"><b>Paused.</b><span class="grow">No new agent container starts. Cards say why they wait; they start by themselves when you resume.</span>{{if .CanResume}}<form method="post" action="/settings/limits" style="display:contents"><input type="hidden" name="action" value="resume"><input type="hidden" name="next" value="{{.Here}}"><button class="btn s d" id="resume">Resume</button></form>{{end}}</div>{{end}}
+<div class="view" id="view">{{.Body}}</div>{{template "version"}}</main>
+<nav class="bn" id="bn" aria-label="Phone"><a href="/inbox" class="{{if eq .NavOn "inbox"}}on{{end}}" data-bn="inbox">{{ic "inbox"}}Inbox{{if .InboxCount}}<span class="bd">{{.InboxCount}}</span>{{end}}</a><a href="/board" class="{{if eq .NavOn "board"}}on{{end}}" data-bn="board">{{ic "board"}}Board</a><button type="button" id="bn-more" data-bs-toggle="offcanvas" data-bs-target="#side" aria-controls="side">{{ic "menu"}}More</button></nav>
+</div>
+<div id="ov-root"></div><div id="toast-root" aria-live="polite"></div>
+{{template "foot" .}}{{end}}
+
+{{define "navitem"}}<a class="ni{{if .On}} on{{end}}" href="{{.Href}}" data-nav="{{.Key}}" title="{{.Label}}{{if .Count}}: {{.Count}} open{{if .Decide}}, {{.Decide}} to decide or answer{{end}}{{end}}"{{if .On}} aria-current="page"{{end}}>{{ic .Icon}}<span>{{.Label}}</span>{{if .Count}}<span class="ct badge rounded-pill" data-ct="{{.Key}}">{{.Count}}</span>{{if .Decide}}<span class="ct dec badge rounded-pill" data-ct-decide="{{.Key}}" title="{{.Decide}} to decide or answer">{{.Decide}} decide</span>{{end}}{{end}}</a>{{end}}

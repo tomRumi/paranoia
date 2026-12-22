@@ -1,0 +1,1 @@
+# Paths of tracked files allowed to be over 1 MiB or an executable binary. Empty on purpose: vendor/ has none (checked).

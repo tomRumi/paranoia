@@ -1,0 +1,53 @@
+{{define "skill_source_card"}}<div class="box" data-skill-source="{{.Name}}"><div class="box-h"><a class="b" href="{{.Href}}">{{.Name}}</a> <span class="xs mu">{{if .Local}}local{{else}}git{{end}}</span> <span class="xs mu num" data-skill-count>{{.Count}} skill{{if ne .Count 1}}s{{end}}</span></div>
+<div class="col gap4" style="padding:8px 12px">
+<p class="xs mu">{{.KindWords}}</p>
+<div class="xs"><span class="mu">Address:</span> <span class="mono" data-url style="overflow-wrap:anywhere">{{.URL}}</span> · <span class="mu">branch</span> <span class="mono">{{.Ref}}</span>{{if not .Local}} · <span class="mu">credential:</span> <span data-cred>{{if .Cred}}{{.Cred}}{{else}}none (a public repository){{end}}</span>{{end}}</div>
+<div class="xs"><span class="mu">{{if .Local}}main is at{{else}}Fetched commit{{end}}:</span> <span class="mono" data-head>{{if .Head}}{{.Head}}{{else}}none{{end}}</span></div>
+{{if not .Local}}<div class="xs chk-line"><span class="mu">Last fetch:</span> {{if .Fetch.Checked}}<span class="mu">{{.Fetch.At}}</span> <span class="spill {{if .Fetch.OK}}ok{{else}}bad{{end}}">{{if .Fetch.OK}}ok{{else}}failed{{end}}</span> {{if .Fetch.SaidAbove}}<span data-fetch class="mu">as said above</span>{{else}}<span data-fetch>{{.Fetch.Text}}</span>{{if not .Fetch.OK}}{{template "check_fixes" .Fetch}}{{end}}{{template "check_details" .Fetch}}{{end}}{{else}}<span data-fetch>never fetched</span>{{end}}</div>{{end}}
+{{if and .Words (or .Local (not .Fetch.Checked) .Fetch.OK)}}<p class="xs mu" data-words>{{.Words}}</p>{{end}}
+{{if .CanEdit}}<form method="post" action="/integrations/skills/all" class="row gap4" data-all-skills><input type="hidden" name="name" value="{{.Name}}"><label class="row gap4"><input type="checkbox" name="all" value="1"{{if .AllSkills}} checked{{end}}> Every run gets all its skills</label><button class="btn s d">Save</button></form>
+{{else}}<div class="xs" data-all-skills><span class="mu">Every run gets all its skills:</span> {{if .AllSkills}}on{{else}}off{{end}}</div>{{end}}
+<p class="xs mu">Agents and projects need not list them; a skill added to the source is in runs after its next fetch. A skill whose name a run already has (listed, or from a source above) is left out.</p>
+</div></div>{{end}}
+
+{{define "skill_sources"}}<div class="doc" data-page="skill-sources">
+{{if .Done}}<div class="okbar" role="status" id="src-done"><div class="grow">{{.Done}}</div></div>{{end}}
+{{if .Refusal}}<div class="refuse" role="alert" id="src-refusal"><div class="m"><b>Refused.</b> {{.Refusal}}</div></div>{{end}}
+<h1>Skill sources</h1>
+<p class="mu">The git repositories skills come from. The local source is this box's own skills. A run is given the skills its agent and its project list, and every skill of a source whose "Every run gets all its skills" is on, each at /skills at the commit its source was at when the run started (local: main). A git source is a read-only copy of another repository: its skills are listed here.</p>
+{{if .ListError}}<p class="refuse" id="src-list-error">{{.ListError}}</p>{{end}}
+<div class="col gap4" id="sources">{{range .Sources}}{{template "skill_source_card" .}}{{end}}</div>
+{{if .CanEdit}}{{$f := .F}}<details class="box" id="src-add"{{if .Refusal}} open{{end}}><summary class="btn d">Add a source</summary>
+<form method="post" action="/integrations/skills" class="col gap4" id="src-form" autocomplete="off" style="padding:8px 12px">
+<label class="lbl" for="s-name">Name <span class="xs mu">a lower-case letter, then letters, digits and hyphens; its skills are named NAME/skill</span></label><input class="inp" id="s-name" name="name" required maxlength="31" pattern="[a-z][a-z0-9\-]*" value="{{$f.Name}}">
+<label class="lbl" for="s-url">Git address <span class="xs mu">https (or http to this box itself), with no user or password in it</span></label><input class="inp" id="s-url" name="url" required type="text" value="{{$f.URL}}" placeholder="https://git.example.com/team/skills.git">
+<label class="lbl" for="s-ref">Branch</label><input class="inp" id="s-ref" name="ref" type="text" value="{{$f.Ref}}">
+<label class="lbl" for="s-cred">Credential <span class="xs mu">a tool credential shared by every project: its token is read by Paranoia's broker for each fetch, and no agent ever sees it</span></label>
+<select class="inp" id="s-cred" name="cred"><option value="">None (public repository)</option>{{range .Creds}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+<p class="xs"><a href="{{.NewCredential}}" id="s-new-credential">New credential…</a> <span class="mu">(class Tool, shared; you come back here)</span></p>
+<p class="xs mu">Paranoia keeps a read-only copy and fetches it when you press Fetch now. Edit the skills in that repository; a run uses the commit that was fetched when it started.</p>
+<div class="row"><button class="btn big d" id="s-save">Add and fetch</button></div></form></details>{{end}}
+</div>{{end}}
+
+{{define "skill_source"}}{{$s := .S}}<div class="doc" data-page="skill-source">
+{{if .Done}}<div class="okbar" role="status" id="src-done"><div class="grow">{{.Done}}</div></div>{{end}}
+{{with .Bar}}{{template "check_bar" .}}{{end}}
+{{if .Refusal}}<div class="refuse" role="alert" id="src-refusal"><div class="m"><b>Refused.</b> {{.Refusal}}{{with .InUse}}<ul id="src-in-use">{{range .}}<li><a href="{{.Href}}">{{.Words}}</a></li>{{end}}</ul>{{end}}</div></div>{{end}}
+<div class="row between"><h1>{{$s.Name}} <span class="xs mu">skill source</span></h1><a class="btn s g" href="/integrations/skills">All skill sources</a></div>
+{{template "skill_source_card" $s}}
+{{if $s.Local}}<p class="xs" id="src-local-edit">Open SKILL.md to edit a skill; a save is a new commit, which the next run mounts.</p>{{end}}
+<div class="box" id="src-skills"><div class="box-h">Skills <span class="xs mu num">{{len $s.Skills}}</span></div>
+<table class="tbl stk"><thead><tr><th>Name</th><th>Description</th><th>Listed by</th><th></th></tr></thead><tbody>
+{{range $s.Skills}}<tr data-skill="{{.Name}}"><td class="b mono tok">{{.Name}}</td><td class="xs" data-desc>{{.Desc}}</td><td class="xs" data-listed data-label="Listed by">{{range $i, $u := .Listed}}{{if $i}}, {{end}}<a href="{{$u.Href}}">{{$u.Words}}</a>{{else}}<span class="mu">no list</span>{{end}}</td>
+<td class="xs"><a href="{{.Href}}">{{if $s.Local}}Open SKILL.md{{else}}View SKILL.md{{end}}</a></td></tr>
+{{else}}<tr><td colspan="4" class="mu">{{if $s.Words}}{{$s.Words}}{{else}}No skill in this commit.{{end}}</td></tr>{{end}}</tbody></table></div>
+{{if and .CanEdit (not $s.Local)}}<div class="col gap4" id="src-actions"><div class="row gap4"><form method="post" action="/integrations/skills/fetch"><input type="hidden" name="name" value="{{$s.Name}}"><button class="btn s d" id="src-fetch-now">Fetch now</button></form>
+<form method="post" action="/integrations/skills/remove"><input type="hidden" name="name" value="{{$s.Name}}"><button class="btn s o" id="src-remove" data-remove-dialog="/integrations/remove?kind=skill_source&name={{$s.Name | urlquery}}">Remove…</button></form>
+</div><span class="xs mu">Fetch now brings the copy to the branch's head and checks that the repository answers. Remove takes the source's skills out of the agents and projects that list them; its credential stays on the Credentials page.</span></div>{{end}}
+</div>{{end}}
+
+{{define "source_skill"}}<div class="doc" data-page="source-skill">
+<div class="row between"><h1>{{.Name}} <span class="xs mu">skill of {{.Source}}</span></h1><a class="btn s g" href="/integrations/skills/{{.Source}}">All skills of {{.Source}}</a></div>
+<p class="xs mu">Read only: edit it in the source's repository, then Fetch now. Lists name it as <span class="mono">{{.Qualified}}</span>.{{with .Desc}} {{.}}{{end}}</p>
+<pre class="code" id="skill-text" style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Text}}</pre>
+</div>{{end}}

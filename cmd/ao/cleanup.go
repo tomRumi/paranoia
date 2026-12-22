@@ -1,0 +1,195 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"agent_orchestrator/pkg/launcher"
+)
+
+// cleaner is the app's one cleanup (owner rule 2026-11-23: a card is Done only when what it made is gone). The engine runs it on a cadence and the moment a card reaches Done
+// (engine.Deps.Sweep); `ao janitor` runs the same code by hand. What it clears: run networks and tool credentials a crash left, the workspaces of Done cards (to trash, wiped after 14 days),
+// the config of every ended run (its inbox and outbox stay while the card or chat exists), the run directories and workspaces of deleted cards and chats (to trash, wiped after 14 days), and project images that are
+// neither pinned nor the one before. Containers are the engine's own janitor (pkg/engine/janitor.go), which `ao janitor` asks first.
+type cleaner struct {
+	pool   *pgxpool.Pool
+	w      *launcher.Walls
+	runDir string
+	chat   *launcher.Walls // the chat instance's launcher (its networks are its own); nil: none
+}
+
+// all runs every sweep once and returns one line per action and 1 if any sweep failed; one that fails does not keep the others from running. minAge is the age a network, a credential
+// or a run directory must have (a start makes them just before the container exists). dry only reports.
+func (c *cleaner) all(ctx context.Context, minAge time.Duration, dry bool) (lines []string, rc int) {
+	verb := "removed"
+	if dry {
+		verb = "would remove"
+	}
+	fail := func(err error) {
+		fmt.Fprintln(os.Stderr, "cleanup:", err)
+		rc = 1
+	}
+	for _, w := range []*launcher.Walls{c.w, c.chat} {
+		if w == nil {
+			continue
+		}
+		gone, err := w.SweepNetworks(ctx, minAge, dry)
+		if err != nil {
+			fail(err)
+		}
+		for _, n := range gone {
+			kind := "network"
+			if strings.HasPrefix(n, "list ") {
+				kind = "egress" // "list 10.90.7.list": a list no network owns
+			}
+			lines = append(lines, fmt.Sprintf("%s %s %s (nothing owns it, older than %s)", verb, kind, n, minAge))
+		}
+	}
+	secs, err := c.w.SweepSecrets(ctx, minAge, dry) // tool credentials whose container is gone (a lost Remove, a crashed launcher)
+	if err != nil {
+		fail(err)
+	}
+	for _, n := range secs {
+		lines = append(lines, fmt.Sprintf("%s %s (no container, older than %s)", verb, n, minAge))
+	}
+	l, err := c.dirs(ctx, minAge, dry, "")
+	lines = append(lines, l...)
+	if err != nil {
+		fail(err)
+	}
+	if ir := imageRunner(c.pool, c.w); ir != nil { // project images: the pinned one and the one before it stay (imagebuild.Runner.Prune)
+		imgs, err := ir.Prune(ctx, dry)
+		if err != nil {
+			fail(err)
+		}
+		for _, n := range imgs {
+			lines = append(lines, fmt.Sprintf("%s project image %s (neither pinned nor the one before)", verb, n))
+		}
+	}
+	return lines, rc
+}
+
+// sweep is what the engine runs (engine.Deps.Sweep): everything on the cadence (card ""), or one card that has just reached Done. It says what it did on stdout, and why it failed on stderr.
+func (c *cleaner) sweep(ctx context.Context, card string) {
+	var lines []string
+	if card == "" {
+		lines, _ = c.all(ctx, 10*time.Minute, false) // a failed sweep says why on stderr (all)
+	} else {
+		var err error
+		if lines, err = c.card(ctx, card); err != nil {
+			fmt.Fprintln(os.Stderr, "cleanup:", err)
+		}
+	}
+	for _, l := range lines {
+		fmt.Println("serve: cleanup:", l)
+	}
+}
+
+// card is the sweep of one card that has just reached Done: its own workspaces go to trash and the config of its runs goes, with no grace (it has no run in flight).
+func (c *cleaner) card(ctx context.Context, uid string) (lines []string, err error) {
+	return c.dirs(ctx, 0, false, uid)
+}
+
+// dirs is the sweep of the run directory (runs/): everything under it, or, with a card uid, that card's only.
+func (c *cleaner) dirs(ctx context.Context, minAge time.Duration, dry bool, card string) (lines []string, err error) {
+	now := time.Now()
+	done, err := endedCard(ctx, c.pool, card) // without the list nothing is known to be finished
+	if err != nil {
+		return nil, fmt.Errorf("the cards that are Done cannot be read: %w", err)
+	}
+	untaken, err := untakenWorkspaces(ctx, c.pool) // without the record nothing is known to be safe to move
+	if err != nil {
+		return nil, fmt.Errorf("the take-back record of the workspaces cannot be read: %w", err)
+	}
+	wacts, werr := launcher.SweepWorkspaces(c.runDir, done, untaken, now, dry)
+	lines = append(lines, wacts...)
+	names, known, err := c.runStates(ctx, card)
+	if err != nil {
+		return lines, fmt.Errorf("the runs cannot be read: %w", err)
+	}
+	racts, rerr := launcher.SweepRunDirs(c.runDir, names, known, now, minAge, dry)
+	lines = append(lines, racts...)
+	errs := []error{werr, rerr}
+	if card == "" { // what belongs to no card or chat that exists is the whole-box sweep's
+		o, err := c.owners(ctx)
+		if err != nil {
+			return lines, fmt.Errorf("the owners of the workspaces cannot be read: %w", err)
+		}
+		oacts, oerr := launcher.SweepOwnerlessWorkspaces(c.runDir, o, now, dry)
+		lines = append(lines, oacts...)
+		errs = append(errs, oerr)
+	}
+	for _, e := range errs {
+		if e != nil {
+			err = e
+		}
+	}
+	return lines, err
+}
+
+// runStates names the run directories to look at and what the database says of each: the run directories of runDir, or of one card's runs.
+func (c *cleaner) runStates(ctx context.Context, card string) ([]string, map[string]launcher.RunState, error) {
+	var names []string
+	if card == "" {
+		names = launcher.RunDirNames(c.runDir)
+	}
+	rows, err := c.pool.Query(ctx, `SELECT r.container_name, r.status NOT IN ('starting','running'), coalesce(r.ended_at, 'epoch'::timestamptz)
+		FROM ao.runs r LEFT JOIN ao.cards c ON c.id=r.card_id WHERE ($1='' AND r.container_name = ANY($2)) OR ($1<>'' AND c.uid::text=$1)`, card, names)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	known := map[string]launcher.RunState{}
+	for rows.Next() {
+		var n string
+		var st launcher.RunState
+		if err := rows.Scan(&n, &st.Ended, &st.EndedAt); err != nil {
+			return nil, nil, err
+		}
+		known[n] = st
+		if card != "" {
+			names = append(names, n)
+		}
+	}
+	return names, known, rows.Err()
+}
+
+// owners reads who exists: every card and chat, the Done cards, and the cards with a check running.
+func (c *cleaner) owners(ctx context.Context) (launcher.Owners, error) {
+	o := launcher.Owners{Cards: map[string]bool{}, Chats: map[string]bool{}, Done: map[string]bool{}, Busy: map[string]bool{}}
+	set := func(m map[string]bool, q string) error {
+		rows, err := c.pool.Query(ctx, q)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				return err
+			}
+			m[s] = true
+		}
+		return rows.Err()
+	}
+	if err := set(o.Cards, `SELECT uid::text FROM ao.cards`); err != nil {
+		return o, err
+	}
+	if err := set(o.Chats, `SELECT id::text FROM ao.chats`); err != nil {
+		return o, err
+	}
+	done, err := endedCards(ctx, c.pool)
+	if err != nil {
+		return o, err
+	}
+	for _, u := range done {
+		o.Done[u] = true
+	}
+	err = set(o.Busy, `SELECT split_part(run_key, ':', 2) FROM ao.runs WHERE kind='check' AND status IN ('starting','running')`)
+	return o, err
+}

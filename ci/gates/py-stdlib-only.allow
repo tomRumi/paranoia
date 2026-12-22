@@ -1,0 +1,4 @@
+# Imports of a module outside the standard library that the owner has let stand: "<file> <module>", one per line, with the reason. An entry that no longer matches an import fails
+# the gate (remove it).
+# A module of this repo that is not beside the file: mutants.py puts ci/engine on sys.path itself and imports ci/engine/judge.py.
+ci/broker/mutants.py judge

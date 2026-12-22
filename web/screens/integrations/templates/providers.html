@@ -1,0 +1,85 @@
+{{define "provider_bars"}}{{with .Bar}}{{template "check_bar" .}}{{end}}{{if .Done}}<div class="okbar" role="status" id="prov-done"><div class="grow">{{.Done}}</div></div>{{end}}
+{{if .Refusal}}<div class="refuse" role="alert" id="prov-refusal"><div class="m"><b>Refused.</b> {{.Refusal}}{{with .InUse}}<ul id="prov-in-use">{{range .}}<li><a href="{{.Href}}">{{.Words}}</a></li>{{end}}</ul>{{end}}</div></div>{{end}}
+{{if .ModulesError}}<p class="xs mu" id="prov-modules-error">{{.ModulesError}}</p>{{end}}{{end}}
+
+{{define "provider_lines"}}<div class="xs" data-sign-in><b>Signs in with:</b> {{.SignIn}}{{if not .NoKey}} · {{if .KeySet}}<span data-key>set, version {{.KeyVersion}}{{with .KeyUpdated}}, written {{.}}{{end}}{{with .KeyUsed}}, last used {{.}}{{end}}</span>{{else if .KeyName}}<span data-key><b>not set</b></span>{{else}}<span data-key>no key credential (added by hand)</span>{{end}}{{end}}</div>
+<div class="xs" data-agent-reads>{{.KeyWords}}</div>
+<div class="xs" data-check>{{with .Check}}{{if .Checked}}<b>Last check</b> {{.At}} <span class="spill {{if .OK}}ok{{else}}bad{{end}}">{{if .OK}}ok{{else}}failed{{end}}</span> {{if .SaidAbove}}<span class="mu">as said above</span>{{else}}{{template "check_words" .}}{{end}}{{else}}<span class="mu">Not checked yet.</span>{{end}}{{end}}</div>
+{{with .Check}}{{template "check_details" .}}{{end}}
+{{if .RefusedRun}}<div class="xs" data-refused-run><span class="spill bad">refused</span> A real run was {{.RefusedWords}} (<a href="/runs/{{.RefusedRun}}">R-{{.RefusedRun}}</a>): the check above reads the form of the token only.{{if .KeyName}} <a class="link" href="{{.Href}}/key">{{if .KeySet}}Change the key{{else}}Set the key{{end}}</a>{{end}}</div>{{end}}
+<div class="xs" data-pairs>{{if .Pairs}}Works with harness: {{range $i, $p := .Pairs}}{{if $i}}, {{end}}{{$p.Harness}} {{$p.Version}} ({{if $p.Proven}}proven{{else}}<b>not proven</b>: this release ships it unproven, so agents cannot use it. Install a release whose proof passed (<a class="link" href="/settings/deploy">Update Paranoia</a>), or give the agents another provider or harness on their <a class="link" href="/agents">Config</a>.{{end}}){{end}}{{else}}<b>No installed harness accepts this sign-in kind ({{.Auth}}): agents cannot use it.</b>{{end}}</div>
+<div class="xs" data-hosts>{{if .Hosts}}Runs of this provider may reach: <span class="mono">{{range $i, $h := .Hosts}}{{if $i}}, {{end}}{{$h}}{{end}}</span> (besides their environment's hosts; never a host on the never list){{else}}Runs of this provider reach no host for the model.{{end}}</div>
+<div class="xs" data-models><a href="{{.Href}}/models">{{.Models}} model(s){{if ne .Models .ModelsOn}}, {{.ModelsOn}} on{{end}}</a></div>
+<div class="xs" data-agents>{{if .Agents}}Used by: {{range $i, $a := .Agents}}{{if $i}}, {{end}}<a href="{{$a.Href}}">{{$a.Words}}</a>{{end}}{{else}}<span class="mu">No agent uses it.</span>{{end}}</div>{{end}}
+
+{{define "providers"}}<div class="doc" data-page="providers">{{template "provider_bars" .}}
+<h1>Model providers</h1>
+<p class="mu">The services agents' models run on. Each provider is added from an installed provider module with one of its ways to sign in. A key or token is typed here once and never shown again, not even to you. <b>The agent can read the key its run is given</b>: it is handed to the agent's container when the run starts.</p>
+{{if .ListError}}<p class="refuse" id="prov-list-error">{{.ListError}}</p>{{end}}
+<div class="box" id="prov-list"><div class="box-h">Providers <span class="xs mu">{{len .Providers}}</span></div><div class="rows">
+{{range .Providers}}<div class="sr col gap4" data-provider="{{.Name}}" data-module="{{.Module}}">
+<div class="row between"><span><a href="{{.Href}}"><b>{{.Title}}</b></a> · <span class="mono">{{.Name}}</span>{{if .Test}} <span class="tag" data-test>TEST</span>{{end}}{{if not .Enabled}} <span class="tag">off</span>{{end}}</span>{{if $.CanEdit}}<a class="btn s g" href="{{.Href}}">Key, check, switch</a>{{end}}</div>
+{{template "provider_lines" .}}</div>
+{{else}}<div class="sr"><span class="mu">No model provider yet: add one below.</span></div>{{end}}
+</div></div>
+<div class="box" id="prov-modules"><div class="box-h">Installed modules you can add</div><div class="rows">
+{{range .Modules}}<div class="sr col gap4" data-add-module="{{.Name}}">
+<div class="row between"><span><b>{{.Title}}</b> <span class="xs mu">module {{.Name}}</span>{{if .Test}} <span class="tag" data-test>TEST</span>{{end}}</span>{{if and $.CanEdit (not .Refused)}}<a class="btn s d" href="/integrations/providers/new?module={{.Name}}" data-add="{{.Name}}">Add</a>{{end}}</div>
+{{with .Docs}}<div class="xs">{{.}}</div>{{end}}
+<div class="xs mu">Sign in with: {{range $i, $o := .Options}}{{if $i}} · {{end}}{{$o.Label}}{{if $o.Default}} (default){{end}}{{end}}{{with .Harnesses}} · meant for harness {{range $i, $h := .}}{{if $i}}, {{end}}{{$h}}{{end}}{{end}}{{if .Hosts}} · its runs may reach {{range $i, $h := .Hosts}}{{if $i}}, {{end}}{{$h}}{{end}}{{end}}</div>
+{{with .Refused}}<div class="xs refuse" data-refused>{{.}}</div>{{end}}</div>
+{{else}}<div class="sr"><span class="mu">{{if .ModulesError}}The modules cannot be listed now.{{else}}No provider module is installed. Modules are installed by the operator (ops/install-connectors.sh): Paranoia's claude and openrouter, and any in CONNECTORS_DIR.{{end}}</span></div>{{end}}
+</div><div class="box-b xs mu">Paranoia never installs a module from this page and cannot change one: a module is root-installed code, like a connector, and the hosts it names widen what an agent's container may reach.</div></div>
+</div>{{end}}
+
+{{define "provider_add_form"}}{{$m := .Module}}<form method="post" action="/integrations/providers" class="col gap4" autocomplete="off" id="prov-add-form"><input type="hidden" name="module" value="{{$m.Name}}">{{with .Next}}<input type="hidden" name="next" value="{{.}}">{{end}}
+<fieldset class="col gap4"><legend class="lbl">Sign in with</legend>
+{{range $m.Options}}<label class="col" data-option="{{.Kind}}"><span class="row"><input type="radio" name="auth" value="{{.Kind}}" id="auth-{{.Kind}}"{{if eq (index $.Form "auth") .Kind}} checked{{end}}> <b>{{.Label}}</b>{{if .Default}} <span class="xs mu">(default)</span>{{end}}</span>
+{{with .HowTo}}<span class="xs">{{.}}</span>{{end}}<span class="xs"><b>{{.Words}}</b></span><span class="xs mu">{{.CheckWords}}</span></label>{{end}}</fieldset>
+<div class="field"><label class="lbl" for="p-name">Name</label><input class="inp" id="p-name" name="name" maxlength="40" pattern="[a-z0-9]+(-[a-z0-9]+)*" value="{{index .Form "name"}}"><p class="xs mu">Empty: {{.DefaultNames}}; lower-case letters, digits and single hyphens.</p></div>
+<div class="field"><label class="lbl" for="p-key">Key or token</label><textarea class="inp" id="p-key" name="key" rows="2" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="-webkit-text-security:disc;font-family:monospace"></textarea><p class="xs mu">Write-only: never shown again; leave empty for a sign-in option that takes no key.</p></div>
+<div class="row"><button class="btn d" id="prov-add-save">Save and check</button></div></form>{{end}}
+
+{{define "provider_new"}}<div class="doc" data-page="provider-new">{{template "provider_bars" .}}
+<h1>Add {{.Module.Title}}{{if .Module.Test}} <span class="tag" data-test>TEST</span>{{end}}</h1>
+{{with .Module.Docs}}<p class="mu">{{.}}</p>{{end}}
+{{if .Module.Hosts}}<p class="xs">Runs of this provider may reach: <span class="mono">{{range $i, $h := .Module.Hosts}}{{if $i}}, {{end}}{{$h}}{{end}}</span>, besides their environment's hosts.</p>{{end}}
+{{if .Module.Refused}}<p class="refuse" id="prov-module-refused">{{.Module.Refused}}</p>{{else if .CanEdit}}{{template "provider_add_form" .}}{{end}}
+</div>{{end}}
+
+{{define "provider"}}<div class="doc" data-page="provider">{{template "provider_bars" .}}{{$p := .P}}
+<h1>{{$p.Title}} <span class="mono xs">{{$p.Name}}</span>{{if $p.Test}} <span class="tag" data-test>TEST</span>{{end}}{{if not $p.Enabled}} <span class="tag">off</span>{{end}}</h1>
+<div class="box" id="prov-detail" data-provider="{{$p.Name}}"><div class="rows"><div class="sr col gap4">
+<div class="xs mu">{{if $p.ByHand}}Added by hand, before provider modules: no module checks it or reads its models.{{else}}Module {{$p.Module}}{{end}} · address <span class="mono">{{$p.BaseURL}}</span>{{with $p.Note}} · {{.}}{{end}}</div>
+{{template "provider_lines" $p}}</div></div></div>
+{{if $p.OAuth}}<div class="box" id="prov-unattended"><div class="box-h">The deputy-owner on this subscription</div><div class="box-b xs">allow_unattended_oauth is <b>{{if not .UnattendedKnown}}unreadable{{else if .Unattended}}on{{else}}off{{end}}</b>. On: when a card reaches Done, the deputy-owner checks it on its own, on the owner's subscription (OAuth). Off: a card waits for Check now. <a class="link" href="/settings/deputy">Change it in Settings → Deputy-owner</a>.</div></div>{{end}}
+{{if .CanEdit}}<div class="box" id="prov-actions"><div class="box-h">Actions</div><div class="rows">
+<div class="sr row wrap gap4">{{if not $p.ByHand}}<form method="post" action="{{$p.Href}}/check"><button class="btn s d" id="prov-check">Check now</button></form>{{end}}
+{{if and (not $p.NoKey) $p.KeyName}}<a class="btn s o" href="{{$p.Href}}/key" id="prov-key-link">{{if $p.KeySet}}Change the key{{else}}Set the key{{end}}</a>{{end}}
+<form method="post" action="{{$p.Href}}/enabled"><input type="hidden" name="on" value="{{if $p.Enabled}}0{{else}}1{{end}}"><button class="btn s o" id="prov-switch">{{if $p.Enabled}}Switch off{{else}}Switch on{{end}}</button></form>
+<form method="post" action="{{$p.Href}}/remove"><button class="btn s o" id="prov-remove" data-remove-dialog="/integrations/remove?kind=provider&name={{$p.Name | urlquery}}">Remove…</button></form></div>
+<div class="sr"><span class="xs mu">Switch off: agents can no longer be saved with it. Remove: the provider, its models, its key and the key's vault entry with every version, for good. Agents on it move to a model you pick; older versions and past runs keep its name.</span></div>
+</div></div>{{end}}
+</div>{{end}}
+
+{{define "provider_key"}}{{$p := .P}}<div class="doc" data-page="provider-key">{{template "provider_bars" .}}
+<div class="row between"><h1>{{if $p.KeySet}}Change{{else}}Set{{end}} the key of {{$p.Title}} <span class="mono xs">{{$p.Name}}</span></h1><a class="btn s o" href="{{$p.Href}}">Back to {{$p.Name}}</a></div>
+<p class="mu">The {{$p.SignIn}} is typed here once and never shown again, not even to you. {{$p.KeyWords}}</p>
+{{with $p.HowTo}}<p class="xs" id="prov-key-howto">{{.}}</p>{{end}}
+<form method="post" action="{{$p.Href}}/key" class="col gap4" autocomplete="off" id="prov-key-form"><label class="lbl" for="k-new">{{if $p.KeySet}}New {{$p.SignIn}}{{else}}{{$p.SignIn}}{{end}}</label><textarea class="inp" id="k-new" name="key" rows="2" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" wrap="off" style="-webkit-text-security:disc;font-family:monospace" required></textarea>
+<div class="row"><button class="btn d" id="prov-key-save">{{if $p.KeySet}}Rotate and check{{else}}Save and check{{end}}</button></div>
+{{if $p.KeySet}}<p class="xs mu">The old value is kept as version {{$p.KeyVersion}} in the vault; runs already started keep the value they were given.</p>{{end}}</form>
+</div>{{end}}
+
+{{define "provider_models"}}<div class="doc" data-page="provider-models">{{template "provider_bars" .}}
+<h1>{{.Name}} <span class="xs mu">models</span></h1><p class="mu">The model ids this provider offers, as the provider writes them. The agent config editor offers the ones that are on. Removing a model moves the agents on it to a model you pick; older versions and past runs keep its name. Switching a model off stops agents being saved with it; a run of an agent version that already uses it is not stopped by this.</p>
+{{if .OAuth}}<p class="xs" id="models-known">This provider signs in with a Claude subscription (Max) token, which is used only by the Claude CLI inside runs: Paranoia never sends it anywhere. Its model list and limits are the Claude module's known models.</p>{{end}}
+<div class="box" id="models"><div class="rows">{{range .Models}}<div class="sr" data-model="{{.Model}}"><div class="grow" style="min-width:0"><div class="b">{{.Model}}{{if not .Enabled}} <span class="tag">off</span>{{end}}</div><div class="xs mu">context {{if .Context}}{{.Context}}{{else}}not known{{end}} · largest answer {{if .MaxOut}}{{.MaxOut}}{{else}}not known{{end}}{{if .Vision}} · images{{end}} · used by {{.Uses}} agent(s) now</div></div>
+ {{if $.CanEdit}}<form method="post" action="/integrations/providers/{{$.Name}}/models" class="row"><input type="hidden" name="model" value="{{.Model}}"><button class="btn s g" name="action" value="{{if .Enabled}}disable{{else}}enable{{end}}">{{if .Enabled}}Switch off{{else}}Switch on{{end}}</button><button class="btn s g" type="button" id="model-remove-{{.Model}}" data-remove-dialog="/integrations/remove?kind=model&name={{$.Name | urlquery}}&model={{.Model | urlquery}}">Remove…</button>{{if not $.ByHand}}<button class="btn s g" name="action" value="refresh">Read limits</button>{{end}}</form>
+ <form method="post" action="/integrations/providers/{{$.Name}}/models" class="row" data-edit="{{.Model}}"><input type="hidden" name="model" value="{{.Model}}"><input type="hidden" name="action" value="edit"><label class="lbl" for="ctx-{{.Model}}">Context</label><input class="inp" id="ctx-{{.Model}}" name="context_tokens" type="number" value="{{if .Context}}{{.Context}}{{end}}" placeholder="not known" style="width:110px"><label class="lbl" for="out-{{.Model}}">Largest answer</label><input class="inp" id="out-{{.Model}}" name="max_output_tokens" type="number" value="{{if .MaxOut}}{{.MaxOut}}{{end}}" placeholder="not known" style="width:110px"><button class="btn s g">Save</button></form>{{end}}</div>{{else}}<div class="sr"><span class="mu">None yet.</span></div>{{end}}</div></div>
+{{if and .CanEdit (not .ByHand)}}{{if .Offered}}<form method="post" action="/integrations/providers/{{.Name}}/models/add" class="box" id="models-offered"><div class="box-h">The provider's list: tick the ones to add</div>{{with .OfferedText}}<div class="box-b xs mu">{{.}}</div>{{end}}<div class="rows">
+{{range .Offered}}<label class="sr row" data-offered="{{.Model}}"><input type="checkbox" name="model" value="{{.Model}}"{{if .Have}} checked{{end}}> <span class="grow"><b>{{.Model}}</b> <span class="xs mu">context {{if .Context}}{{.Context}}{{else}}not known{{end}} · largest answer {{if .MaxOut}}{{.MaxOut}}{{else}}not known{{end}}{{if .Vision}} · images{{end}}{{if .Have}} · already offered (ticked: its limits are refreshed){{end}}</span></span></label>{{end}}
+</div><div class="box-b"><button class="btn d" id="models-add-ticked">Add the ticked models</button></div></form>
+{{else}}<form method="post" action="/integrations/providers/{{.Name}}/models/read"><button class="btn s g" id="models-read">Read the list from the provider</button></form>{{end}}{{end}}
+{{if .CanEdit}}<form method="post" action="/integrations/providers/{{.Name}}/models" class="col gap4" id="model-add"><input type="hidden" name="action" value="add"><label class="lbl" for="model">Add a model (the provider's own id)</label><input class="inp" id="model" name="model" type="text" autocomplete="off">
+ <p class="xs mu">Leave the two numbers empty and the provider's module is asked for them; where it cannot answer they stay empty, which means not known.</p><div class="grid2"><div class="field"><label class="lbl" for="context_tokens">Context tokens</label><input class="inp" id="context_tokens" name="context_tokens" type="number" placeholder="not known"></div><div class="field"><label class="lbl" for="max_output_tokens">Largest answer (tokens)</label><input class="inp" id="max_output_tokens" name="max_output_tokens" type="number" placeholder="not known"></div></div><label class="row"><input type="checkbox" name="vision"> Images reach the model</label><div class="row"><button class="btn big d" id="add">Add model</button></div></form>{{end}}</div>{{end}}

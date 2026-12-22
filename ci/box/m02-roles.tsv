@@ -1,0 +1,52 @@
+role	expect	sql
+ao_broker	ok	UPDATE runs SET result='{}'::jsonb, model_calls=model_calls+1, input_tokens=1, output_tokens=1, cache_tokens=1, turns=1 WHERE id=1
+ao_broker	ok	INSERT INTO tool_calls(run_id,server,tool,class,allowed) VALUES (1,'m','t2','write',false)
+ao_broker	ok	UPDATE tool_calls SET status='ok', is_error=false, millis=3 WHERE id=1
+ao_broker	ok	INSERT INTO log_lines(run_id,seq,text) VALUES (1,1,'x')
+ao_broker	ok	INSERT INTO mcp_tools(server_id,name) VALUES (1,'newtool')
+ao_broker	ok	UPDATE mcp_tools SET description='d', last_seen_at=now() WHERE name='t1'
+ao_broker	ok	UPDATE secret_refs SET last_used_at=now(), last_used_by='run 1' WHERE id=1
+ao_broker	ok	INSERT INTO evidence(card_id,kind,title,created_by) VALUES (1,'report','r',2)
+ao_broker	ok	INSERT INTO inbox_items(idempotency_key,kind,from_actor,title) VALUES ('k','question',2,'q')
+ao_broker	ok	INSERT INTO decisions(title,status,raised_by) VALUES ('d','waiting',2)
+ao_broker	ok	INSERT INTO cards(project_id,no,title,stage_key,created_by) VALUES (1,2,'child','backlog',2)
+ao_broker	ok	UPDATE cards SET scope_md='scope', updated_at=now() WHERE id=1
+ao_broker	ok	UPDATE projects SET next_card_no=next_card_no+1 WHERE id=1
+ao_broker	ok	INSERT INTO history(actor_id,kind,action,summary) VALUES (2,'card','card.created','from tool')
+ao_broker	ok	SELECT id, graph FROM workflow_versions LIMIT 1
+ao_broker	deny	SELECT graph_sha256 FROM workflow_versions
+ao_broker	deny	UPDATE workflow_versions SET graph='{}'
+ao_broker	ok	SELECT count(*) FROM agent_versions, providers, runs, settings, projects, mcp_servers, secret_refs, agents
+ao_broker	deny	UPDATE cards SET state='done' WHERE id=1
+ao_broker	deny	UPDATE cards SET stage_key='done' WHERE id=1
+ao_broker	deny	DELETE FROM cards WHERE id=1
+ao_broker	deny	UPDATE history SET summary='x'
+ao_broker	deny	DELETE FROM history
+ao_broker	deny	SELECT * FROM users
+ao_broker	deny	INSERT INTO users(id,login,display_name,password_hash) VALUES (9,'x','x','x')
+ao_broker	deny	SELECT * FROM auth_sessions
+ao_broker	deny	UPDATE settings SET value='true' WHERE key='paused'
+ao_broker	deny	INSERT INTO settings(key,value) VALUES ('x','1')
+ao_broker	deny	UPDATE mcp_servers SET url='http://evil'
+ao_broker	deny	UPDATE mcp_tools SET class='read' WHERE name='t1'
+ao_broker	deny	UPDATE runs SET status='ok' WHERE id=1
+ao_broker	deny	DELETE FROM runs WHERE id=1
+ao_broker	deny	UPDATE secret_refs SET bao_path='ao/other' WHERE id=1
+ao_broker	deny	INSERT INTO secret_refs(name,bao_path) VALUES ('s2','ao/s2')
+ao_broker	deny	INSERT INTO agents(id,name,move_role) VALUES (3,'x','x')
+ao_broker	deny	UPDATE agent_versions SET instructions_md='x'
+ao_broker	deny	INSERT INTO envs(name) VALUES ('x')
+ao_broker	deny	INSERT INTO effects(key,kind,policy,status) VALUES ('k','publish','retry_safe','done')
+ao_broker	deny	TRUNCATE tool_calls
+ao_broker	deny	CREATE TABLE ao.evil(x int)
+ao_broker	deny	DROP TABLE tool_calls
+ao_app	ok	INSERT INTO cards(project_id,no,title,stage_key,created_by) VALUES (1,9,'t','backlog',1)
+ao_app	ok	UPDATE cards SET state='ready' WHERE id=1
+ao_app	ok	DELETE FROM settings WHERE key='paused'
+ao_app	ok	INSERT INTO history(actor_id,kind,action,summary) VALUES (1,'card','card.moved','app row')
+ao_app	deny	UPDATE history SET summary='x'
+ao_app	deny	DELETE FROM history
+ao_app	deny	TRUNCATE history
+ao_app	deny	TRUNCATE cards CASCADE
+ao_app	deny	CREATE TABLE ao.evil(x int)
+ao_app	deny	DROP TABLE ao.history

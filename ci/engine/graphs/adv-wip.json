@@ -1,0 +1,142 @@
+{
+ "schema": 1,
+ "implicit": {
+  "backlog": {
+   "key": "backlog",
+   "name": "Backlog",
+   "owners": [
+    "owner"
+   ]
+  },
+  "blocked": {
+   "key": "blocked",
+   "name": "Blocked"
+  }
+ },
+ "nodes": [
+  {
+   "id": "n1",
+   "type": "trigger",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "placed",
+    "kind": "owner_places"
+   }
+  },
+  {
+   "id": "n2",
+   "type": "stage",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "key": "build",
+    "name": "Build",
+    "kind": "work",
+    "owners": [
+     "engineer"
+    ],
+    "wip": true
+   }
+  },
+  {
+   "id": "n3",
+   "type": "agent",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Work",
+    "agent": "engineer",
+    "env": "build",
+    "mode": "ro",
+    "mcp": [],
+    "timeout_minutes": 90,
+    "retries": 1
+   }
+  },
+  {
+   "id": "n4",
+   "type": "gate",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "name": "Gate",
+    "gate": "owner",
+    "evidence": [
+     {
+      "kind": "report",
+      "label": "Report",
+      "required": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "n5",
+   "type": "stage",
+   "x": 0,
+   "y": 0,
+   "cfg": {
+    "key": "done",
+    "name": "Done",
+    "kind": "done",
+    "owners": []
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "n1",
+   "to": "n2",
+   "kind": "next"
+  },
+  {
+   "from": "n2",
+   "to": "n3",
+   "kind": "next"
+  },
+  {
+   "from": "n3",
+   "to": "n4",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n5",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n2",
+   "kind": "back"
+  }
+ ],
+ "moves": {
+  "owner": [
+   [
+    "backlog",
+    "build"
+   ],
+   [
+    "build",
+    "backlog"
+   ],
+   [
+    "build",
+    "blocked"
+   ],
+   [
+    "blocked",
+    "backlog"
+   ],
+   [
+    "blocked",
+    "build"
+   ],
+   [
+    "done",
+    "backlog"
+   ]
+  ]
+ }
+}

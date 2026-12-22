@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""The fake provider module (tests only, design v3 M3 §4.2): the provider profile of the connector contract with no outside system, for the fake harness.
+
+Contract (pkg/connector): argv[1] is the verb; stdin is one JSON object; stdout is one JSON object; a non-zero exit is a failure. It is installed only with
+ops/install-connectors.sh --with-test-modules (install.sh --test-modules): its manifest says "test": true, and pages mark it. It reaches nothing: its base URL is the seeded
+placeholder's, which the fake harness never calls.
+
+  manifest    profile provider, wire openai, auth none (the default and only option), no egress host, the model fake-model.
+  check       ok, with no network. config.problem (a text): ok false with it, for the tests of a failed check.
+  models      fake-model.
+  model_info  fake-model: a 200000-token window, 8192 the largest answer; any other model is not known.
+"""
+import json, sys
+
+VERBS = ["manifest", "check", "models", "model_info"]
+MANIFEST = {
+    "profile": "provider",
+    "verbs": VERBS,
+    "config_keys": ["problem"],
+    "title": "Fake provider (tests)",
+    "wire": "openai",
+    "default_base_url": "http://127.0.0.1:1/placeholder",
+    "auth": [{"kind": "none", "label": "No key", "vault_field": "", "default": True, "agent_can_read": False, "proxy": "never", "check": "none", "how_to": ""}],
+    "egress_hosts": [],
+    "models": [{"id": "fake-model"}],
+    "harnesses": ["fake"],
+    "docs": "The product's own stand-in provider for the fake harness: no model is called and nothing is reached.",
+    "test": True,
+}
+
+
+def main():
+    verb = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = sys.stdin.read()
+    req = json.loads(raw) if raw.strip() else {}
+    cfg = req.get("config") or {}
+    if verb == "manifest":
+        out = MANIFEST
+    elif verb == "check":
+        out = {"ok": False, "text": str(cfg["problem"])} if cfg.get("problem") else {"ok": True, "text": "The fake provider needs no key and calls nothing."}
+    elif verb == "models":
+        out = {"models": [{"id": "fake-model", "context_tokens": 200000, "max_output_tokens": 8192}]}
+    elif verb == "model_info":
+        out = {"context_tokens": 200000, "max_output_tokens": 8192} if req.get("model") == "fake-model" else {"context_tokens": 0, "max_output_tokens": 0, "problem": "The fake provider has only fake-model."}
+    else:
+        sys.stderr.write("unknown verb %r\n" % verb)
+        sys.exit(2)
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()

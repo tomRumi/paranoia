@@ -1,0 +1,15 @@
+{{define "remove"}}<form method="post" action="/integrations/remove" id="remove-form" data-remove-form>
+<input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="model" value="{{.Model}}">
+<h2 class="h5 mb-3" id="remove-title">Remove the {{.Title}}</h2>
+{{with .Warn}}<p class="mb-3" id="remove-warn">{{.}}</p>{{end}}
+{{if .Refusal}}<div class="alert alert-danger" role="alert" id="remove-refusal">{{.Refusal}}</div>{{end}}
+{{if .Live}}<div class="alert alert-warning" role="alert" id="remove-live"><b>A run is going with it.</b> Remove it when the run has ended: {{range $i, $u := .Live}}{{if $i}}, {{end}}<a href="{{$u.Href}}">{{$u.Words}}</a>{{end}}.</div>{{end}}
+{{if .Holders}}<p class="mb-2" id="remove-holders-title">Held by these. Remove writes a next version of each, as its label says; older versions and past runs keep it as they were.</p>
+<ul class="list-group mb-3" id="remove-holders">{{range .Holders}}<li class="list-group-item d-flex justify-content-between align-items-start gap-3"><span><a href="{{.Href}}">{{.Words}}</a>{{if .Reason}}<br><span class="small text-body-secondary">{{.Reason}}</span>{{end}}</span><span class="badge {{if .Open}}text-bg-warning{{else}}text-bg-secondary{{end}}"{{with .Need}} data-need-kind="{{.}}"{{end}}>{{.Status}}</span></li>{{end}}</ul>
+{{else if not .Live}}<p class="mb-3" id="remove-nothing">Nothing holds it.</p>{{end}}
+{{range .Pickers}}<div class="mb-3"><label class="form-label" for="replace-{{.Kind}}">Move {{.Who}} to another {{.Title}}</label>
+<select class="form-select" id="replace-{{.Kind}}" name="replace_{{.Kind}}" required data-need="{{.Kind}}"><option value="">Pick one…</option>{{$p := .Picked}}{{range .Options}}<option value="{{.}}"{{if eq . $p}} selected{{end}}>{{.}}</option>{{end}}</select>
+{{if not .Options}}<div class="form-text">There is no other {{.Title}} to move them to: add one first.</div>{{end}}</div>{{end}}
+<div class="d-flex justify-content-end gap-2"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+<button class="btn btn-danger" id="remove-go"{{if .Blocked}} disabled data-blocked{{else if .Unpicked}} disabled{{end}}>{{if .Holders}}Release all and remove{{else}}Remove{{end}}</button></div>
+</form>{{end}}

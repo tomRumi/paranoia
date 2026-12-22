@@ -1,0 +1,11 @@
+# Daily; the nightly full run is off by default and ci/run-all is the only other caller of ci/cleanup.sh. Persistent: a box that was off at the time runs it at the next boot.
+[Unit]
+Description=Agent Orchestrator CI: daily ci/cleanup.sh
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

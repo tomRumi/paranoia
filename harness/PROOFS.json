@@ -1,0 +1,55 @@
+[
+  {
+    "name": "claude",
+    "version": "2.1.311",
+    "tree_sha256": "1546cbcd90468324993e07d7e66ad9d058533cee977ea2e8040ea0b1ac5d40a9",
+    "suite": "ci/harness-contract/real.sh claude",
+    "suite_sha256": "b23861f5d7b4dc5258f81a8d0ffa482ad667de4fff1a7a7f574be2b6228f7a75",
+    "result": "ALL PASS",
+    "commit": "81515207edfe98167e6fbf0f2ae1576170be926b",
+    "release": "2.1.42",
+    "ran_at": "2026-12-22T18:26:20Z",
+    "always": [
+      "batch",
+      "claude-api",
+      "code-review",
+      "dataviz",
+      "debug",
+      "deep-research",
+      "doctor",
+      "fewer-permission-prompts",
+      "loop",
+      "plugin-authoring",
+      "run",
+      "run-skill-generator",
+      "simplify",
+      "update-config",
+      "verify",
+      "workflow-authoring"
+    ]
+  },
+  {
+    "name": "fake",
+    "version": "1",
+    "tree_sha256": "0e1ffb8431e3a908ee85b21b6813fb060abed0db64bfdc32d3373f5428008a9c",
+    "suite": "ci/harness-contract/run.sh",
+    "suite_sha256": "13a29025928494ca7bee9992136e5d268060fec5ecc0abd35d6de01c863b244e",
+    "result": "ALL PASS",
+    "commit": "81515207edfe98167e6fbf0f2ae1576170be926b",
+    "release": "2.1.42",
+    "ran_at": "2026-12-22T18:26:46Z",
+    "always": []
+  },
+  {
+    "name": "pi",
+    "version": "1.5.0",
+    "tree_sha256": "00a8e73872f99ca6f33576db62bb388ac26758cb6e0297d5ee9ee386ee467343",
+    "suite": "ci/harness-contract/real.sh pi",
+    "suite_sha256": "b23861f5d7b4dc5258f81a8d0ffa482ad667de4fff1a7a7f574be2b6228f7a75",
+    "result": "ALL PASS",
+    "commit": "81515207edfe98167e6fbf0f2ae1576170be926b",
+    "release": "2.1.42",
+    "ran_at": "2026-12-22T18:28:09Z",
+    "always": []
+  }
+]

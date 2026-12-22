@@ -1,0 +1,230 @@
+#!/bin/sh
+# harness/fake/run: the fake contract harness (design 8.1). POSIX sh, no jq, no model. It obeys the contract and is scripted by /config/fake.json:
+#   sleep N      seconds the run takes (default 1)       events N     event lines written while running (default 3)
+#   exit N       exit code (default 0; the exit table: 2 10 11 12 13 15 ...)
+#   verdict V    verdict of the typed result (default pass)     summary S   its summary. With a broker socket the harness says it the way a real agent does, through the
+#                factory tool submit_result, and result.json is its stats only (no verdict, as design 8.1 has it); with no socket (the slice-1 runner) it can only write it in result.json
+#   file_verdict V   result.json also claims this verdict, whatever was submitted (a file that lies or is out of date: it must not be believed)
+#   submit false the harness never tells the broker its verdict (an agent that forgot submit_result); result.json is still written. It submits only when /inbox/ready.md lists the
+#                factory tools ("Factory tools ..."): a run offered none (a read-only open-web agent) ends ok with its answer and result.json
+#   result false leave no result: nothing submitted, no result.json (exit 0 with no answer)    hang true   never finish (the runtime's timeout ends it)
+#   fault NAME   a harness that misbehaves, for the chaos soak (ask: asks the owner and ends its turn with no result); the marker /outbox/fault.txt is written BEFORE the behaviour so a checker can prove it happened:
+#   ux_idea T    the typed result carries one UX idea with title T (ux_ideas, design 4.3); with ux_idea_by A only in a run of agent A (config/role.json)
+#   tool NAME    call a factory tool over the broker socket while running (submit_result, create_card, ask_owner, file_decision, write_scope, attach_evidence); with tool_title T for its text
+#   mcp SERVER   call the MCP tool mcp_tool on that server through the gateway (arguments {}); a tool error or a refused call ends the run with exit 13 and the marker mcp-failed
+#   gate_evidence false  turn off what the fake does by itself: the evidence its step's gate asks for (/inbox/ready.md "What the gate asks of you"); scripting `tool` turns it off too
+#   write PATH   write a line to PATH (inside /work: the ro/rw proof); a failed write is NOT an error of the run, it is recorded in /outbox/write.txt (ok or refused)
+#   read PATH    read the file at PATH, logged as the real harnesses log a read tool call (`read {"path":...}`): the agent-read rows of the run page's context sources
+#   ready_problem env|cfg|prov   the ready verb reports an environment problem, a configuration problem, or the provider being busy (it names it)
+#   ready_host H the `ready` verb also makes a CONNECT through $HTTPS_PROXY to H:443; no 200 from the proxy is an environment problem
+#                silent (no events, never finishes)  oom (allocates past the memory limit)  partial (half a result, then exit 137 as if killed)  garbage (result.json is not JSON)
+#                big (a 12 MB result)  lie (result says pass, exit 1)  enospc (the disk fills up: a write fails, exit 1)
+# Verbs: ready | start <msg> | deliver <msg> | export <dir> | end. SIGTERM: exit 143. Unknown verb: exit 2.
+# The script is /config/fake.json, the file a driver writes per run. A run that is given none (the product's own renderer writes no fake.json) reads fake.json beside this file, so a scripted
+# copy of the harness tree, seeded as the harness, scripts every run of an instance wired as deployed.
+cfg=/config/fake.json; [ -s "$cfg" ] || cfg=$(dirname "$0")/fake.json
+num() { sed -n "s/.*\"$1\" *: *\(-\{0,1\}[0-9][0-9]*\).*/\1/p" "$cfg" 2>/dev/null | head -n 1; }
+str() { sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" "$cfg" 2>/dev/null | head -n 1; }
+flag() { sed -n "s/.*\"$1\" *: *\(true\|false\).*/\1/p" "$cfg" 2>/dev/null | head -n 1; }
+sock=/run/factory/broker.sock
+# ready: with a broker socket this asks the broker (a real 1-token call on the run's provider, tools/list per server) and, when fake.json names a host, proves the proxy route;
+# without a socket (the contract test, no broker) there is nothing to prove and it says so.
+# can_write DIR: by trying. `[ -w DIR ]` asks access(2), which says yes for a directory on a read-only bind mount in the rootless podman of the deployed instance (user ao_app) while a
+# write fails with EROFS (found by M2.5 on the deployed instance: every read-only run was "not ready").
+can_write() { p="$1/.ready-probe.$$"; if ( : > "$p" ) 2>/dev/null; then rm -f "$p"; return 0; fi; return 1; }   # in a subshell: a failed redirection of the special built-in `:` ends the shell that runs it
+ready_verb() {
+  mkdir -p /outbox
+  # the workdir is mounted in the mode the run says (design 10.1): a ro run whose /work can be written has no wall, a rw run whose /work cannot has no use
+  if [ -d /work ]; then
+    case "${FACTORY_MODE:-}" in
+      ro|brainstorm) if can_write /work; then printf '{"ready":false,"problems":[{"code":"workdir_mode","class":"configuration","text":"The work directory is writable in a read-only run: the mount is wrong, so the run is not started."}]}\n' > /outbox/ready.json; return 1; fi ;;
+      rw) if ! can_write /work; then printf '{"ready":false,"problems":[{"code":"workdir_mode","class":"configuration","text":"The work directory is read-only in a read-write run: the mount is wrong."}]}\n' > /outbox/ready.json; return 1; fi ;;
+    esac
+  fi
+  if [ ! -S "$sock" ] && [ -n "${FACTORY_BROKER:-}" ]; then
+    printf '{"ready":false,"problems":[{"code":"broker_down","class":"environment","text":"The broker has no socket for this run. It is asked again by itself."}]}\n' > /outbox/ready.json; return 1; fi
+  if [ ! -S "$sock" ]; then printf '{"ready":true,"problems":[],"checked":["no broker socket: nothing to prove"]}\n' > /outbox/ready.json; return 0; fi
+  if ! command -v curl >/dev/null 2>&1; then
+    printf '{"ready":false,"problems":[{"code":"harness_tool","class":"configuration","text":"curl is missing in the env image, the harness cannot reach the broker"}]}\n' > /outbox/ready.json; return 1; fi
+  ans=$(curl -s -m 25 --unix-socket "$sock" http://broker/ready) || ans=
+  if [ -z "$ans" ]; then
+    printf '{"ready":false,"problems":[{"code":"broker_down","class":"environment","text":"The broker does not answer on its socket. It is asked again by itself."}]}\n' > /outbox/ready.json; return 1; fi
+  rp=$(str ready_problem)   # a problem the ready verb reports whatever the broker said (the fake's way to be an environment that is not ready)
+  case "$rp" in
+    env)  printf '{"ready":false,"problems":[{"code":"fake_env","class":"environment","text":"The fake environment is not ready. It is asked again by itself."}]}\n' > /outbox/ready.json; return 1;;
+    cfg)  printf '{"ready":false,"problems":[{"code":"fake_cfg","class":"configuration","text":"The fake configuration is wrong. Fix it, then Re-run."}]}\n' > /outbox/ready.json; return 1;;
+    prov) printf '{"ready":false,"problems":[{"code":"provider_busy","class":"environment","provider":"placeholder","retry_in_ns":3000000000,"text":"Provider placeholder is busy or down (HTTP 529). It is asked again by itself."}]}\n' > /outbox/ready.json; return 1;;
+  esac
+  h=$(str ready_host)
+  if [ -n "$h" ] && [ -n "$HTTPS_PROXY" ]; then
+    c=$(curl -s -m 10 -o /dev/null -p -x "$HTTPS_PROXY" -w '%{http_code}' "https://$h/" 2>/dev/null)
+    case "$c" in 000|403) printf '{"ready":false,"problems":[{"code":"egress","class":"environment","text":"The proxy does not let this run reach %s (%s)."}]}\n' "$h" "$c" > /outbox/ready.json; return 1;; esac
+  fi
+  printf '%s\n' "$ans" > /outbox/ready.json
+  case "$ans" in *'"ready":true'*) return 0;; *) return 1;; esac
+}
+# factory NAME JSON-ARGS : one tools/call on the broker's factory server; prints the answer. A refusal or an error is a failure of this call.
+factory() { curl -s -m 20 --unix-socket "$sock" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" "http://broker/mcp/${3:-factory}"; }
+# checked ANSWER MARKER : a tools/call answer that carries no result, or says isError, ends the run with exit 13 and the marker in /outbox/fault.txt
+checked() { case "$1" in *'"result"'*) case "$1" in *'"isError":true'*) echo "$2" > /outbox/fault.txt; exit 13;; esac;; *) echo "$2" > /outbox/fault.txt; exit 13;; esac; }
+verb=${1:-}
+case "$verb" in
+  ready)   ready_verb; exit $? ;;
+  start|deliver) ;;
+  export)  d=${2:?usage: export <dir>}; mkdir -p "$d"; printf '# transcript (fake)\n' > "$d/transcript.md"; printf '{"fake":true}\n' > "$d/transcript.jsonl"; printf '{"harness":"fake"}\n' > "$d/manifest.json"; exit 0 ;;
+  end)     rm -rf /state/* 2>/dev/null; exit 0 ;;
+  *)       echo "unknown verb: $verb" >&2; exit 2 ;;
+esac
+if [ "$verb" = deliver ] && [ ! -s /state/session ]; then echo "no session to resume" >&2; exit 10; fi
+trap 'exit 143' TERM INT
+echo "$verb" >> /state/verbs   # which wakes this session has had (start, then deliver ...): a test reads it to see that a Re-run, a retry and an answer continue the session
+sid=$(cat /state/session 2>/dev/null); [ -n "$sid" ] || { sid="fake-$$-$(date +%s)"; echo "$sid" > /state/session; }
+# what the run received (design v3 M4 §6.3, the contract's received.json), as seen in the container, names only: each skill folder under /skills, the MCP names of
+# /config/role.json (it holds no secret), the files under /run/secrets, and which of the variables the launcher names in FACTORY_SECRET_ENV are set
+jarr() { awk 'BEGIN{printf "["} NF{gsub(/"/,"\\\""); printf "%s\"%s\"", (c++?",":""), $0} END{printf "]"}'; }
+received() {
+  sk=$(for d in /skills/*/; do [ -f "${d}SKILL.md" ] && basename "$d"; done | jarr)
+  tl=$(sed -n 's/.*"mcp":\[\(.*\)\],"mode":.*/\1/p' /config/role.json 2>/dev/null | grep -o '"name":"[^"]*"' | sed 's/^"name":"//; s/"$//' | jarr)
+  sf=$(for f in /run/secrets/*; do [ -f "$f" ] && basename "$f"; done | jarr)
+  ev=$(echo "${FACTORY_SECRET_ENV:-}" | tr ',' '\n' | while read -r v; do case "$v" in ''|*[!A-Za-z0-9_]*) ;; *) eval "x=\${$v:-}"; [ -n "$x" ] && echo "$v";; esac; done | jarr)
+  printf '{"source":"fake: as seen in the container","skills":%s,"repo_skills":[],"tools":%s,"secret_files":%s,"env_names":%s}\n' "$sk" "$tl" "$sf" "$ev" > /outbox/received.json
+}
+received
+n=$(num events); n=${n:-3}; s=$(num sleep); s=${s:-1}
+ft=$(str fault)
+case "$ft" in
+  silent)  echo silent > /outbox/fault.txt; while :; do sleep 1; done ;;
+  oom)     echo oom > /outbox/fault.txt; x=$(head -c 400000000 /dev/zero | tr '\0' a); echo "${#x}" > /dev/null; exit 0 ;;
+  partial) echo partial > /outbox/fault.txt; printf '{"session":"' > /outbox/result.json; exit 137 ;;  # a process cannot SIGKILL itself when it is PID 1 of the container: 137 is what the runtime would report
+  enospc)  dd if=/dev/zero of=/tmp/big bs=1M count=64 2>/dev/null || { echo enospc > /outbox/fault.txt; exit 1; } ;;
+esac
+change_work() {
+  [ -e /work/.git ] && can_write /work || return 0
+  echo "change by the fake harness, run $$ at $(date +%s)" >> /work/fake-change.txt
+  # /work is owned by another uid than this process (the host's, mapped) and the root may be read-only: git is told the directory is safe and given an identity on the command line, never from a config file
+  g() { git -c safe.directory=/work -c user.name=fake-harness -c user.email=fake-harness@example.invalid -C /work "$@"; }
+  if out=$(g add fake-change.txt 2>&1 && g commit -q -m "fake harness: the change the gate asks a diff of" 2>&1); then
+    printf '{"t":%s,"kind":"tool","text":"shell {\\"cmd\\":\\"git commit\\"}"}\n' "$(date +%s)" >> /outbox/events.jsonl
+  else
+    printf '{"t":%s,"kind":"log","text":"the fake harness could not commit its change in /work: %s"}\n' "$(date +%s)" "$(printf %s "$out" | tr '\n"\\' '   ' | cut -c1-300)" >> /outbox/events.jsonl
+  fi
+}
+# gate_evidence: what a competent agent does with the section "What the gate asks of you" of /inbox/ready.md (pkg/evidence Brief writes it from the gate's own config, one line per required entry:
+# `- KIND "LABEL": how [MARKER]`): each entry is done through the same tools a real agent has, whichever gate or workflow it is, routed on the MARKER that ends the line and nothing else: [kind:K]
+# attach_evidence for a kind that is a file (a screenshot is a real 1x1 PNG: the importer judges the bytes), [read-other:SERVER] a read tool call on a server other than SERVER (the reviewer's own look),
+# [own-check] a command run. Off when fake.json scripts a `tool` (the script is
+# explicit and wins) or says "gate_evidence": false; with no broker socket or no section there is nothing to do.
+gate_evidence() {
+  [ -S "$sock" ] && [ -s /inbox/ready.md ] || return 0
+  [ -z "$(str tool)" ] && [ "$(flag gate_evidence)" != false ] || return 0
+  asks=$(awk '/^# What the gate asks of you$/{f=1;next} f&&/^- /{print;g=1;next} f&&g&&/^$/{exit}' /inbox/ready.md)
+  [ -n "$asks" ] || return 0
+  mkdir -p /outbox/evidence; k=0
+  # a work step that is asked for a diff changes code, as a real agent does: a file written in /work and committed (the product takes back only committed work, see TakeBack in pkg/gitsync). Routed on the marker
+  # [kind:diff] alone; a reviewer's /work is read-only and a /work with no repository has nothing to commit, so both are left as they are.
+  case "$asks" in *"[kind:diff]"*) change_work ;; esac
+  while IFS= read -r l; do
+    k=$((k+1)); kind=${l#- }; kind=${kind%% *}; mk=${l##* \[}; mk=${mk%\]}; title=${l#*\"}; title=${title%%\"*}; title=$(printf '%s' "$title" | tr -d '"\\')
+    case "$mk" in
+      read-other:*)
+        other=${mk#read-other:}
+        for srv in $(sed -n 's/^MCP server \([^ ]*\) .*/\1/p' /inbox/ready.md); do
+          [ "$srv" = "$other" ] && continue
+          tool=$(grep "^MCP server $srv " /inbox/ready.md | sed 's/^[^:]*): //' | tr ',' '\n' | sed -n 's/^ *\([^ ]*\) (read)$/\1/p' | head -n 1); [ -n "$tool" ] || continue
+          curl -s -m 20 --unix-socket "$sock" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":{}}}" "http://broker/mcp/$srv" > /outbox/gate-read.txt; break
+        done ;;
+      own-check)
+        printf '{"t":%s,"kind":"tool","text":"shell {\\"cmd\\":\\"echo checked\\"}"}\n' "$(date +%s)" >> /outbox/events.jsonl
+        sh -c 'echo checked' > /dev/null && res=ok || res=failed
+        printf '{"t":%s,"kind":"tool","text":"result %s"}\n' "$(date +%s)" "$res" >> /outbox/events.jsonl ;;
+      *)
+        case "$kind" in screenshot|diff|report|link|reviewer_check|checklist|transcript) ;; *) continue ;; esac
+        f="gate-$k-$kind"; extra=
+        case "$kind" in
+          screenshot) f=$f.png; printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\234\143\140\000\000\000\002\000\001\110\257\244\161\000\000\000\000\111\105\116\104\256\102\140\202' > "/outbox/evidence/$f" ;;
+          link)       f=; extra=',"url":"http://127.0.0.1/fake"' ;;
+          *)          f=$f.txt; printf '%s: written by the fake harness\n' "$title" > "/outbox/evidence/$f" ;;
+        esac
+        a="{\"kind\":\"$kind\",\"title\":\"$title\"$extra${f:+,\"path\":\"evidence/$f\"}}"
+        r=$(factory attach_evidence "$a"); echo "$r" >> /outbox/gate-evidence.txt
+        checked "$r" gate-evidence-failed ;;
+    esac
+  done <<EOF
+$asks
+EOF
+}
+# run_calls: the tool, MCP and write steps of fake.json
+run_calls() {
+  t=$(str tool); tt=$(str tool_title); tt=${tt:-fake}
+  if [ "$t" = submit_result ]; then t=; fi   # the verdict is submitted when the work is done (below), once
+  if [ -n "$t" ]; then
+    case "$t" in
+      create_card)     a="{\"title\":\"$tt\"}" ;;
+      ask_owner)       a="{\"question\":\"$tt\"}" ;;
+      file_decision)   a="{\"title\":\"$tt\"}" ;;
+      write_scope)     a="{\"scope_md\":\"$tt\"}" ;;
+      attach_evidence) a="{\"kind\":\"report\",\"title\":\"$tt\",\"path\":\"evidence/$tt.txt\"}"; mkdir -p /outbox/evidence; echo "$tt" > "/outbox/evidence/$tt.txt" ;;
+      *) a='{}' ;;
+    esac
+    r=$(factory "$t" "$a"); echo "$r" > /outbox/tool.txt
+    checked "$r" tool-failed
+  fi
+  m=$(str mcp)
+  if [ -n "$m" ]; then
+    r=$(curl -s -m 20 --unix-socket "$sock" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+      -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$(str mcp_tool)\",\"arguments\":{}}}" "http://broker/mcp/$m")
+    echo "$r" > /outbox/mcp.txt
+    checked "$r" mcp-failed
+  fi
+  rd=$(str read)
+  if [ -n "$rd" ]; then printf '{"t":%s,"kind":"tool","text":"read {\\"path\\":\\"%s\\"}"}\n' "$(date +%s)" "$rd" >> /outbox/events.jsonl; cat "$rd" > /dev/null 2>&1; fi
+  w=$(str write)
+  if [ -n "$w" ]; then if echo "written by the fake" >> "$w" 2>/dev/null; then echo ok > /outbox/write.txt; else echo refused > /outbox/write.txt; fi; fi
+}
+i=1
+while [ "$i" -le "$n" ]; do printf '{"t":%s,"kind":"log","text":"step %s of %s"}\n' "$(date +%s)" "$i" "$n" >> /outbox/events.jsonl; i=$((i+1)); done
+run_calls
+gate_evidence
+if [ "$(flag hang)" = true ]; then echo hang > /outbox/fault.txt; while :; do sleep 1; done; fi
+sleep "$s" & wait $!
+case "$ft" in
+  garbage) echo garbage > /outbox/fault.txt; printf '{"verdict":' > /outbox/result.json; exit 0 ;;
+  big)     echo big > /outbox/fault.txt; { printf '{"verdict":"pass","summary":"'; head -c 12000000 /dev/zero | tr '\0' x; printf '"}\n'; } > /outbox/result.json; exit 0 ;;
+  lie)     echo lie > /outbox/fault.txt; printf '{"verdict":"pass","summary":"all good"}\n' > /outbox/result.json; exit 1 ;;
+  ask)     echo ask > /outbox/fault.txt; exit 0 ;;   # an agent that asked the owner a question and ended its turn: no result. (The question itself is the broker's row; the chaos soak's launcher writes it, there is no broker there.)
+esac
+code=$(num exit); code=${code:-0}
+[ "$code" = 0 ] || { echo "exit-$code" > /outbox/fault.txt; exit "$code"; }
+v=$(str verdict); v=${v:-pass}; sm=$(str summary); sm=${sm:-fake run}; fv=$(str file_verdict)
+printf 'fake answer\n' > "/outbox/turn-$(date +%s).txt"
+[ "$(flag result)" = false ] && { echo noresult > /outbox/fault.txt; exit 0; }
+vf="$v"   # no socket (the slice-1 runner, the contract test): the file is the only way to say it
+if [ -S "$sock" ]; then   # the agent's way: tell the broker; result.json then holds the stats alone
+  vf=
+  if [ "$(flag submit)" != false ] && grep -q '^Factory tools' /inbox/ready.md 2>/dev/null; then   # like an agent: submit only when ready.md offers the factory tools (a read-only open-web agent has none)
+    ux=$(str ux_idea); by=$(str ux_idea_by); ideas=
+    if [ -n "$ux" ] && { [ -z "$by" ] || grep -q "\"agent\": *\"$by\"" /config/role.json 2>/dev/null; }; then ideas=",\"ux_ideas\":[{\"title\":\"$ux\",\"body_md\":\"filed by the fake harness\"}]"; fi
+    # an agent grades only when its ready.md says it may (the grades right); the broker refuses a grade from any other agent
+    crit=; if grep -q "^You may grade this card's acceptance criteria" /inbox/ready.md 2>/dev/null; then for a in $(sed -n '/^## Acceptance criteria$/,/^## What has happened to the card$/p' /inbox/history.md 2>/dev/null | sed -n 's/^- \(A[0-9][0-9]*\) (.*/\1/p' | sort -u); do crit="$crit${crit:+,}{\"id\":\"$a\",\"grade\":\"pass\",\"evidence\":\"the fake harness grades every criterion pass\"}"; done; fi   # a checker grades each acceptance criterion of the card (the ids listed in history.md) on its own
+    cnf=; [ "$v" = could_not_finish ] && cnf=",\"cause\":\"agent\",\"needs\":\"$sm\""   # could_not_finish carries a cause and needs
+    sub="{\"verdict\":\"$v\",\"summary\":\"$sm\"$cnf,\"ruled_out\":[\"the fake harness checks nothing\"],\"criteria\":[$crit]$ideas}"
+    r=$(factory submit_result "$sub")
+    # a refusal that says no command ended ok is acted on once, as a competent agent does: run the command (a real one) and let the harness record the call, then say the same result again. The
+    # product reads the run's log about once a second, so the agent waits a moment. What the product accepts is its own record (the tool lines), never text the agent attaches. The two facts (an
+    # error, and the words) are read apart: the order of the fields in the JSON answer is the server's, not ours.
+    case "$r" in *'"isError":true'*) case "$r" in *'no command that ended ok'*)
+        printf '{"t":%s,"kind":"tool","text":"shell {\\"cmd\\":\\"echo did-the-work\\"}"}\n' "$(date +%s)" >> /outbox/events.jsonl
+        sh -c 'echo did-the-work' > /dev/null && res=ok || res=failed
+        printf '{"t":%s,"kind":"tool","text":"result %s"}\n' "$(date +%s)" "$res" >> /outbox/events.jsonl
+        sleep 3
+        r=$(factory submit_result "$sub") ;; esac ;; esac
+    echo "$r" > /outbox/submit.txt
+    checked "$r" submit-failed
+  fi
+fi
+[ -n "$fv" ] && vf="$fv"
+claim=; [ -n "$vf" ] && claim=",\"verdict\":\"$vf\",\"summary\":\"$sm\""
+printf '{"session":"%s","model":"fake-model","turns":1,"input_tokens":0,"output_tokens":0,"cache_tokens":0,"tool_calls":0,"stop_reason":"end_turn","exit":0%s}\n' "$sid" "$claim" > /outbox/result.json
+exit 0

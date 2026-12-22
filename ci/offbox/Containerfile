@@ -1,0 +1,6 @@
+# The Go container of ci/offbox/test.sh: the CI job image (IMG_GOLANG of ops/pins.txt, Go = GO_VERSION) plus jq, which the harness glue, the redact filter and the watchdog
+# script need (every tool image and the box have it; their tests fail without it, never skip). git and python3 are in the base already. The version is pinned; when Debian
+# replaces it on the mirror the build fails and the pin is moved here, on purpose.
+ARG IMG_GOLANG
+FROM ${IMG_GOLANG}
+RUN export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq --no-install-recommends jq=1.7.1-6+deb13u4 >/dev/null && rm -rf /var/lib/apt/lists/* && jq --version

@@ -1,0 +1,20 @@
+# ntfy of one AO install (LLD 9.3): the push pipe to the owner's phone, loopback only (tailscale serve puts it on the tailnet). Nobody may read or write without a login (deny-all);
+# the broker publishes with the token ops/install.sh made and put in the vault (agent_orchestrator/services/ntfy, field token). Its user and data are its own.
+[Unit]
+Description=Agent Orchestrator push (ntfy, @NTFY_U@)
+After=network.target
+
+[Service]
+User=@NTFY_U@
+Group=@NTFY_U@
+ExecStart=@ROOTBIN@/ntfy serve --listen-http 127.0.0.1:@NTFY_PORT@ --base-url @NTFY_BASE@ --cache-file @NTFY_DIR@/cache.db --auth-file @NTFY_DIR@/auth.db --auth-default-access deny-all
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@NTFY_DIR@
+
+[Install]
+WantedBy=multi-user.target

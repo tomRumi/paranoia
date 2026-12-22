@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""The Forgejo connector: the code profile of the connector contract (pkg/connector code.go, LLD 4.2) for one repository on a Forgejo instance.
+
+Contract (pkg/connector): argv[1] is the verb; stdin is one JSON object (the verb's input, "config" and "budget_seconds"); stdout is one JSON object; a non-zero exit is a failure.
+The broker runs it with the project's secrets as environment variables: FORGEJO_TOKEN, the bot account's access token (scope write:repository). The token goes only into the
+Authorization header of requests to config.forgejo_url; it is never printed, and redirects are not followed (a redirect would carry the header to another address).
+
+config: forgejo_url (the instance's address, http(s)://host[:port], no path), repo (owner/name), base (the branch merges go to; default main).
+        Which checks must be green is read from the base branch's protection (status_check_contexts), never from this config; a stored required_workflows is ignored.
+        A repository whose base branch requires no check: every workflow that ran for the head, at least one.
+
+  manifest     profile code, the verbs, config_keys and config_defaults; with a config that names the repository, also "git": its clone address, the base branch and
+               FORGEJO_TOKEN as the secret git presents (the product's git keeps its working copy in step with the repository: pkg/gitsync). No network.
+  health       the repository answers with the token, the token may write to it, the base branch exists
+  branch_open  card/<card> from the base branch, unless it exists
+  mr_open      the open merge request (pull request) of card/<card> into base, else a new one; title and body carry the card key
+  ci_status    the CI of the request's head commit. Where the base branch's protection requires checks, those: each context "<workflow> / <job> (<event>)" is read from the commit's
+               combined status (what the protection itself checks) and counts only when the status is the Actions runner's (no creator) and its link is a run of this very commit;
+               a status anyone posted is no proof that CI ran (R20 b). A head counts every required context; the base branch's head only the push ones (a pull_request
+               workflow never runs there). Contexts are matched with fnmatch, which lacks gobwas/glob's {a,b}, backslash escapes and [^a]: such a protection pattern reads pending. A required check with no such status is pending, a red one is a failure. Without such protection: the Actions runs, per workflow.
+  ci_runs      the CI of the repository as a whole, for a reader with no card: the runs of the base branch's head commit and of each open merge request's head (at most 10, newest
+               first; "more" counts the rest), each the answer of ci_status.
+  merge        only when ci_status of the head is green (R20 a), or none: no run, and no status check required by the base branch's
+               branch protection (enable_status_check, status_check_contexts of GET /branches/{base}), so there is nothing to wait for; then a fast-forward-only merge pinned to that head (head_commit_id), so a push after the CI was read is refused
+               by Forgejo. Forgejo's "Changed protected files" refusal is needs_owner with the request's link (R17: the owner merges fence requests in Forgejo); its refusal for
+               status checks is ci_not_green; any other refusal is refused, in Forgejo's words. After a merge the base branch is read back: it must be the head.
+  repo_delete  the project is being deleted: the repository goes. Only when the token is an admin of it (Forgejo: the owner, or an admin collaborator); a repository that
+               is already gone is {"deleted": false}. The repository's address is read back: it must answer 404.
+
+The code host verbs (design v3 M3 §5.1): the module registered as a code host, called with the host's address only (config forgejo_url, no repo) and the host's bot token.
+  host_check   GET /api/v1/version (the instance answers) and GET /api/v1/user (the token: who the bot is; Forgejo refuses a token without read:user with a 403 naming the
+               scope). Forgejo does not list a token's scopes, so "scopes" are the ones the calls proved (read:user; write:repository is proven per repository, by health,
+               when a project picks one).
+  repo_list    GET /api/v1/user/repos, every page: the repositories the bot may push to, with their default branch.
+  webhook      the repository's hook to Paranoia's webhook listener (input url; the secret as WEBHOOK_SECRET, never printed): kept when one with that url exists (its secret and
+               events brought up to date), else made. Forgejo lets only an admin of the repository manage its hooks: without that the answer is ok false with Forgejo's words,
+               and the project stays poll-only.
+  repo_create  input name: POST /api/v1/user/repos (createCurrentUserRepo, CreateRepoOption: name, private, auto_init, default_branch) makes a private repository of the bot
+               account with an initial commit, so its base branch (main) exists. The answer names owner/name as Forgejo does. A refusal of Forgejo (name taken 409, invalid name
+               422, the token may not write 403) is ok false in Forgejo's words, not a failure of the verb. Asked for a name the bot already has, it is the 409: nothing is changed.
+"""
+import fnmatch, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+
+VERBS = ["manifest", "health", "branch_open", "mr_open", "ci_status", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create"]
+HOST_CONFIG = {
+    "url_key": "forgejo_url", "repo_key": "repo", "token_env": "FORGEJO_TOKEN", "title": "Forgejo", "browse_path": "/{repo}/src/branch/{branch}/{path}",
+    "token_help": "A token of the bot account with the scopes write:repository, read:user and write:user (Forgejo: the bot's Settings, Applications, Generate new token; Forgejo "
+                  "files a user making a repository of its own under write:user, so \"Create a repository\" needs it). Deleting a "
+                  "project's repository with the project also needs the bot to be an admin of the repository; without it, the delete stops at the repository and says so.",
+}
+HOOK_EVENTS = ["push", "pull_request", "action_run_success", "action_run_failure", "action_run_recover"]  # what pkg/connector/forgejo Parse reads
+CONFIG_KEYS = ["forgejo_url", "repo", "base"]
+DEFAULTS = {"base": "main"}
+GREEN, RED = {"success"}, {"failure", "cancelled", "skipped"}  # models/actions/status.go: unknown, waiting, running and blocked are not done
+URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+CARD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+DEADLINE = None
+
+
+def fail(msg, code=1):
+    sys.stderr.write(msg + "\n")
+    sys.exit(code)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def conf(cfg, key):
+    return cfg[key] if key in cfg else DEFAULTS.get(key)
+
+
+def host(cfg):
+    url = str(cfg.get("forgejo_url") or "")
+    if not URL_RE.match(url):
+        fail("config forgejo_url must be the instance's address, http(s)://host[:port] with no path, not %r" % url)
+    return url.rstrip("/") + "/api/v1"
+
+
+def target(cfg):
+    repo = str(cfg.get("repo") or "")
+    base = host(cfg)
+    if not REPO_RE.match(repo):
+        fail("config repo must be owner/name, not %r" % repo)
+    return base + "/repos/" + repo
+
+
+def api(cfg, method, path, body=None, at_host=False, soft=False):
+    """One request; returns (HTTP status, decoded JSON or None). A Forgejo refusal is returned with its message, not raised; an address that does not answer fails the verb,
+    or with soft (the check verbs, which answer in classes) is status 0 with the reason.
+    at_host: path is under the instance's /api/v1 (the code host verbs), not under the repository's."""
+    tok = os.environ.get("FORGEJO_TOKEN", "")
+    if not tok:
+        fail("FORGEJO_TOKEN is not set: the project's connector config must name the bot token as the secret FORGEJO_TOKEN")
+    url = (host(cfg) if at_host else target(cfg)) + path
+    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), method=method)
+    req.add_header("Authorization", "token " + tok)
+    req.add_header("Accept", "application/json")
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    left = 30 if DEADLINE is None else max(DEADLINE - time.time() - 3, 1)
+    try:
+        with OPENER.open(req, timeout=left) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw.strip() else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            msg = json.loads(raw).get("message") or ""
+        except (ValueError, AttributeError):
+            msg = raw.decode("utf-8", "replace")[:300]
+        return e.code, {"message": str(msg)}
+    except (urllib.error.URLError, OSError) as e:
+        why = "Forgejo at %s does not answer: %s" % (cfg.get("forgejo_url"), getattr(e, "reason", e))
+        if soft:
+            return 0, {"message": why}
+        fail(why)
+
+
+def need(st, got, want, what):
+    if st not in want:
+        fail("%s: Forgejo answered HTTP %d: %s" % (what, st, (got or {}).get("message", "")))
+    return got
+
+
+def branch_of(req):
+    card = str(req.get("card", ""))
+    if not CARD_RE.match(card) or card.endswith(".lock"):
+        fail("%r cannot name a card branch" % card, 2)
+    return card, "card/" + card
+
+
+def q(ref):
+    return urllib.parse.quote(ref, safe="/")
+
+
+def find_pr(cfg, branch):
+    """The card's merge request: the open one of branch into base; else a merged one; else None (a closed, unmerged one is gone)."""
+    base, page = conf(cfg, "base"), 1
+    while True:  # Forgejo keeps at most one open request per head and base (a second is refused, 409)
+        st, prs = api(cfg, "GET", "/pulls?state=open&limit=50&page=%d" % page)
+        prs = need(st, prs, (200,), "listing the open merge requests") or []
+        for p in prs:
+            if p["head"]["ref"] == branch and p["base"]["ref"] == base:
+                return p
+        if len(prs) < 50:
+            break
+        page += 1
+    st, p = api(cfg, "GET", "/pulls/%s/%s" % (q(base), q(branch)))
+    return p if st == 200 and p.get("merged") else None
+
+
+def others_open(cfg, branch, number):
+    """True when an open merge request other than #number (into any base) has branch as its head: such a branch is still in use and is never deleted. A listing that fails counts as in use:
+    deleting the branch is best effort and never fails the merge."""
+    page = 1
+    while True:
+        st, prs = api(cfg, "GET", "/pulls?state=open&limit=50&page=%d" % page, soft=True)
+        if st != 200:
+            return True
+        prs = prs or []
+        if any(p["head"]["ref"] == branch and p["number"] != number for p in prs):
+            return True
+        if len(prs) < 50:
+            return False
+        page += 1
+
+
+def deletable(cfg, branch, number):
+    """A merged card branch may go unless it is the base branch or another open request uses it."""
+    return branch != conf(cfg, "base") and not others_open(cfg, branch, number)
+
+
+def merged_head(cfg, number):
+    """The head a request was merged at: refs/pull/N/head. The request's own head.sha is not it: Forgejo 15 shows the branch's tip there while the branch exists. "" when unreadable."""
+    st, refs = api(cfg, "GET", "/git/refs/pull/%d/head" % number, soft=True)
+    if st != 200:
+        return ""
+    return next((r["object"]["sha"] for r in refs or [] if r.get("ref") == "refs/pull/%d/head" % number), "")
+
+
+def drop_branch(cfg, branch, number, head):
+    """Delete a merged request's head branch that a merge left behind (a merge by the owner in Forgejo): only while the branch still ends at the merged head (commits pushed after the merge are
+    new work; head comes from merged_head), and best effort. An unreadable merged head keeps the branch. True when the branch is gone."""
+    st, b = api(cfg, "GET", "/branches/" + q(branch), soft=True)
+    if st == 404:
+        return True
+    if st != 200 or not head or ((b or {}).get("commit") or {}).get("id") != head or not deletable(cfg, branch, number):
+        return False
+    st, _ = api(cfg, "DELETE", "/branches/" + q(branch), soft=True)
+    return st in (204, 404)
+
+
+def branch_note(br, gone):
+    return " Branch %s %s." % (br, "deleted" if gone else "kept (deleting it is best effort)")
+
+
+def required_checks(cfg):
+    """The status checks Forgejo's branch protection of the base branch requires before a merge (enable_status_check + status_check_contexts of GET /branches/{base}); [] when none."""
+    st, b = api(cfg, "GET", "/branches/" + q(conf(cfg, "base")))
+    b = need(st, b, (200,), "reading the base branch %s" % conf(cfg, "base"))
+    return list(b.get("status_check_contexts") or []) if b.get("enable_status_check") else []
+
+
+def workflow_files(cfg, sha):
+    """The workflow files of the repository at the commit; [] when it has no CI there (no workflow directory, or Forgejo Actions turned off for the repository).
+    Forgejo has no list-workflows call: the two directories its runner reads are listed at the commit, a 404 meaning none."""
+    st, repo = api(cfg, "GET", "")
+    if need(st, repo, (200,), "reading the repository %s" % cfg.get("repo")).get("has_actions") is False:
+        return []
+    files = []
+    for d in (".forgejo/workflows", ".github/workflows"):
+        st, got = api(cfg, "GET", "/contents/%s?ref=%s" % (d, q(sha)))
+        got = need(st, got, (200, 404), "listing %s at %s" % (d, sha[:12]))
+        files += [f.get("name", "") for f in got if isinstance(f, dict) and f.get("type") == "file" and str(f.get("name", "")).endswith((".yml", ".yaml"))] if st == 200 and isinstance(got, list) else []
+    return files
+
+
+def ci_of(cfg, pr, base=False):
+    """ci_status of a merge request's head commit (base: the base branch's own head): the base branch's required checks where it has any, else the Actions runs."""
+    if pr is None:
+        return {"state": "none", "sha": "", "url": "", "runs": [], "detail": "the card has no open merge request"}
+    sha, runs, page = pr["head"]["sha"], [], 1
+    while True:
+        st, got = api(cfg, "GET", "/actions/runs?head_sha=%s&limit=50&page=%d" % (sha, page))
+        got = need(st, got, (200,), "listing the CI runs of %s" % sha[:12])
+        batch = got.get("workflow_runs") or []
+        runs += batch
+        if len(batch) < 50 or len(runs) >= int(got.get("total_count") or 0):
+            break
+        page += 1
+    newest = {}  # (workflow, event) -> the newest run: a re-run of a run keeps its id, a second event (push, pull_request) is its own run
+    for r in runs:
+        if r.get("commit_sha") != sha:
+            continue
+        k = (r.get("workflow_id", ""), r.get("event", ""))
+        if k not in newest or r["id"] > newest[k]["id"]:
+            newest[k] = r
+    checks = required_checks(cfg)
+    if checks:
+        return protected_ci(cfg, pr, sha, checks, runs, base)
+    out, problems = [], []
+    for w in sorted({w for w, _ in newest}):
+        mine = [r for (rw, _), r in sorted(newest.items()) if rw == w]
+        if not mine:
+            out.append({"workflow": w, "state": "pending", "url": ""})
+            problems.append("%s has not run yet" % w)
+        for r in mine:
+            s = r.get("status", "")
+            state = "success" if s in GREEN else "failure" if s in RED else "pending"
+            out.append({"workflow": w, "state": state, "url": r.get("html_url", ""), "status": s, "event": r.get("event", ""), "created": r.get("created", "")})
+            if state != "success":
+                problems.append("%s (%s) is %s: %s" % (w, r.get("event", ""), s, r.get("html_url", "")))
+    if not out:  # nothing ran: no CI at this commit (no workflow files, or Actions off) means nothing to wait for; workflow files with no run yet means the run is still to come
+        files = workflow_files(cfg, sha)
+        if files:
+            return {"state": "pending", "sha": sha, "url": pr["html_url"], "runs": [],
+                    "detail": "this repository has checks (%s) and none has started yet" % ", ".join(files)}
+        return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [],
+                "detail": "No checks are required for this repository, so it was merged without waiting."}
+    states = {r["state"] for r in out}
+    state = "failure" if "failure" in states else "pending" if "pending" in states else "success"
+    detail = "; ".join(problems) or "every check passed"
+    return {"state": state, "sha": sha, "url": pr["html_url"], "runs": out, "detail": detail}
+
+
+CTX_RE = re.compile(r"^.* \(([A-Za-z_]+)\)$")
+RUN_LINK_RE = re.compile(r"/actions/runs/([0-9]+)(/|$)")
+STATUS_STATE = {"success": "success", "failure": "failure", "error": "failure", "warning": "failure"}  # anything else (pending, absent) is not done
+
+
+def protected_ci(cfg, pr, sha, checks, runs, base):
+    """The base branch's required checks at a commit, from the combined commit status (the strings protection itself matches). A status counts only when the Actions runner posted it
+    (no creator) and its link is a run of this commit: one an account with write access posted is no proof that CI ran (R20 b)."""
+    st, got = api(cfg, "GET", "/commits/%s/status?limit=100" % sha)
+    got = need(st, got, (200,), "reading the checks of %s" % sha[:12])
+    mine = {}  # the run number in a run's address -> the run, for this commit
+    for r in runs:
+        m = RUN_LINK_RE.search(r.get("html_url", ""))
+        if m and r.get("commit_sha") == sha:
+            mine[m.group(1)] = r
+    posted = [s for s in got.get("statuses") or []]
+    out, problems = [], []
+    for c in checks:
+        ev = (CTX_RE.match(c) or [None, ""])[1]
+        if base and ev and ev != "push":
+            continue  # a pull_request workflow never runs on the base branch's own head
+        found = [s for s in posted if fnmatch.fnmatchcase(s.get("context", ""), c)]  # Forgejo matches a protection's contexts as globs (services/pull/commit_status.go)
+        if not found:
+            out.append({"workflow": c, "state": "pending", "url": "", "event": ev})
+            problems.append("%s has not run yet" % c)
+        for s in found:
+            ctx = s.get("context", "")
+            m = RUN_LINK_RE.search(s.get("target_url") or "")
+            run = mine.get(m.group(1)) if m and not s.get("creator") else None
+            if run is None:
+                out.append({"workflow": ctx, "state": "pending", "url": "", "event": ev})
+                problems.append("%s has a status that is not from a CI run of this commit" % ctx)
+                continue
+            state = STATUS_STATE.get(s.get("status", ""), "pending")
+            out.append({"workflow": ctx, "state": state, "url": run.get("html_url", ""), "status": s.get("status", ""), "event": ev, "created": run.get("created", "")})
+            if state != "success":
+                problems.append("%s is %s: %s" % (ctx, s.get("status", ""), run.get("html_url", "")))
+    if not out:  # a base branch that requires only pull_request checks has none to wait for on its own head
+        return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [], "detail": "No push checks are required on the base branch."}
+    states = {r["state"] for r in out}
+    return {"state": "failure" if "failure" in states else "pending" if "pending" in states else "success", "sha": sha, "url": pr["html_url"], "runs": out,
+            "detail": "; ".join(problems) or "every required check passed"}
+
+
+MAX_PRS = 10
+
+
+def ci_runs(cfg, req):
+    """The CI of the repository with no card in view: the base branch's head and the open merge requests' heads, each as ci_status answers it."""
+    base = conf(cfg, "base")
+    st, b = api(cfg, "GET", "/branches/" + q(base))
+    sha = need(st, b, (200,), "reading the base branch %s" % base)["commit"]["id"]
+    _, repo = api(cfg, "GET", "")
+    tip = ci_of(cfg, {"head": {"sha": sha}, "html_url": (repo or {}).get("html_url", "") + "/commit/" + sha}, base=True)
+    if req.get("prs") is False:  # a reader of the base branch alone (the ci alert) is not given the requests'
+        tip["branch"] = base
+        return {"base": tip, "prs": [], "more": 0}
+    st, prs = api(cfg, "GET", "/pulls?state=open&limit=%d&page=1" % (MAX_PRS + 1))
+    prs = need(st, prs, (200,), "listing the open merge requests") or []
+    out = []
+    for p in prs[:MAX_PRS]:
+        if p["base"]["ref"] == base:
+            out.append({"number": p["number"], "title": p.get("title", ""), "branch": p["head"]["ref"], "url": p["html_url"], "ci": ci_of(cfg, p)})
+    tip["branch"] = base
+    return {"base": tip, "prs": out, "more": max(len(prs) - MAX_PRS, 0)}
+
+
+def health(cfg):
+    points, problems = {}, []
+    st, repo = api(cfg, "GET", "")
+    points["repository"] = "ok" if st == 200 else "bad"
+    if st != 200:
+        problems.append("the repository %s cannot be read with the token: HTTP %d %s" % (cfg.get("repo"), st, (repo or {}).get("message", "")))
+    else:
+        points["write access"] = "ok" if (repo.get("permissions") or {}).get("push") else "bad"
+        st, _ = api(cfg, "GET", "/branches/" + q(conf(cfg, "base")))
+        points["base branch"] = "ok" if st == 200 else "bad"
+    return {"ok": not problems and all(v == "ok" for v in points.values()), "problems": problems, "points": points}
+
+
+def branch_open(cfg, req):
+    _, br = branch_of(req)
+    st, b = api(cfg, "GET", "/branches/" + q(br))
+    created = st == 404
+    if created:
+        st, b = api(cfg, "POST", "/branches", {"new_branch_name": br, "old_branch_name": conf(cfg, "base")})
+        if st == 409:  # made by someone else between the two calls
+            created = False
+            st, b = api(cfg, "GET", "/branches/" + q(br))
+        need(st, b, (200, 201), "opening the branch %s" % br)
+    need(st, b, (200, 201), "reading the branch %s" % br)
+    _, repo = api(cfg, "GET", "")
+    return {"branch": br, "sha": b["commit"]["id"], "url": (repo or {}).get("html_url", "") + "/src/branch/" + q(br), "created": created}
+
+
+def mr_open(cfg, req):
+    card, br = branch_of(req)
+    pr, created = find_pr(cfg, br), False
+    if pr is None:
+        title = str(req.get("title") or "").strip()
+        body = {"head": br, "base": conf(cfg, "base"), "title": title if card in title else ("%s: %s" % (card, title) if title else "Card %s" % card),
+                "body": ("%s\n\nCard %s" % (str(req.get("body") or "").strip(), card)).strip()}
+        st, pr = api(cfg, "POST", "/pulls", body)
+        if st == 409:  # opened by someone else meanwhile
+            pr = find_pr(cfg, br)
+        else:
+            need(st, pr, (201,), "opening the merge request of %s (branch_open first)" % br)
+            created = True
+        if pr is None:
+            fail("Forgejo refused a second merge request for %s and none is open" % br)
+    return {"number": pr["number"], "url": pr["html_url"], "sha": pr["head"]["sha"], "created": created}
+
+
+def merge(cfg, req):
+    _, br = branch_of(req)
+    pr = find_pr(cfg, br)
+    if pr is None:
+        fail("the card has no open merge request to merge (mr_open first)")
+    ci = ci_of(cfg, pr)
+    if pr.get("merged"):  # merged before this call, by anyone (the owner's merge of a fence request in Forgejo included)
+        return {"result": "merged", "already": True, "url": pr["html_url"], "sha": pr.get("merge_commit_sha") or "", "ci": ci, "detail": "already merged",
+                "branch_deleted": drop_branch(cfg, br, pr["number"], merged_head(cfg, pr["number"]))}
+    if ci["state"] not in ("success", "none"):  # none: the project and the base branch require no CI, so there is nothing to wait for
+        return {"result": "ci_not_green", "url": pr["html_url"], "ci": ci, "detail": "not merged: the CI of %s is %s: %s" % (ci["sha"][:12], ci["state"], ci["detail"])}
+    # the merge removes the head branch itself (Forgejo's delete_branch_after_merge): what a card made is gone when it is Done
+    st, got = api(cfg, "POST", "/pulls/%d/merge" % pr["number"], {"Do": "fast-forward-only", "head_commit_id": ci["sha"], "delete_branch_after_merge": deletable(cfg, br, pr["number"])})
+    msg = (got or {}).get("message", "")
+    if st == 200:
+        st, b = api(cfg, "GET", "/branches/" + q(conf(cfg, "base")))
+        now = need(st, b, (200,), "reading the base branch after the merge")["commit"]["id"]
+        if now != ci["sha"]:
+            fail("Forgejo answered the merge with 200, but the base branch is %s, not the head %s" % (now[:12], ci["sha"][:12]))
+        gone = api(cfg, "GET", "/branches/" + q(br), soft=True)[0] == 404
+        return {"result": "merged", "url": pr["html_url"], "sha": now, "ci": ci, "detail": "fast-forwarded %s to %s" % (conf(cfg, "base"), now[:12]) + (" " + ci["detail"] if ci["state"] == "none" else "") + branch_note(br, gone),
+                "branch_deleted": gone}
+    if "protected files" in msg:
+        return {"result": "needs_owner", "url": pr["html_url"], "ci": ci,
+                "detail": "the request changes a protected (fence) path, so only the owner can merge it, in Forgejo: %s (Forgejo: %s)" % (pr["html_url"], msg)}
+    if "status check" in msg:
+        return {"result": "ci_not_green", "url": pr["html_url"], "ci": ci, "detail": "Forgejo's required status checks are not met: %s" % msg}
+    if st == 405 and "try again later" in msg.lower():
+        return not_yet_mergeable(cfg, pr, ci, msg)
+    return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "Forgejo refused the merge (HTTP %d): %s" % (st, msg)}
+
+
+def not_yet_mergeable(cfg, pr, ci, msg):
+    """Forgejo answers a merge 405 "Please try again later" for a request whose mergeability is not Mergeable: still being computed after it was opened or pushed to (routers/api/v1/repo/pull.go,
+    ErrNotMergeableState), but also one that cannot be merged. The merge is fast-forward-only, so git tells which: a head that adds nothing to the base has nothing to merge; a base that has
+    commits the head lacks has moved (the branch must be brought up to date); otherwise the base is inside the head, nothing can conflict, and Forgejo is only still checking (pending: the card asks again)."""
+    n, base, head = pr["number"], conf(cfg, "base"), ci["sha"]
+    if commits_between(cfg, base, head) == 0:
+        return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "Forgejo cannot merge pull request %d: the branch has nothing to merge into %s." % (n, base)}
+    if commits_between(cfg, head, base) > 0:
+        return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "Forgejo cannot merge pull request %d: %s has moved since this branch was made; bring the branch up to date, then Re-run. (Forgejo: %s)" % (n, base, msg)}
+    return {"result": "pending", "url": pr["html_url"], "ci": ci, "detail": "Forgejo is still checking whether pull request %d can be merged." % n}
+
+
+def commits_between(cfg, a, b):
+    """The number of commits of b that a lacks (Forgejo's compare a...b)."""
+    st, got = api(cfg, "GET", "/compare/%s...%s" % (q(a), q(b)))
+    return need(st, got, (200,), "comparing %s with %s" % (a[:12], b[:12]))["total_commits"]
+
+
+def repo_delete(cfg):
+    st, repo = api(cfg, "GET", "")
+    if st == 404:
+        return {"repo": cfg.get("repo"), "deleted": False, "detail": "the repository was already gone"}
+    need(st, repo, (200,), "reading the repository %s" % cfg.get("repo"))
+    if not (repo.get("permissions") or {}).get("admin"):
+        fail("the token may not delete %s (it is not an admin of the repository); nothing was deleted" % cfg.get("repo"))
+    st, got = api(cfg, "DELETE", "")
+    need(st, got, (204,), "deleting the repository %s" % cfg.get("repo"))
+    st, _ = api(cfg, "GET", "")
+    if st != 404:
+        fail("Forgejo answered the delete of %s with 204, but the repository still answers (HTTP %d)" % (cfg.get("repo"), st))
+    return {"repo": cfg.get("repo"), "deleted": True, "detail": "deleted"}
+
+
+def status_class(st):
+    """What an HTTP status means to the owner (the closed class vocabulary of the check answer: auth, no_credential, forbidden, unreachable, not_found, limit, other)."""
+    if st == 0 or st >= 500:
+        return "unreachable"
+    return {401: "auth", 403: "forbidden", 404: "not_found", 402: "limit", 429: "limit"}.get(st, "other")
+
+
+def host_check(cfg):
+    problems, cls = [], ""
+    st, v = api(cfg, "GET", "/version", at_host=True, soft=True)
+    if st == 0:  # nothing answered at the address: the class says so, so Paranoia's own helper is not blamed
+        why = (v or {}).get("message", "")
+        return {"ok": False, "api_version": "", "bot_login": "", "scopes": [], "problems": [why], "text": why, "class": "unreachable"}
+    version = (v or {}).get("version", "") if st == 200 else ""
+    if st not in (200, 401, 403):  # a refused token is said once, by the next call
+        problems.append("the instance did not answer its version: HTTP %d %s" % (st, (v or {}).get("message", "")))
+        cls = cls or status_class(st)
+    st, u = api(cfg, "GET", "/user", at_host=True, soft=True)
+    login, scopes = "", []
+    if st == 200:
+        login = (u or {}).get("login", "")
+        scopes.append("read:user")
+    elif st == 401:
+        problems.append("Forgejo refused the token (401): it is not a token of this instance, or it was deleted")
+        cls = cls or "auth"
+    elif st == 403:
+        msg = (u or {}).get("message", "")
+        problems.append("Forgejo refused to say who the token belongs to (403): %s. Make the bot's token with the scopes write:repository, read:user and write:user" % msg
+                        if "scope" in msg else "Forgejo refused the token (403): %s" % msg)
+        cls = cls or "forbidden"
+    else:
+        problems.append("Forgejo did not say who the token belongs to: HTTP %d %s" % (st, (u or {}).get("message", "")))
+        cls = cls or status_class(st)
+    ok = not problems and bool(login)
+    text = ("Forgejo %s answers; the token is the bot %s. Write access is checked when a project picks a repository." % (version, login)) if ok else "; ".join(problems)
+    return {"ok": ok, "api_version": version, "bot_login": login, "scopes": scopes, "problems": problems, "text": text, "class": "" if ok else (cls or "other")}
+
+
+def repo_list(cfg):
+    out, page = [], 1
+    while page <= 40:  # 2000 repositories at most: a bot of a project host has far fewer
+        st, got = api(cfg, "GET", "/user/repos?limit=50&page=%d" % page, at_host=True)
+        got = need(st, got, (200,), "listing the bot's repositories")
+        for r in got or []:
+            if (r.get("permissions") or {}).get("push") and not r.get("archived"):
+                out.append({"repo": r.get("full_name", ""), "push": True, "default_branch": r.get("default_branch") or "main"})
+        if len(got or []) < 50:
+            break
+        page += 1
+    out.sort(key=lambda r: r["repo"].lower())
+    return {"repos": out, "text": "%d repositories the bot may push to" % len(out)}
+
+
+def repo_create(cfg, req):
+    name = str(req.get("name") or "")
+    st, got = api(cfg, "POST", "/user/repos", {"name": name, "private": True, "auto_init": True, "default_branch": "main"}, at_host=True)
+    if st == 201:
+        full = (got or {}).get("full_name", "")
+        if not REPO_RE.match(full):
+            fail("making the repository %s: Forgejo answered 201 without its name (full_name)" % name)
+        return {"ok": True, "repo": full, "created": True, "default_branch": (got or {}).get("default_branch") or "main", "detail": "made %s, private, with its base branch" % full}
+    if st in (400, 401, 403, 409, 413, 422):
+        msg = (got or {}).get("message", "")
+        why = "A repository with that name already exists: pick it from the list below, or give another name." if st == 409 else "Forgejo refused to make %s (HTTP %d): %s" % (name, st, msg)
+        if st == 403 and "scope" in msg:  # Forgejo files POST /user/repos under write:user (the live answer of 15.0.11: "required scope(s): [write:user]")
+            why += ". Make the bot's token with the scopes write:repository, read:user and write:user (Integrations, Code hosts, the host's card, Change the bot token)"
+        return {"ok": False, "repo": "", "created": False, "default_branch": "", "detail": why}
+    need(st, got, (201,), "making the repository %s" % name)
+
+
+def webhook(cfg, req):
+    url, secret = str(req.get("url") or ""), os.environ.get("WEBHOOK_SECRET", "")
+    if not re.match(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9/_.-]*$", url):
+        fail("the webhook's url must be Paranoia's listener, http(s)://host[:port]/path, not %r" % url, 2)
+    if not secret:
+        fail("WEBHOOK_SECRET is not set: the broker hands the hook's secret as WEBHOOK_SECRET", 2)
+    hook = {"type": "forgejo", "active": True, "events": HOOK_EVENTS, "config": {"url": url, "content_type": "json", "secret": secret}}
+    st, hooks = api(cfg, "GET", "/hooks")
+    if st == 403:
+        return {"ok": False, "created": False, "id": 0, "detail": "Forgejo lets only an admin of %s manage its webhooks, and the bot is not one (%s). Make the bot an admin of the repository, or leave the project poll-only." % (cfg.get("repo"), (hooks or {}).get("message", ""))}
+    need(st, hooks, (200,), "listing the webhooks of %s" % cfg.get("repo"))
+    for h in hooks or []:
+        if (h.get("config") or {}).get("url") == url or h.get("url") == url:
+            st, got = api(cfg, "PATCH", "/hooks/%d" % h["id"], {"active": True, "events": HOOK_EVENTS, "config": hook["config"]})
+            need(st, got, (200,), "bringing the webhook of %s up to date" % cfg.get("repo"))
+            return {"ok": True, "created": False, "id": h["id"], "detail": "the webhook to %s was there; its secret and events are brought up to date" % url}
+    st, got = api(cfg, "POST", "/hooks", hook)
+    if st == 403:
+        return {"ok": False, "created": False, "id": 0, "detail": "Forgejo refused to make the webhook of %s (403): %s" % (cfg.get("repo"), (got or {}).get("message", ""))}
+    got = need(st, got, (201,), "making the webhook of %s" % cfg.get("repo"))
+    return {"ok": True, "created": True, "id": got.get("id", 0), "detail": "made the webhook to %s for push, pull request and CI run events" % url}
+
+
+def main():
+    global DEADLINE
+    verb = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = sys.stdin.read()
+    req = json.loads(raw) if raw.strip() else {}
+    cfg = req.get("config") or {}
+    if req.get("budget_seconds"):
+        DEADLINE = time.time() + float(req["budget_seconds"])
+    if verb == "manifest":
+        out = {"profile": "code", "verbs": VERBS, "config_keys": CONFIG_KEYS, "config_defaults": DEFAULTS, "host_config": HOST_CONFIG}
+        if cfg.get("forgejo_url") or cfg.get("repo"):
+            api_base = target(cfg)  # the same checks as every other verb: a bad address is said here too
+            out["git"] = {"url": api_base.replace("/api/v1/repos/", "/", 1) + ".git", "base": conf(cfg, "base"), "token_env": "FORGEJO_TOKEN"}
+    elif verb == "health":
+        out = health(cfg)
+    elif verb == "branch_open":
+        out = branch_open(cfg, req)
+    elif verb == "mr_open":
+        out = mr_open(cfg, req)
+    elif verb == "ci_status":
+        out = ci_of(cfg, find_pr(cfg, branch_of(req)[1]))
+    elif verb == "ci_runs":
+        out = ci_runs(cfg, req)
+    elif verb == "merge":
+        out = merge(cfg, req)
+    elif verb == "repo_delete":
+        out = repo_delete(cfg)
+    elif verb == "host_check":
+        out = host_check(cfg)
+    elif verb == "repo_list":
+        out = repo_list(cfg)
+    elif verb == "webhook":
+        out = webhook(cfg, req)
+    elif verb == "repo_create":
+        out = repo_create(cfg, req)
+    else:
+        fail("no verb %r" % verb, 2)
+    print(json.dumps(out))
+
+
+main()

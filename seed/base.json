@@ -1,0 +1,17 @@
+{
+ "provider": {"name": "placeholder", "wire": "openai", "base_url": "http://127.0.0.1:1/placeholder", "auth": "none", "note": "No model is called in slice 1: the fake harness stands in. Real providers arrive with the broker.", "models": ["fake-model"]},
+ "harness": {"name": "fake", "version": "1"},
+ "env": {"name": "template", "image_ref": "docker.io/library/alpine", "image_digest": "sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a", "note": "Placeholder step container (alpine): sleeps, counts, reports a verdict. The walled environments arrive in M2.1."},
+ "permissions": {"fields": {"description": "ro", "criteria_text": "ro", "criteria_grades": "ro"}, "actions": {"attach_evidence": true, "ask_owner": true, "file_decision": true, "create_card": true}},
+ "agents": [
+  {"name": "architect", "move_role": "architect", "role_summary": "Writes the scope and the acceptance criteria.", "permissions": {"fields": {"description": "rw", "criteria_text": "rw"}}},
+  {"name": "engineer", "move_role": "engineer", "role_summary": "Does the work."},
+  {"name": "reviewer", "move_role": "reviewer", "role_summary": "Checks the work.", "permissions": {"fields": {"criteria_grades": "rw"}}},
+  {"name": "tester", "move_role": "tester", "role_summary": "Uses the result as a visitor and as an admin.", "permissions": {"fields": {"criteria_grades": "rw"}}},
+  {"name": "deputy-owner", "move_role": "deputy-owner", "role_summary": "The owner's deputy: DevOps (CI/CD, VPS security) and deputy product owner (triage, checks that Done is done). Proposes; never decides.", "open_web": true},
+  {"name": "researcher", "move_role": "researcher", "role_summary": "Researches a question on the open web and answers with a short sourced summary. Reads and answers only: no tool server, no write.", "open_web": true, "no_tool_servers": true, "browser": true, "permissions": {"actions": {"attach_evidence": false, "ask_owner": false, "file_decision": false, "create_card": false}}}
+ ],
+ "agent_instructions": "Placeholder instructions of slice 1. Real instructions are written in the agent's own tab (M3.3).",
+ "common_instructions": "Common rules of slice 1 (placeholder).",
+ "settings": {"allow_unattended_oauth": true, "max_agents_global": 3, "backoff_minutes": 5, "research_wait_minutes": 10, "research_idle_hours": 24, "research_scratch_mb": 2048, "no_progress_minutes": 30, "run_horizon_hours": 6, "session_hours": 720, "gate_reminder_minutes": 1440, "paused": false, "restore_point_max_age_minutes": 60, "egress_never_hosts": [], "never_alone": ["big UI or UX", "architecture or data", "irreversible or outward-facing", "spending"], "expected_keys": {}}
+}

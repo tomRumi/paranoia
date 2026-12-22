@@ -1,0 +1,4 @@
+{
+ "message": "access token does not exist [sha: nope]",
+ "url": "https://forgejo.example/api/swagger"
+}

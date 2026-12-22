@@ -1,0 +1,31 @@
+/* The shell's Bootstrap parts: the sidebar is an offcanvas (a static column from 768 px, a drawer on a phone), the header trail is a breadcrumb, the counts are badges. The sidebar's rows
+   (.ni), the panel and the phone bar keep app.css's look. */
+#side{--bs-offcanvas-width:18rem;--bs-offcanvas-bg:var(--shell);--bs-offcanvas-border-color:var(--border2);--bs-offcanvas-padding-x:8px;--bs-offcanvas-padding-y:8px;max-width:85vw}
+#side .offcanvas-header{padding:8px 8px 0;justify-content:space-between}
+#side .offcanvas-body{display:flex;flex-direction:column;min-height:0;flex:1;padding:0;overflow:hidden}
+/* the nav list is the one part of the sidebar that scrolls (a short window, a phone), with a thin scrollbar so a cut-off list shows it; the footer stays under it */
+#side .nav{flex-wrap:nowrap;--bs-nav-link-padding-x:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border3) transparent}
+#side .side-ft{border-top:1px solid var(--border2);margin-top:6px;padding-top:6px}
+#side hr{margin:8px 8px;opacity:1;border-color:var(--border2)}
+.ni .badge{background:var(--active);color:var(--muted);font-weight:500;font-size:12px;padding:1px 6px;margin-left:auto}
+.ni .badge.dec{background:var(--warn-soft);color:var(--high);margin-left:6px}
+.ni.on .badge{background:var(--surface)}
+@media (min-width:768px){
+  #side{flex:none;width:240px!important;padding:8px;height:auto!important;min-height:0}
+  #side .offcanvas-body{padding:0}
+}
+@media (max-width:767px){
+  #side{border-right:1px solid var(--border2);box-shadow:var(--s-dialog);z-index:1045}
+  #side .offcanvas-body{padding:0 8px 8px}
+}
+
+/* the header trail: a Bootstrap breadcrumb, one line, the last item is the page's name */
+.crumbs .breadcrumb{--bs-breadcrumb-divider:"\203A";--bs-breadcrumb-divider-color:var(--faint);--bs-breadcrumb-item-padding-x:.4rem;--bs-breadcrumb-margin-bottom:0;--bs-breadcrumb-item-active-color:var(--fg);--bs-breadcrumb-padding-x:0;--bs-breadcrumb-padding-y:0;flex-wrap:nowrap;min-width:0;margin:0;padding:0;list-style:none}
+.crumbs .breadcrumb-item{min-width:0;white-space:nowrap}
+.crumbs .breadcrumb-item.cur{font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.crumbs .breadcrumb-item+.breadcrumb-item::before{flex:none}
+@media (max-width:767px){.crumbs .breadcrumb-item+.breadcrumb-item::before{display:none}}
+
+/* a small Bootstrap button (btn-sm) is the old .btn.s: 28 px, the radius of the small controls */
+.btn.btn-sm{height:28px;border-radius:6px;padding:0 8px;font-size:13px}
+.min-w-0{min-width:0}

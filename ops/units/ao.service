@@ -1,0 +1,32 @@
+# Installed by ops/install.sh as a SYSTEM unit (visible in `systemctl status ao`, starts at boot after Postgres and tailscale).
+# @AO_UID@ is replaced by the numeric uid of ao_app at install time. Earlier slices ran this as a user unit of ao_app, which
+# `systemctl list-units` does not show and which cannot be ordered after system units; install.sh removes that one.
+[Unit]
+Description=Agent Orchestrator (web, engine, launcher)
+Wants=@PG_UNIT@
+After=network.target @PG_UNIT@ tailscaled.service user@@AO_UID@.service
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+User=@APP_U@
+Group=@APP_U@
+EnvironmentFile=@ETC@/app.env
+Environment=HOME=@APP_HOME@ XDG_RUNTIME_DIR=/run/user/@AO_UID@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AO_UID@/bus
+# AO_SECRETS_ROOT (optional, in app.env): the tmpfs directory where a run's tool credentials are written, <root>/<container>/<file>, mounted read-only at /run/secrets and wiped at the
+# run's removal (cmd/ao/walls.go secretsRoot). Unset: $XDG_RUNTIME_DIR/ao-secrets, a tmpfs of this user. A directory that is not a tmpfs refuses every run that has a tool credential.
+WorkingDirectory=@APP_HOME@
+ExecStart=@APP_HOME@/bin/ao serve
+Restart=always
+RestartSec=1
+KillSignal=SIGTERM
+TimeoutStopSec=15
+# Memory bound (review 2026-12-12 B3): on 2026-12-07 a socket leak grew this process to 3.2 GB and the kernel's global OOM took claude-rc with it. Measured after the fix
+# (2026-12-16/17): peak 325 MB. Throttled above 1 GB, killed and restarted (Restart=always) above 1.5 GB; step containers live in the user's own slice, not here.
+MemoryHigh=1G
+MemoryMax=1536M
+# On stop or restart only the app is stopped: step containers (and their conmon) keep running and are re-attached by name (design 4.5).
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

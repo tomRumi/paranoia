@@ -1,0 +1,25 @@
+# The memory service of the product (design 9.2): harness-memory (hms), its own Unix user, loopback only (hms refuses any other address: cmd/harness-memory/cmd_serve.go). The broker's gateway on this host
+# is its only client. Token mode: every call needs a token listed in HMS_TOKENS_DIR, which the broker writes and this user only reads through the directory's group (ops/memory/install.sh).
+# The notes are markdown in a git repository under HMS_HOME. Embedder: hms's default, the box's Ollama with nomic-embed-text; without it hms answers by keyword and embeds later.
+# Installed by ops/memory/install.sh. Port 8766: 8765 is memory-rag, 18766 the CI copy.
+[Unit]
+Description=Agent Orchestrator memory (harness-memory)
+After=network.target
+
+[Service]
+User=@HMS_U@
+Group=@HMS_U@
+Environment=HMS_HOME=@HMS_DIR@ HMS_TOKENS_DIR=@BRK_HOME@/hms-tokens
+ExecStart=@ROOTBIN@/hms serve -addr 127.0.0.1:@HMS_PORT@
+Restart=always
+RestartSec=2
+# on SIGTERM in-flight writes finish and the last commit is made
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@HMS_DIR@
+
+[Install]
+WantedBy=multi-user.target

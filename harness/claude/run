@@ -1,0 +1,99 @@
+#!/bin/bash
+# harness/claude/run: the real Claude CLI (unmodified native binary in the same directory) behind the harness contract (design 8.1, 8.2). Product glue; shared parts in lib.sh.
+# Native behaviour used (claude 2.1.311 `claude --help`, read 2026-11-08, and the S2c/M0.6 runs): `-p` prints and exits (0, or 1 on an error), `--output-format stream-json --verbose` prints one event per
+# line and ends with a `result` event (subtype, is_error, result, session_id, num_turns, usage); `--session-id UUID` makes a session, `--resume UUID` continues it; `--mcp-config FILE --strict-mcp-config`
+# uses only our MCP servers; `--append-system-prompt TEXT`; `--effort LEVEL`; `--permission-mode bypassPermissions` (the walls are the container's); `--max-turns N` ends with subtype error_max_turns
+# (accepted though `--help` does not list it: P2 of M0.6 proves it on this exact version); `--disallowedTools` for the tool-less final report. CLAUDE_CODE_MAX_RETRIES=3 makes it give up on a 429/529
+# in 6 s (default 174 s); CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 and DISABLE_AUTOUPDATER=1 stop its calls home; ENABLE_TOOL_SEARCH=false puts every MCP tool in the first request.
+# Credentials: CLAUDE_CODE_OAUTH_TOKEN (the owner's Max, its own login path) as environment, per run, nothing on disk. Anthropic bars developers from intermediating claude.ai credentials, so there is
+# no proxy swap for Max, ever. An ANTHROPIC_API_KEY provider goes through the broker: the run holds a placeholder in the variable and role.json base_url is the broker's model route on the run's
+# own socket (http://127.0.0.1:<local_port>/model, through sockfwd), which adds the real key per request. We add no Claude Code identity of our own.
+# Exit codes as in pi/run: 0, 2, 10, 11, 12, 13, 15, 143.
+set -u; umask 007
+verb="${1:-}"; arg="${2:-}"; D="$(cd "$(dirname "$0")" && pwd)"; . "$D/lib.sh"; CC="$D/claude"; [ -x "$CC" ] || CC="$D/cc/claude"
+export HOME=/state/home CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_TOOL_SEARCH=false DISABLE_AUTOUPDATER=1 CLAUDE_CODE_MAX_RETRIES="${CLAUDE_CODE_MAX_RETRIES:-3}" TMPDIR=/state/tmp
+mkdir -p "$HOME" /state/tmp /outbox; cd /work || exit 2
+RAW=/outbox/claude-stream.jsonl; ERRF=/outbox/claude-err.txt
+# this harness holds the card's conversation when the CLI saved its session file (finding 1 of the slice-3 review)
+own_session() { [ -n "${sid:-}" ] && ls /state/home/.claude/projects/*/"$sid".jsonl >/dev/null 2>&1; }
+uuid() { h="$(printf 'card-%s' "$1" | md5sum | cut -c1-32)"; echo "${h:0:8}-${h:8:4}-4${h:13:3}-8${h:17:3}-${h:20:12}"; }
+have_cred() { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ]; }
+# the CLI's events, in the product's kinds: llm = assistant text, tool = a tool_use and its result
+FILTER='(select(.type=="system" and .subtype=="init") | {t:now,kind:"step_start",text:("session "+(.session_id // ""))}),
+ (select(.type=="assistant") | .message.content[]? | select(.type=="text") | {t:now,kind:"llm",text:(.text|.[0:300])}),
+ (select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | {t:now,kind:"tool",text:(.name+" "+(.input|tostring|.[0:200]))}),
+ (select(.type=="user") | .message.content[]? | select(type=="object" and .type=="tool_result") | {t:now,kind:"tool",text:("result "+(if .is_error then "failed" else "ok" end))}),
+ (select(.type=="result") | {t:now,kind:"step_end",text:(.subtype // "result")})'
+no_turns() { echo 0; }   # the CLI has its own --max-turns
+# the error text of the run, from the result event (stderr only when there is none)
+err_text() {
+  local t; t="$(jq -rs '[.[]|select(.type=="result")]|last|if . == null then "NORESULT" elif .is_error then ((.subtype // "") + " " + (.result // "")) else "" end' "$RAW" 2>/dev/null)"
+  [ "$t" = NORESULT ] && t="no result event $(tail -c 400 "$ERRF" 2>/dev/null)"
+  echo "$t"
+}
+do_export() { # DIR
+  local out="$1"; mkdir -p "$out"; cp "$RAW" "$out/transcript.jsonl" 2>/dev/null
+  jq -r 'select(.type=="assistant" or .type=="user") | "## " + .type + "\n" + ((.message.content | if type=="string" then . else map(if .type=="text" then .text elif .type=="tool_use" then ("call " + .name + " " + (.input|tostring)) elif .type=="tool_result" then ("-> " + ((.content|tostring)[0:1500])) else "" end) | join("\n") end))' "$out/transcript.jsonl" > "$out/transcript.md" 2>/dev/null
+  jq -n --arg a "$(sha256sum "$out/transcript.md" | cut -d' ' -f1)" --arg b "$(sha256sum "$out/transcript.jsonl" | cut -d' ' -f1)" --arg s "$(cat /state/session 2>/dev/null)" '{transcript_md_sha256:$a, transcript_jsonl_sha256:$b, session:$s}' > "$out/manifest.json"
+}
+case "$verb" in
+start|deliver)
+  [ -f "$arg" ] || exit 2
+  [ "$verb" = deliver ] && [ ! -s /state/session ] && { echo "no session" >&2; exit 10; }
+  have_cred || [ "$(rj .auth)" = none ] || { echo "no credential in the environment" >&2; exit 11; }
+  bu="$(rj .base_url)"; [ -z "$bu" ] || export ANTHROPIC_BASE_URL="$bu"
+  start_fwd || { echo "sockfwd did not start" >&2; exit 13; }
+  trap 'kill -TERM ${CHILD:-} ${FWD:-} 2>/dev/null; wait ${CHILD:-} 2>/dev/null; note_session; redact_run_files; exit 143' TERM   # a stopped run leaves nothing to clean either (podman stop's grace bounds this)
+  # MCP: {name,url} HTTP (no header unless the entry names a bearer_env) or {name,command,args?,env?} stdio; no secret inside
+  jq '{mcpServers:([.mcp[]? | select(.url or .command) | {(.name):(if .url then ({type:"http",url:.url} + (if .bearer_env then {headers:{Authorization:("Bearer ${" + .bearer_env + "}")}} else {} end)) else ({command:.command,args:(.args // [])} + (if .env then {env:.env} else {} end)) end)}] | add // {})}' $ROLE > /state/tmp/mcp.json
+  sid="$(uuid "$(jq -r .card "$arg")")"; model="$(rj .model)"; maxt="$(rj .max_turns)"; effort="$(rj .effort)"
+  prompt="$(wake_prompt "$arg")"
+  subagent_model_env CLAUDE_CODE_SUBAGENT_MODEL "$model"   # the engineer's subagents: role.json subagent_model (same provider) when set, else the run's own model
+  # ANTHROPIC_SMALL_FAST_MODEL stays the run's main model whatever the subagent model is: it is the CLI's background model (titles, summaries), not a worker, and the main model is the one the readiness
+  # check proved and the provider account is known to serve; the subagent model is the owner's separate choice, for the engineer's helpers only (design 8.2 item 7).
+  export ANTHROPIC_SMALL_FAST_MODEL="$model"
+  common=(--model "$model" --output-format stream-json --verbose --permission-mode bypassPermissions --mcp-config /state/tmp/mcp.json --strict-mcp-config)
+  [ -n "$maxt" ] && common+=(--max-turns "$maxt")   # a turn cap only when the agent has one set (none by default: the CLI runs as it is)
+  [ -n "$effort" ] && common+=(--effort "$effort")
+  : > /outbox/events.jsonl; session_check "$verb"
+  # the CLI's own instruction files (claude 2.1.311, its /memory help text): the user's ~/.claude/CLAUDE.md, then from / down to the working directory CLAUDE.md (or, by its default
+  # instructionFiles "claude-md-or-agents-md", AGENTS.md in a project that has no CLAUDE.md), .claude/CLAUDE.md and CLAUDE.local.md. Files in subdirectories it reads later, on demand.
+  own=; for d in "" /work; do { [ -f "$d/CLAUDE.md" ] || [ -f "$d/.claude/CLAUDE.md" ]; } && own=1; done
+  al=("$HOME/.claude/CLAUDE.md"); for d in "" /work; do if [ -n "$own" ]; then al+=("$d/CLAUDE.md"); else al+=("$d/AGENTS.md"); fi; al+=("$d/.claude/CLAUDE.md" "$d/CLAUDE.local.md"); done
+  autoload_line "${al[@]}"
+  # skills, the CLI's own way (claude 2.1.311, probed 2026-11-20): it loads ~/.claude/skills/<name>/SKILL.md and follows a symbolic link there; the launcher mounts each skill of
+  # the run at /skills/<name>. Replaced at every start, so nothing an agent wrote into /state's ~/.claude/skills last time is loaded again.
+  rm -rf "$HOME/.claude/skills"; mkdir -p "$HOME/.claude" && ln -s /skills "$HOME/.claude/skills"
+  if own_session; then sess=(--resume "$sid"); else sess=(--session-id "$sid"); fi
+  sys="$(cat /config/role.md 2>/dev/null)"; [ -s /inbox/ready.md ] && sys="$sys"$'\n\n'"$(cat /inbox/ready.md)"
+  run_streamed "$RAW" "$FILTER" "$CC" -p "$prompt" "${common[@]}" "${sess[@]}" --append-system-prompt "$sys"
+  supervise no_turns; rc=$RC; capped="$CAP"; note_session
+  # what it received: the CLI's own init event (its skills: the delivered ones, the repository's own and its built-ins, which Compare takes out; its MCP servers by name)
+  init='[.[]|select(.type=="system" and .subtype=="init")][0]'
+  repo="$(for d in /work/.claude/skills/*/; do [ -f "${d}SKILL.md" ] && basename "$d"; done | jq -Rsc 'split("\n")|map(select(length>0))')"
+  received_write "claude: its own init event" "$(jq -sc "$init.skills // []" "$RAW" 2>/dev/null)" "$(jq -sc "$init.mcp_servers // [] | map(if type==\"object\" then .name else . end)" "$RAW" 2>/dev/null)" "$repo"
+  if [ -z "$capped" ] && jq -es '[.[]|select(.type=="result")]|last|.subtype=="error_max_turns"' "$RAW" 2>/dev/null | grep -q true; then capped=turn_cap; fi
+  e="$(err_text)"; cls=0; why=; [ "$capped" != turn_cap ] && [ -n "${e// }" ] && { c="$(exit_class "$e")"; cls="${c%%:*}"; [ "$c" != "$cls" ] && why="${c#*:}"; }
+  [ "$cls" = 15 ] && capped="${capped:-$why}"
+  turns_work="$(jq -s '[.[]|select(.type=="result")|.num_turns]|add // 0' "$RAW" 2>/dev/null || echo 0)"   # the work's turns, counted before the final report adds a call of its own
+  [ "$capped" = turn_cap ] && [ -n "$maxt" ] && [ "${turns_work:-0}" -gt "$maxt" ] && turns_work=$maxt   # at its cap the CLI counts the turn it refused to start (num_turns 4 for --max-turns 3, seen on 2.1.311)
+  last="$(jq -rs '[.[]|select(.type=="result")]|last|.result // empty' "$RAW" 2>/dev/null)"
+  [ -n "$capped" ] && [ -z "$last" ] && last="Stopped at the ${capped}. No final report could be written. Last event: $(last_statement)"
+  printf '%s\n' "$last" > "/outbox/turn-$(date +%s).txt"
+  jq -s --arg stop "${capped:-end_turn}" --arg sum "${last:0:500}" --arg model "$model" --arg note "$SESSION_NOTE" --argjson turns "${turns_work:-0}" '. as $all | [.[]|select(.type=="result")]|last|{session_note:$note, session:.session_id, model:$model, turns:$turns, tool_calls:([$all[]|select(.type=="assistant")|.message.content[]?|select(.type=="tool_use")]|length), cost_usd:.total_cost_usd, input_tokens:((.usage.input_tokens // 0)+(.usage.cache_creation_input_tokens // 0)+(.usage.cache_read_input_tokens // 0)), output_tokens:(.usage.output_tokens // 0), cache_tokens:(.usage.cache_read_input_tokens // 0), stop_reason:$stop, exit:0, summary:$sum}' "$RAW" > /outbox/result.json 2>/dev/null
+  [ -n "$capped" ] && echo "{\"stop_reason\":\"$capped\"}" > /outbox/capped.json
+  do_export /outbox/export
+  redact_run_files
+  [ -n "${FWD:-}" ] && kill "$FWD" 2>/dev/null
+  [ -n "$capped" ] && exit 15
+  [ "$cls" != 0 ] && exit "$cls"
+  [ "$rc" -ne 0 ] && exit 13
+  exit 0;;
+end) rm -rf /state/home/.claude/projects/*/tool-results /state/tmp 2>/dev/null; exit 0;;
+ready) p='[]'
+  [ -x "$CC" ] || p="$(jq -c --argjson x "$(problem configuration harness_binary 'The Claude CLI binary is missing from the harness tree.')" '. + [$x]' <<<"$p")"
+  [ -x "$CC" ] && ! "$CC" --version >/dev/null 2>&1 && p="$(jq -c --argjson x "$(problem configuration harness_binary 'claude --version failed in this container.')" '. + [$x]' <<<"$p")"
+  ready_verb "$p"; c=$?; [ -n "${FWD:-}" ] && kill "$FWD" 2>/dev/null; exit $c;;
+export) do_export "${2:-/outbox/export}"; exit 0;;
+*) exit 2;;
+esac

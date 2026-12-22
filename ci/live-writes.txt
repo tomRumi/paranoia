@@ -1,0 +1,14 @@
+# The only WRITES CI may make to the live instance (ci/liveguard.sh): work routes, whole-path regexes, one per line.
+# A card made, moved and gated in the throwaway `check` project, and the sign-in that does it. Every other path is config
+# (agents, environments, providers/models, settings, secrets, workflows, project settings) and is refused on the live instance.
+# Lines that start with vault: are the only writes CI may make to the box vault (mount/path, whole-path regex): the CI machine login's own entry, and the throwaway entries the vault acceptance (ci/box/M0.4.sh)
+# makes under _m04-<hex>/ and then destroys, with its one probe that the broker's policy refuses.
+/login
+/logout
+/cards
+/cards/[A-Za-z0-9]+-[0-9]+/move
+/inbox/[0-9]+/gate
+vault:agent_orchestrator/services/ci/tester-login
+vault:(projects|owner|agent_orchestrator)/_m04-[0-9a-f]+/[a-z-]+
+vault:owner/(metadata/)?session/_m04-[0-9a-f]+
+vault:agent_orchestrator/providers/evil

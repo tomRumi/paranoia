@@ -1,0 +1,140 @@
+// Package runlog copies what a live run writes to /outbox/events.jsonl into log_lines (design 8.1, 14: "log live by SSE" on the run page). The harness translates its own event stream into
+// that file while it runs (harness/lib/common.sh); this reads it through agentfs, because the outbox is the agent's, and writes one row per line. The position in the file is
+// runs.log_offset, moved in the same transaction as the rows, so a restart or a second collector cannot repeat or lose a line.
+package runlog
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"agent_orchestrator/pkg/agentfs"
+)
+
+// Collector reads the outbox of every live run, and of runs that ended a moment ago (the last lines are written as the container exits).
+type Collector struct {
+	DB     *pgxpool.Pool
+	RunDir string // <RunDir>/<container name>/outbox
+	Every  time.Duration
+}
+
+const (
+	chunk     = 256 << 10 // bytes read per run per pass
+	lineMax   = 2000      // characters of one line kept
+	grace     = 3 * time.Minute
+	perPass   = 500
+	tickEvery = time.Second
+)
+
+// kinds maps the harness's event kinds to log_lines.kind (the table's CHECK): llm = the agent's own words.
+var kinds = map[string]string{"llm": "a", "log": "t", "consult": "t", "step_start": "step_start", "step_end": "step_end", "tool": "tool", "delta": "delta", "wait": "wait", "err": "err", "sys": "sys"}
+
+// Run collects every second until ctx ends.
+func (c *Collector) Run(ctx context.Context) {
+	every := c.Every
+	if every == 0 {
+		every = tickEvery
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		c.Once(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Once makes one pass over the runs that have lines to collect.
+func (c *Collector) Once(ctx context.Context) {
+	rows, err := c.DB.Query(ctx, `SELECT id, container_name, log_offset FROM ao.runs WHERE status IN ('starting','running') OR ended_at > now() - $1::interval ORDER BY id DESC LIMIT $2`, grace.String(), perPass)
+	if err != nil {
+		return
+	}
+	type job struct {
+		id   int64
+		name string
+		off  int64
+	}
+	var jobs []job
+	for rows.Next() {
+		var j job
+		if rows.Scan(&j.id, &j.name, &j.off) == nil {
+			jobs = append(jobs, j)
+		}
+	}
+	rows.Close()
+	for _, j := range jobs {
+		c.collect(ctx, j.id, j.name, j.off)
+	}
+}
+
+func (c *Collector) collect(ctx context.Context, id int64, name string, off int64) {
+	tree, err := agentfs.Open(filepath.Join(c.RunDir, name, "outbox"))
+	if err != nil {
+		return
+	}
+	defer tree.Close()
+	b, err := tree.ReadAt("events.jsonl", off, chunk)
+	if err != nil || len(b) == 0 {
+		return
+	}
+	end := strings.LastIndexByte(string(b), '\n')
+	if end < 0 {
+		return // no whole line yet
+	}
+	b = b[:end]
+	consumed := int64(end + 1)
+	tx, err := c.DB.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(ctx)
+	var cur int64
+	if tx.QueryRow(ctx, `SELECT log_offset FROM ao.runs WHERE id=$1 FOR UPDATE`, id).Scan(&cur) != nil || cur != off {
+		return // another pass moved on
+	}
+	var seq int64
+	tx.QueryRow(ctx, `SELECT coalesce(max(seq),0) FROM ao.log_lines WHERE run_id=$1`, id).Scan(&seq)
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		kind, text := parse(line)
+		seq++
+		if _, err := tx.Exec(ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,$2,$3,$4)`, id, seq, kind, text); err != nil {
+			return
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE ao.runs SET log_offset=log_offset+$2 WHERE id=$1`, id, consumed); err != nil {
+		return
+	}
+	tx.Commit(ctx)
+}
+
+// parse turns one line of events.jsonl into a kind of log_lines and its text. A line that is not an event is kept as plain text: the log never drops what the agent side wrote.
+func parse(line string) (kind, text string) {
+	var ev struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	}
+	kind, text = "t", line
+	if json.Unmarshal([]byte(line), &ev) == nil && ev.Kind != "" {
+		if k, ok := kinds[ev.Kind]; ok {
+			kind = k
+		}
+		text = ev.Text
+	}
+	text = strings.ToValidUTF8(strings.ReplaceAll(text, "\x00", ""), "?")
+	if utf8.RuneCountInString(text) > lineMax {
+		text = string([]rune(text)[:lineMax]) + "..."
+	}
+	return kind, text
+}

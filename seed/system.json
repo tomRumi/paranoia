@@ -1,0 +1,83 @@
+{
+ "system_env": "deputy-ops",
+ "envs": [
+  {
+   "name": "agent-build",
+   "image_ref": "localhost/ao-tools-build:2",
+   "note": "The build tool image (ops/images/tools): bash, jq, git, python3 and the harness's own needs.",
+   "tools": [
+    "playwright"
+   ]
+  },
+  {
+   "name": "agent-review",
+   "image_ref": "localhost/ao-tools-review:2",
+   "note": "The review tool image: the read-side tools only.",
+   "tools": [
+    "playwright"
+   ]
+  },
+  {
+   "name": "agent-browser",
+   "image_ref": "localhost/ao-tools-browser:1",
+   "tools": [
+    "playwright"
+   ],
+   "browser": true,
+   "memory": "1g",
+   "pids": 256,
+   "note": "The browser environment (backlog M5.5): the tools image with headless Chromium and the browser MCP, under the browser seccomp profile. A run's egress list is the model providers and the target's hosts; the real site is on no list."
+  },
+  {
+   "name": "deputy-ops",
+   "image_ref": "localhost/ao-tools-review:2",
+   "note": "The deputy-owner's home environment (chat): the review tool image; its egress list is the model provider the owner chooses (empty until then). Its own tools (deputy_tools) come with the agent, not with this environment. It is the system project's environment: the workplace of chats and of the deputy."
+  }
+ ],
+ "mcp": {
+  "servers": [
+   {
+    "name": "playwright",
+    "transport": "stdio",
+    "command": [
+     "sh",
+     "-c",
+     "cd /outbox && exec /usr/local/bin/playwright-mcp --headless --isolated --executable-path /opt/pw-browsers/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell --proxy-server \"$HTTPS_PROXY\" --output-dir /outbox/browser --image-responses allow"
+    ],
+    "probe": [
+     "sh",
+     "-c",
+     "/opt/pw-browsers/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell --headless --dump-dom about:blank"
+    ]
+   },
+   {
+    "name": "deputy_tools",
+    "agent": "deputy-owner",
+    "transport": "http",
+    "url": "http://${AO_DEPUTY_TOOLS_LISTEN}/mcp",
+    "credential": {
+     "name": "deputy-tools-token",
+     "path": "agent_orchestrator/services/deputy-tools",
+     "field": "token"
+    },
+    "ro_strategy": "gateway_allowlist",
+    "tools": {
+     "list_cards": "read",
+     "get_card": "read",
+     "get_health": "read",
+     "get_ci": "read",
+     "read_journal": "read",
+     "query_db": "read",
+     "comment_on_card": "write",
+     "file_proposal": "write",
+     "record_check": "write",
+     "start_check": "write",
+     "ack_alert": "write",
+     "act": "write",
+     "list_actions": "read",
+     "research": "read"
+    }
+   }
+  ]
+ }
+}

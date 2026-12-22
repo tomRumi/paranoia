@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# The connector contract test (design 4.6, M6.1): every verb of a connector, through the runner that the broker uses (pkg/connector), checked against the contract of its profile.
+#   ci/connector-contract                      both profiles: the product's fake connector (seed/connectors/fake), every site verb, restore and publish included; and the Forgejo
+#                                              connector (connectors/forgejo) on the test's fake Forgejo, every code verb, a card merged on its green run (LLD 4.2)
+#   ci/connector-contract EXE [CONFIG-JSON]    a connector (connectors/<name>/connector: Paranoia's, or the owner's in vps_config) with its config; restore and publish run only with AO_CONTRACT_DESTRUCTIVE=1;
+#                                              secrets: AO_CONTRACT_SECRETS=NAME,NAME with the values in the environment of this script
+#   AO_CONTRACT_READONLY=1 ci/connector-contract EXE CONFIG   the read verbs only (manifest, check, verify of a made-up point, effect_check of an unused key): nothing is written outside
+# Also proves the test can fail: the same test on the fake made to misbehave in four ways, and on the Forgejo connector made to misbehave in four, must go red, each.
+set -uo pipefail; cd "$(dirname "$0")/.."; . ci/lib.sh
+if [ $# -gt 0 ]; then
+  export AO_CONTRACT_EXE=$(realpath "$1"); [ -n "${2:-}" ] && export AO_CONTRACT_CONFIG=$2
+  out=$(go test -count=1 -v -run '^TestContract$' ./pkg/connector 2>&1); echo "$out" | grep -E '^(\s+contract_test.go|--- |ok|FAIL)' | sed 's/^/      /'
+  echo "$out" | grep -q -- '--- PASS: TestContract ' && pass "contract: $1" || fail "contract: $1"
+  finish; exit
+fi
+out=$(go test -count=1 -v -run '^TestContract$' ./pkg/connector 2>&1); echo "$out" | grep -E '^(\s+contract_test.go|--- |ok|FAIL)' | sed 's/^/      /'
+echo "$out" | grep -q -- '--- PASS: TestContract ' && pass "the fake connector, every verb, passes the contract" || fail "the fake connector does not pass the contract"
+for f in restore_point:incomplete verify:garbage effect_check:exit publish:incomplete; do
+  AO_CONTRACT_CONFIG="{\"fault\":\"$f\"}" go test -count=1 -run '^TestContract$' ./pkg/connector >/dev/null 2>&1 && fail "control: the contract test passes a connector that does $f" || pass "control: the contract test goes red for a connector that does $f"
+done
+out=$(go test -count=1 -v -run '^TestContractCode$' ./pkg/connector 2>&1); echo "$out" | grep -E '^(\s+(contract|forgejo)_test.go|--- |ok|FAIL)' | sed 's/^/      /'
+echo "$out" | grep -q -- '--- PASS: TestContractCode ' && pass "the Forgejo connector, every code verb, passes the contract" || fail "the Forgejo connector does not pass the contract"
+for f in ci_status:garbage merge:exit mr_open:twice merge:merged_on_red; do
+  AO_CONTRACT_CODE_FAULT=$f go test -count=1 -run '^TestContractCode$' ./pkg/connector >/dev/null 2>&1 && fail "control: the code contract passes a connector that does $f" || pass "control: the code contract goes red for a connector that does $f"
+done
+finish

@@ -1,0 +1,36 @@
+# OpenBao of one AO install (LLD W2, 3.1): raft storage, static seal. The seal key is a systemd credential encrypted for this host (systemd-creds), so it is on disk only encrypted and
+# reaches the server as a file under /run/credentials. Rendered by ops/openbao/bootstrap.sh (ops/instance.sh render); the server itself is the package's /usr/bin/bao, as the package's user.
+[Unit]
+Description=OpenBao for Agent Orchestrator (@U_BAO@)
+Requires=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=notify
+User=openbao
+Group=openbao
+LoadCredentialEncrypted=static-key:@CRED@
+ExecStart=/usr/bin/bao server -config=@BAO_HCL@
+ExecReload=/bin/kill --signal HUP $MAINPID
+KillMode=process
+KillSignal=SIGINT
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=512M
+MemorySwapMax=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@BAO_DATA@ @BAO_LOG@
+# the server writes its audit log to /var/log/openbao (the path a snapshot carries, ops/openbao/openbao.hcl.in); it is this install's own directory
+BindPaths=@BAO_LOG@:/var/log/openbao
+PrivateTmp=yes
+PrivateDevices=yes
+SecureBits=keep-caps
+CapabilityBoundingSet=CAP_SYSLOG
+
+[Install]
+WantedBy=multi-user.target

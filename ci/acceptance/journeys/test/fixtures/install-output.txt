@@ -1,0 +1,24 @@
+install: [10:02:11 +0s] box
+Hit:1 http://archive.ubuntu.com/ubuntu resolute InRelease
+>>> Installing ollama to /usr/local
+>>> Downloading Linux amd64 bundle from https://ollama.com/download/ollama-linux-amd64.tgz
+RESULT forgejo=15.0.11 health=200
+Forgejo is up: http://127.0.0.1:3030/
+RESULT memory=hms answers on http://127.0.0.1:8766/health
+RESULT box_serve=none (--access local): ssh -L 8310:127.0.0.1:8310 <box>, then http://127.0.0.1:8310
+RESULT healthz={"ok":true,"revision":"15756f4"} port=8310
+RESULT test_tool_server=http://127.0.0.1:8314/mcp (answers tools/list; bearer testtoken)
+RESULT codehost_fixture=http://127.0.0.1:3030/paranoia-bot/acceptance-app.git
+RESULT skills_fixture=http://127.0.0.1:3030/paranoia-bot/acceptance-skills.git (2 file(s) added; token in /etc/ao_app/acceptance/skills-fixture.token)
+
+==================== PARANOIA VAULT KEYS: SHOWN ONCE ====================
+Store both OFF this machine now (a password manager). No later run prints them.
+  OpenBao recovery key (base64):  AAAA
+==========================================================================
+
+RESULT keys=shown once (above)
+RESULT first_run=open the access_url below to create the owner account (the link works once, for 24 hours)
+RESULT box_images=ready
+RESULT install_secs=467
+install: the link below opens Paranoia through an SSH tunnel: ssh -L 8310:127.0.0.1:8310 <you>@box, then open it
+RESULT access_url=http://127.0.0.1:8310/first-run?token=abc123

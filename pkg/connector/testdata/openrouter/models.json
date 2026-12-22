@@ -1,0 +1,372 @@
+{
+ "data": [
+  {
+   "id": "anthropic/claude-fable-5.2",
+   "canonical_slug": "anthropic/claude-fable-5.2-20261109",
+   "hugging_face_id": null,
+   "name": "Anthropic: Claude Fable 5.2",
+   "created": 1794253781,
+   "description": "Claude Fable 5.2 is Anthropic's most capable model for the most demanding technical work, with gains over Fable 5.1 in coding, reasoning, and vision. In prerelease testing it completed otherwise-infeasible...",
+   "context_length": 1000000,
+   "architecture": {
+    "modality": "text+image+file->text",
+    "input_modalities": [
+     "text",
+     "image",
+     "file"
+    ],
+    "output_modalities": [
+     "text"
+    ],
+    "tokenizer": "Claude",
+    "instruct_type": null
+   },
+   "pricing": {
+    "prompt": "0.000008",
+    "completion": "0.00004",
+    "web_search": "0.01",
+    "input_cache_read": "0.0000002",
+    "input_cache_write": "0.00001",
+    "input_cache_write_1h": "0.000016"
+   },
+   "top_provider": {
+    "context_length": 1000000,
+    "max_completion_tokens": 128000,
+    "is_moderated": true
+   },
+   "per_request_limits": null,
+   "supported_parameters": [
+    "include_reasoning",
+    "max_completion_tokens",
+    "max_tokens",
+    "reasoning",
+    "reasoning_effort",
+    "response_format",
+    "stop",
+    "structured_outputs",
+    "tool_choice",
+    "tools",
+    "verbosity"
+   ],
+   "default_parameters": {},
+   "supported_voices": null,
+   "knowledge_cutoff": null,
+   "expiration_date": null,
+   "links": {
+    "details": "/api/v1/models/anthropic/claude-fable-5.2-20261109/endpoints"
+   },
+   "endpoints": [
+    "/api/v1/chat/completions",
+    "/api/v1/completions",
+    "/api/v1/messages",
+    "/api/v1/responses"
+   ],
+   "benchmarks": {
+    "design_arena": [
+     {
+      "arena": "agents",
+      "category": "codetovideo",
+      "elo": 1455,
+      "win_rate": 82.6,
+      "rank": 1
+     },
+     {
+      "arena": "agents",
+      "category": "fullstack",
+      "elo": 1401,
+      "win_rate": 72.8,
+      "rank": 1
+     },
+     {
+      "arena": "agents",
+      "category": "mobileapps",
+      "elo": 1318,
+      "win_rate": 65.3,
+      "rank": 2
+     },
+     {
+      "arena": "agents",
+      "category": "pdf",
+      "elo": 1346,
+      "win_rate": 71.6,
+      "rank": 1
+     },
+     {
+      "arena": "agents",
+      "category": "spreadsheet",
+      "elo": 1425,
+      "win_rate": 74.9,
+      "rank": 1
+     },
+     {
+      "arena": "models",
+      "category": "3d",
+      "elo": 1493,
+      "win_rate": 73.1,
+      "rank": 1
+     },
+     {
+      "arena": "models",
+      "category": "codecategories",
+      "elo": 1370,
+      "win_rate": 62.3,
+      "rank": 3
+     },
+     {
+      "arena": "models",
+      "category": "gamedev",
+      "elo": 1392,
+      "win_rate": 64.2,
+      "rank": 5
+     },
+     {
+      "arena": "models",
+      "category": "uicomponent",
+      "elo": 1378,
+      "win_rate": 63.6,
+      "rank": 3
+     },
+     {
+      "arena": "models",
+      "category": "website",
+      "elo": 1346,
+      "win_rate": 60.2,
+      "rank": 3
+     }
+    ],
+    "artificial_analysis": {
+     "intelligence_index": 64.6,
+     "coding_index": null,
+     "agentic_index": null,
+     "finance_and_accounting_index": 64.7,
+     "strategy_and_ops_index": 67.4,
+     "legal_index": 63.3,
+     "healthcare_and_medical_index": 65.4,
+     "engineering_index": 72.6,
+     "economics_index": 66.5,
+     "cyber_index": null,
+     "openness_index": null,
+     "multilingual_index": null,
+     "decision_index": null
+    }
+   },
+   "reasoning": {
+    "mandatory": true,
+    "supported_efforts": [
+     "max",
+     "xhigh",
+     "high",
+     "medium",
+     "low"
+    ],
+    "default_effort": "high"
+   }
+  },
+  {
+   "id": "deepseek/deepseek-v4.1-flash-1017",
+   "canonical_slug": "deepseek/deepseek-v4.1-flash-20261017",
+   "hugging_face_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "name": "DeepSeek: DeepSeek V4.1 Flash 1017",
+   "created": 1792225624,
+   "description": "DeepSeek V4.1 Flash 1017 is the October 17, 2026 snapshot of DeepSeek V4.1 Flash, served by DeepSeek under the `deepseek-flash` API model name. V4.1 Flash is a sparse mixture-of-experts model...",
+   "context_length": 1048576,
+   "architecture": {
+    "modality": "text+image->text",
+    "input_modalities": [
+     "text",
+     "image"
+    ],
+    "output_modalities": [
+     "text"
+    ],
+    "tokenizer": "DeepSeek",
+    "instruct_type": null
+   },
+   "pricing": {
+    "prompt": "0.000000035",
+    "completion": "0.00000015",
+    "input_cache_read": "0.0000000015"
+   },
+   "top_provider": {
+    "context_length": 1048576,
+    "max_completion_tokens": 943718,
+    "is_moderated": false
+   },
+   "per_request_limits": null,
+   "supported_parameters": [
+    "frequency_penalty",
+    "include_reasoning",
+    "logit_bias",
+    "logprobs",
+    "max_completion_tokens",
+    "max_tokens",
+    "min_p",
+    "parallel_tool_calls",
+    "presence_penalty",
+    "reasoning",
+    "reasoning_effort",
+    "repetition_penalty",
+    "response_format",
+    "seed",
+    "stop",
+    "structured_outputs",
+    "temperature",
+    "tool_choice",
+    "tools",
+    "top_k",
+    "top_logprobs",
+    "top_p"
+   ],
+   "default_parameters": {},
+   "supported_voices": null,
+   "knowledge_cutoff": null,
+   "expiration_date": null,
+   "links": {
+    "details": "/api/v1/models/deepseek/deepseek-v4.1-flash-20261017/endpoints"
+   },
+   "endpoints": [
+    "/api/v1/chat/completions",
+    "/api/v1/completions",
+    "/api/v1/messages",
+    "/api/v1/responses"
+   ],
+   "benchmarks": {
+    "design_arena": [
+     {
+      "arena": "agents",
+      "category": "spreadsheet",
+      "elo": 1261,
+      "win_rate": 47.8,
+      "rank": 9
+     },
+     {
+      "arena": "models",
+      "category": "3d",
+      "elo": 1338,
+      "win_rate": 47.9,
+      "rank": 13
+     },
+     {
+      "arena": "models",
+      "category": "asciiart",
+      "elo": 1219,
+      "win_rate": 47.8,
+      "rank": 22
+     },
+     {
+      "arena": "models",
+      "category": "codecategories",
+      "elo": 1283,
+      "win_rate": 48.4,
+      "rank": 20
+     },
+     {
+      "arena": "models",
+      "category": "dataviz",
+      "elo": 1271,
+      "win_rate": 51.5,
+      "rank": 28
+     },
+     {
+      "arena": "models",
+      "category": "gamedev",
+      "elo": 1249,
+      "win_rate": 43.4,
+      "rank": 34
+     },
+     {
+      "arena": "models",
+      "category": "svg",
+      "elo": 1241,
+      "win_rate": 50.4,
+      "rank": 21
+     },
+     {
+      "arena": "models",
+      "category": "uicomponent",
+      "elo": 1279,
+      "win_rate": 48.5,
+      "rank": 27
+     },
+     {
+      "arena": "models",
+      "category": "website",
+      "elo": 1290,
+      "win_rate": 51.6,
+      "rank": 19
+     }
+    ],
+    "artificial_analysis": {
+     "intelligence_index": 32.6,
+     "coding_index": null,
+     "agentic_index": null,
+     "finance_and_accounting_index": 42.2,
+     "strategy_and_ops_index": 49.2,
+     "legal_index": 37.7,
+     "healthcare_and_medical_index": 41.3,
+     "engineering_index": 37.6,
+     "economics_index": 38.5,
+     "cyber_index": 56.8,
+     "openness_index": 44.4,
+     "multilingual_index": null,
+     "decision_index": null
+    }
+   },
+   "reasoning": {
+    "mandatory": false,
+    "default_enabled": true,
+    "supported_efforts": [
+     "max",
+     "high",
+     "low",
+     "none"
+    ],
+    "default_effort": "high"
+   }
+  },
+  {
+   "id": "nvidia/switchyard",
+   "canonical_slug": "nvidia/switchyard",
+   "hugging_face_id": null,
+   "name": "NVIDIA: Switchyard",
+   "created": 1790025947,
+   "description": "Switchyard is an open-source model routing system that switches between multiple models to optimize the cost of requests. By default it will use OpenRouter market data to select the most...",
+   "context_length": 1000000,
+   "architecture": {
+    "modality": "text->text",
+    "input_modalities": [
+     "text"
+    ],
+    "output_modalities": [
+     "text"
+    ],
+    "tokenizer": "Router",
+    "instruct_type": null
+   },
+   "pricing": {
+    "prompt": "-1",
+    "completion": "-1"
+   },
+   "top_provider": {
+    "context_length": null,
+    "max_completion_tokens": null,
+    "is_moderated": false
+   },
+   "per_request_limits": null,
+   "supported_parameters": [],
+   "default_parameters": {},
+   "supported_voices": null,
+   "knowledge_cutoff": null,
+   "expiration_date": null,
+   "links": {
+    "details": "/api/v1/models/nvidia/switchyard/endpoints"
+   },
+   "endpoints": [
+    "/api/v1/chat/completions",
+    "/api/v1/completions",
+    "/api/v1/messages",
+    "/api/v1/responses"
+   ]
+  }
+ ]
+}

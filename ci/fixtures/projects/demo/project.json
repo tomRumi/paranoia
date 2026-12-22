@@ -1,0 +1,2 @@
+{"slug": "demo", "prefix": "DEMO", "kind": "software", "workflow": "skeleton", "evidence": {"kind": "files"}, "description": "A sample project for trying the board.", "goals": "Try the board: place a card, watch it move, approve at the gate.", "wip_limit": 1, "max_agents": 2, "review_rounds": 3,
+ "cards": [{"title": "Try the board: drag me to Build", "body": "A first card. Drag it to Build and watch it run.", "scope": "", "criteria": ["The card reaches Done"]}, {"title": "A second card waiting in the backlog", "body": "", "scope": "", "criteria": ["The work is done"]}]}

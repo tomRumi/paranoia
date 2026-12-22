@@ -1,0 +1,15 @@
+github.com/jackc/pgx/v5 direct
+github.com/jackc/pgpassfile indirect
+github.com/jackc/pgservicefile indirect
+github.com/jackc/puddle/v2 indirect
+golang.org/x/sync indirect
+golang.org/x/text indirect
+golang.org/x/crypto direct
+golang.org/x/sys indirect
+github.com/modelcontextprotocol/go-sdk direct
+github.com/google/jsonschema-go indirect
+github.com/segmentio/asm indirect
+github.com/segmentio/encoding indirect
+github.com/yosida95/uritemplate/v3 indirect
+golang.org/x/oauth2 direct
+golang.org/x/time indirect

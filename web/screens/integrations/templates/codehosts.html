@@ -1,0 +1,75 @@
+{{define "host_card"}}<div class="box" id="host-{{.Name}}" data-code-host="{{.Name}}"><div class="box-h"><span class="b">{{.Name}}</span> <span class="xs mu">{{.Kind}}{{if .Bundled}} · the Forgejo of this box{{end}}</span><span class="grow"></span>{{if .Check.Checked}}{{if .Check.OK}}<span class="spill ok" data-host-ok>checked</span>{{else}}<span class="spill bad" data-host-ok>check failed</span>{{end}}{{end}}</div>
+<div class="rows">
+ <div class="sr"><span class="xs mu" style="width:9em">Address</span><a class="mono xs grow" href="{{.WebURL}}" data-host-url>{{.WebURL}}</a></div>
+ {{if ne .APIURL .WebURL}}<div class="sr"><span class="xs mu" style="width:9em">API</span><span class="mono xs grow" data-host-api>{{.APIURL}}</span></div>{{end}}
+ <div class="sr"><span class="xs mu" style="width:9em">Bot</span><span class="xs grow" data-host-bot>{{if .Bot}}{{.Bot}}{{else}}<span class="mu">not known yet (the check says)</span>{{end}}</span></div>
+ <div class="sr"><span class="xs mu" style="width:9em">Bot token</span><span class="xs grow" data-host-token>{{.TokenWords}}</span></div>
+ <div class="sr"><span class="xs mu" style="width:9em">Scopes</span><span class="xs grow" data-host-scopes>{{.Scopes}}</span></div>
+ <div class="sr"><span class="xs mu" style="width:9em">Last check</span><span class="xs grow">{{if .Check.Checked}}<span class="mu">{{.Check.At}}</span> <span data-host-check>{{.Check.Text}}</span>{{if not .Check.OK}}{{template "check_fixes" .Check}}{{end}}{{template "check_details" .Check}}{{else}}<span data-host-check>not checked yet</span>{{end}}</span></div>
+ <div class="sr"><span class="xs mu" style="width:9em">Webhook</span><span class="xs grow" data-host-webhook>{{.Webhook}}</span></div>
+ <div class="sr"><span class="xs mu" style="width:9em">Projects</span><span class="xs grow" data-host-projects>{{range $i, $p := .Projects}}{{if $i}}, {{end}}<a href="{{$p.Href}}">{{$p.Words}}</a>{{else}}<span class="mu">none</span>{{end}}</span></div>
+</div></div>{{end}}
+
+{{define "code_hosts"}}<div class="doc" data-page="code-hosts">
+{{with .Bar}}{{template "check_bar" .}}{{end}}{{if .Done}}<div class="okbar" role="status" id="host-done"><div class="grow">{{.Done}}</div></div>{{end}}
+{{if .Refusal}}<div class="refuse" role="alert" id="host-refusal"><div class="m"><b>Refused.</b> {{.Refusal}}</div></div>{{end}}
+<div class="row between"><h1>Code hosts</h1></div>
+<p class="mu">Where projects keep their repositories: a Forgejo (the one this box runs, or another), GitHub, or any other kind an installed module serves. A code host is registered once with its bot account's token; each project then picks the host and a repository on its Settings. Paranoia hands the token to the connector only; agents never see it.</p>
+{{if .ListError}}<p class="refuse" id="host-list-error">{{.ListError}}</p>{{end}}
+<div class="col gap4" id="hosts-list">{{range .Hosts}}{{template "host_card" .}}
+ {{if $.CanEdit}}<div class="row wrap gap4" data-host-actions="{{.Name}}"><form method="post" action="/integrations/code-hosts/check"><input type="hidden" name="name" value="{{.Name}}"><button class="btn s d" id="host-check-{{.Name}}"{{if not .HasToken}} disabled{{end}}>Check now</button></form>
+  <a class="btn s o" href="/integrations/code-hosts/{{.Name}}" id="host-repos-{{.Name}}">Repositories</a>
+  <a class="btn s o" href="/integrations/code-hosts/{{.Name}}#host-token-{{.Name}}" id="host-token-link-{{.Name}}">{{if .HasToken}}Change the bot token{{else}}Set the bot token{{end}}</a>
+  <form method="post" action="/integrations/code-hosts/remove"><input type="hidden" name="name" value="{{.Name}}"><button class="btn s o" id="host-remove-{{.Name}}" data-remove-dialog="/integrations/remove?kind=code_host&name={{.Name | urlquery}}">Remove…</button></form></div>{{end}}
+{{else}}<p class="mu" id="hosts-none">No code host is registered yet.</p>{{end}}</div>
+{{if .CanEdit}}<div class="box" id="host-add"><div class="box-h">Add a code host</div><div class="box-b col gap4">
+ {{if .ModulesError}}<p class="xs mu" id="host-modules-error">{{.ModulesError}}</p>{{end}}
+ {{if .Modules}}<form method="post" action="/integrations/code-hosts" class="col gap4" id="host-form">
+  <label class="lbl" for="host-module">Kind</label><select class="sel" id="host-module" name="module">{{range .Modules}}<option value="{{.Name}}"{{if eq .Name (index $.F "Module")}} selected{{end}}>{{.Kind}}{{if .Test}} (TEST){{end}}</option>{{end}}</select>
+  <label class="lbl" for="host-url">Address (http(s)://host[:port]; plain http only for a host on this box; empty: the kind's public address, where it has one)</label><input class="inp" id="host-url" name="url" type="text" value="{{index .F "URL"}}" placeholder="https://github.com, https://codeberg.org or http://127.0.0.1:3030">
+  <label class="lbl" for="host-name">Name (default: the kind)</label><input class="inp" id="host-name" name="name" type="text" value="{{index .F "Name"}}" placeholder="forgejo">
+  <label class="lbl" for="host-token">Bot token (write-only: it is never shown again)</label><input class="inp" type="password" autocomplete="off" id="host-token" name="token" required>
+  {{range .Modules}}<p class="xs mu" data-token-help="{{.Name}}"><b>{{.Kind}}:</b> {{if .DefaultURL}}an empty address is {{.DefaultURL}}{{if ne .DefaultAPI .DefaultURL}} (its API, {{.DefaultAPI}}, follows from it){{end}}. {{end}}{{.TokenHelp}}</p>{{end}}
+  <div class="row"><button class="btn big d" id="host-save">Save and check</button></div></form>
+ {{else}}<p class="xs mu" id="host-no-modules">No code host module is installed. The operator installs them (ops/install-connectors.sh); connectors/forgejo ships with Paranoia.</p>{{end}}
+</div></div>{{end}}</div>{{end}}
+
+{{define "code_host"}}<div class="doc" data-page="code-host">
+{{with .Bar}}{{template "check_bar" .}}{{end}}
+{{template "host_card" .H}}
+{{if .CanEdit}}{{with .H}}<div class="box" id="host-token-box"><div class="box-h">{{if .HasToken}}Change the bot token{{else}}Set the bot token{{end}}</div><div class="box-b col gap4">
+ <form method="post" action="/integrations/code-hosts/token" class="col gap4" id="host-token-form" autocomplete="off"><input type="hidden" name="name" value="{{.Name}}"><label class="lbl" for="host-token-{{.Name}}">{{if .HasToken}}New bot token{{else}}Bot token{{end}}</label><input class="inp" type="password" autocomplete="off" id="host-token-{{.Name}}" name="token" required><div class="row"><button class="btn d" id="host-token-save-{{.Name}}">{{if .HasToken}}Rotate and check{{else}}Save and check{{end}}</button></div></form>
+ {{if .HasToken}}<p class="xs mu">A new token is a new version in the vault; the old one is kept there. Calls already running keep the value they were given.</p>{{end}}</div></div>{{end}}{{end}}
+<div class="box" id="host-repos"><div class="box-h">Repositories the bot may push to</div><div class="rows">
+ {{if .ReposError}}<div class="sr"><span class="xs refuse" id="host-repos-error">{{.ReposError}}</span></div>{{end}}
+ {{range .Repos}}<div class="sr" data-repo="{{.Repo}}"><span class="mono grow">{{.Repo}}</span><span class="xs mu">default branch {{.DefaultBranch}}</span></div>{{else}}{{if not .ReposError}}<div class="sr"><span class="mu xs">None: the bot may push to no repository yet. Give it write access (the repository's settings, collaborators){{if .H.CanCreate}}, or make one (see below){{end}}.</span></div>{{end}}{{end}}
+</div></div>
+{{if .H.CanCreate}}<p class="xs mu" id="host-create-hint">The bot can make a repository for a project: open the project's code host page (the project's Settings, Code host) and choose Create a repository.</p>{{end}}</div>{{end}}
+
+{{define "code_host_pick"}}<div class="doc" data-page="code-host-pick">
+{{if .Refusal}}<div class="refuse" role="alert" id="pick-refusal"><div class="m"><b>Refused.</b> {{.Refusal}}</div></div>{{end}}
+<h1>{{.Slug}} <span class="xs mu">code host</span></h1>
+{{if not .Hosts}}<p class="mu" id="pick-no-hosts">No code host is registered. <a href="/integrations/code-hosts">Register one</a> first.</p>{{else}}
+<form method="get" action="/projects/{{.Slug}}/code-host" class="row gap4" id="pick-host-form"><label class="lbl" for="pick-host-list">Code host</label><select class="sel" id="pick-host-list" name="host">{{range .Hosts}}<option value="{{.Name}}"{{if eq .Name $.Host}} selected{{end}}>{{.Name}} · {{.Kind}} · {{.WebURL}}{{if not .HasToken}} (no bot token yet){{end}}</option>{{end}}</select><button class="btn s g" id="pick-host-show">Show its repositories</button></form>
+{{if .Host}}{{if .CanEdit}}{{if .CanCreate}}<div class="box" id="create-box"><div class="box-h">Create a repository</div><div class="box-b col gap4">
+ <p class="xs mu">No repository yet? The bot of {{.Host}} makes a private one for {{.Slug}} on {{.Host}}, with its main branch, and {{.Slug}} uses it: the same as picking it below. Nothing else on {{.Host}} is touched.</p>
+ <form method="post" action="/projects/{{.Slug}}/code-host/create" class="col gap4" id="create-form"><input type="hidden" name="host" value="{{.Host}}"><label class="lbl" for="create-name">Name of the new repository</label><input class="inp" id="create-name" name="name" type="text" value="{{.NewName}}" required pattern="[A-Za-z0-9_.\-]+" maxlength="100"><div class="row"><button class="btn big d" id="create-save">Create the repository</button></div></form></div></div>
+ <p class="xs mu" id="pick-or">Or use a repository that is already there:</p>{{end}}
+ <form method="post" action="/projects/{{.Slug}}/code-host" class="col gap4" id="pick-form"><input type="hidden" name="host" value="{{.Host}}">
+ {{if .ReposError}}<p class="xs refuse" id="pick-repos-error">{{.ReposError}}</p>{{end}}
+ {{if .Repos}}<label class="lbl" for="pick-repo">Repository on {{.Host}} (the ones its bot may push to)</label><select class="sel" id="pick-repo" name="repo">{{range .Repos}}<option value="{{.Repo}}"{{if eq .Repo $.Repo}} selected{{end}}>{{.Repo}} (default branch {{.DefaultBranch}})</option>{{end}}</select>
+  <label class="lbl" for="pick-repo-typed">Or type one (owner/name)</label><input class="inp" id="pick-repo-typed" name="repo_typed" type="text" placeholder="owner/name">
+ {{else}}<label class="lbl" for="pick-repo-typed">Repository (owner/name)</label><input class="inp" id="pick-repo-typed" name="repo_typed" type="text" value="{{.Repo}}" placeholder="owner/name" required>{{end}}
+ <label class="lbl" for="pick-base">Base branch (empty: the connector's default, main)</label><input class="inp" id="pick-base" name="base" type="text" value="{{.Base}}" placeholder="main">
+ <p class="xs mu">Saving makes {{.Host}} the project's connector, with the repository and the host's bot token. Then the connector checks that the bot can push to it, and, where the host's module makes webhooks, the repository's webhook to Paranoia is made (the bot must be an admin of the repository); otherwise the project is poll-only, and says so. The project's earlier connector settings stay on it, for a rollback.</p>
+ <div class="row"><button class="btn big d" id="pick-save">Save and check</button></div></form>{{end}}{{end}}{{end}}
+<p class="xs"><a href="/projects/{{.Slug}}/settings">Back to the settings of {{.Slug}}</a></p></div>{{end}}
+
+{{define "code_host_picked"}}<div class="doc" data-page="code-host-picked">
+<h1>{{.Slug}} <span class="xs mu">code host</span></h1>
+<div class="box" id="picked"><div class="box-h">Saved</div><div class="rows">
+ {{if .P.Made}}<div class="sr" id="picked-created"><span class="spill ok">created</span><span class="xs grow">Repository <span class="mono">{{.P.Repo}}</span> created by the bot, private, with its main branch.</span></div>{{end}}
+ <div class="sr" id="picked-health">{{if .P.HealthOK}}<span class="spill ok">health ok</span>{{else}}<span class="spill warn">health</span>{{end}}<span class="xs grow">{{.P.Health}}</span></div>
+ <div class="sr" id="picked-webhook">{{if .P.Webhook}}<span class="spill ok">webhook</span>{{else}}<span class="spill">poll-only</span>{{end}}<span class="xs grow">{{.P.WebhookText}}</span></div>
+</div></div>
+<p class="xs"><a href="/projects/{{.Slug}}/settings" id="picked-back">Back to the settings of {{.Slug}}</a></p></div>{{end}}

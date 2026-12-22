@@ -1,0 +1,38 @@
+{
+ "commit": {
+  "added": null,
+  "author": {
+   "email": "t@t",
+   "name": "t",
+   "username": ""
+  },
+  "committer": {
+   "email": "t@t",
+   "name": "t",
+   "username": ""
+  },
+  "id": "0e3fafce413e3393314b468e86d7761b3ac9dfc8",
+  "message": "card LT-1114-031910-plain\n",
+  "modified": null,
+  "removed": null,
+  "timestamp": "2026-11-14T03:19:25Z",
+  "url": "https://forgejo.example/paranoia/protection-test/commit/0e3fafce413e3393314b468e86d7761b3ac9dfc8",
+  "verification": {
+   "payload": "",
+   "reason": "gpg.error.not_signed_commit",
+   "signature": "",
+   "signer": null,
+   "verified": false
+  }
+ },
+ "effective_branch_protection_name": "",
+ "enable_status_check": true,
+ "name": "main",
+ "protected": true,
+ "required_approvals": 0,
+ "status_check_contexts": [
+  "smoke / vet-build (push)"
+ ],
+ "user_can_merge": true,
+ "user_can_push": false
+}

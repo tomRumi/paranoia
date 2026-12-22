@@ -1,0 +1,82 @@
+package launcher
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// TrashKeep is how long a finished card's workspaces stay in trash/ before they are wiped (design 9.4: "go to trash/ after export of transcripts, wiped at 14 days").
+const TrashKeep = 14 * 24 * time.Hour
+
+// SweepWorkspaces moves the workspaces (<runDir>/ws-<card uid>-<agent>, one per agent per card) of the cards whose environments are over (Done; a subtask also needs its parent Done: cmd/ao endedCards) to <runDir>/trash/<date>/, and wipes what has been in trash longer than
+// TrashKeep. The workspaces of a card stay where they are until it is Done: a send-back round, an answer and a Re-run all continue in them. A run's own directory (config, outbox: the transcript)
+// is not a workspace and is not touched. untaken names the workspaces (by directory name) whose last rw run has no record that its work was taken back into the project's repository: such a
+// workspace may hold the only copy of a commit, so it stays and is reported. One workspace that cannot be moved is reported and the sweep goes on; the error returned joins them. dry only
+// reports. It returns one line per action.
+func SweepWorkspaces(runDir string, doneUIDs []string, untaken map[string]bool, now time.Time, dry bool) ([]string, error) {
+	var acts []string
+	var errs []error
+	for _, uid := range doneUIDs {
+		pre := "ws-" + unsafeName.ReplaceAllString(uid, "_") + "-"
+		ents, err := os.ReadDir(runDir)
+		if err != nil {
+			return acts, err
+		}
+		for _, e := range ents {
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), pre) {
+				continue
+			}
+			if untaken[e.Name()] {
+				acts = append(acts, fmt.Sprintf("workspace %s of a Done card STAYS: its work is not taken back into the project's repository", e.Name()))
+				continue
+			}
+			acts = append(acts, fmt.Sprintf("workspace %s of a Done card to trash", e.Name()))
+			if dry {
+				continue
+			}
+			if err := toTrash(runDir, e.Name(), now); err != nil {
+				acts = append(acts, fmt.Sprintf("workspace %s could not be moved: %v", e.Name(), err))
+				errs = append(errs, err)
+			}
+		}
+	}
+	days, _ := os.ReadDir(filepath.Join(runDir, "trash"))
+	for _, d := range days {
+		t, err := time.Parse("2006-01-02", d.Name())
+		if err != nil || now.Sub(t) < TrashKeep {
+			continue
+		}
+		acts = append(acts, fmt.Sprintf("trash of %s wiped (older than %d days)", d.Name(), int(TrashKeep.Hours()/24)))
+		if !dry {
+			if err := os.RemoveAll(filepath.Join(runDir, "trash", d.Name())); err != nil {
+				acts = append(acts, fmt.Sprintf("trash of %s could not be wiped: %v", d.Name(), err))
+				errs = append(errs, err)
+			}
+		}
+	}
+	return acts, errors.Join(errs...)
+}
+
+// toTrash moves a workspace to trash/<date>/. A name that is already there (an earlier sweep of the same day, a card that came back and finished again) never replaces what is in trash: the
+// workspace goes to the first free name beside it.
+func toTrash(runDir, name string, now time.Time) error {
+	day := filepath.Join(runDir, "trash", now.UTC().Format("2006-01-02"))
+	if err := os.MkdirAll(day, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(day, name)
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(dst); os.IsNotExist(err) {
+			break
+		}
+		dst = filepath.Join(day, fmt.Sprintf("%s.%d", name, i))
+	}
+	if err := os.Rename(filepath.Join(runDir, name), dst); err != nil && !os.IsNotExist(err) { // gone already: another sweep (the Done one and the cadence's can overlap) moved it
+		return err
+	}
+	return nil
+}

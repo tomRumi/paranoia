@@ -1,0 +1,5 @@
+{{define "decisions_page"}}<div class="p-3 p-md-4"><ul class="nav nav-pills mb-3"><li class="nav-item"><a class="nav-link{{if .Open}} active{{end}}" href="/decisions" id="dec-open">Waiting for you</a></li><li class="nav-item"><a class="nav-link{{if not .Open}} active{{end}}" href="/decisions?f=decided" id="dec-decided">Decided</a></li></ul>
+<div id="dec-all">{{table .Table}}</div></div>{{end}}
+{{define "dec_title"}}<div class="fw-semibold">{{if .ID}}D-{{.ID}} {{end}}{{.Title}}</div>{{if .Why}}<div class="small text-body-secondary">{{.Why}}</div>{{end}}{{if .Item}}<div class="mt-1"><a class="btn btn-sm btn-primary" href="/inbox/{{.Item}}" id="dec-go-{{.Item}}">Decide</a></div>{{end}}{{end}}
+{{define "dec_options"}}{{$c := .Chosen}}{{range .Options}}<div class="small {{if eq . $c}}fw-semibold{{else}}text-body-secondary{{end}}">{{.}}</div>{{else}}{{if $c}}<div class="small fw-semibold">{{$c}}</div>{{else}}<div class="small text-body-secondary">In words</div>{{end}}{{end}}{{end}}
+{{define "dec_card"}}{{if .Card}}<a class="small" href="/card/{{.Card}}">{{.Card}}</a>{{else}}—{{end}}{{end}}

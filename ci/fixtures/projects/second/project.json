@@ -1,0 +1,2 @@
+{"slug": "second", "prefix": "SEC", "kind": "software", "workflow": "skeleton", "evidence": {"kind": "files"}, "description": "A second project on the same code, with no code change.", "goals": "Show that a second project runs on the same engine and board.", "wip_limit": 2, "max_agents": 2, "review_rounds": 3,
+ "cards": [{"title": "A card in the second project", "body": "", "scope": "", "criteria": ["The work is done"]}]}

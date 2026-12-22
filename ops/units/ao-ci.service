@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent Orchestrator CI: ci/run-all full (started by hand; the nightly is the Forgejo workflow nightly.yml)
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/ao_ci
+Environment=AO_WALL_REQUESTS=400 AO_T9_UNIT=30
+ExecStart=/srv/ao_ci/src/ci/run-all full
+# 5 h 40 min = 1.5 x the normal 3 h 44. No full run has finished in the journal (11 Nov: stopped at the old 3 h; 12 Nov: red after 1 h 42; 13 Nov: stopped in its soak), so the normal is the sum of
+# its measured parts: the slice form 1 h 17 (journal median of 14 runs) - EG short 19 min (journal note, 9 Nov) + EG full: move table 302 s (data/eg/eg-full.log), the 100,000-step walk 37 min 29 s
+# (same log), chaos smoke 10 min (same log), every mutant 15,212 s on 3 workers = 85 min (data/eg/mutate-final.log), the ten plants 29 min (mtimes of data/eg/plant-*.log, 10 Nov 06:55-07:24)
+# = 224 min. The M1.2 suite + break test is not timed anywhere and is not in it. The wait for ci.lock counts too. Keep ci/run-all's full CI_MAX in step.
+TimeoutStartSec=5h 40min
+# Stopping this unit (systemctl stop, or TimeoutStartSec) must stop the WHOLE run: the default KillMode=control-group TERMs every process in the unit's cgroup (then KILLs what is left at TimeoutStopSec),
+# and the main process, ci/lock.sh, keeps ci.lock until all of it is gone. The shared test stack (containers, conmon, pasta) is not in this cgroup: ci/services.sh and ci/engine/pg.sh start it in a scope of
+# their own. (KillMode=process, tried before, killed only ci/lock.sh: the run went on unlocked for hours and overlapped the next ones.)
+TimeoutStopSec=2min

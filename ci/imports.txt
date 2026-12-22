@@ -1,0 +1,134 @@
+# pkg/agentfs and pkg/visitor may import pkg/evidence (graph and pgx only): evidence.Typed is the one list of file types a typed kind needs; the importer and the visitor check read it, a copy would drift.
+cmd/ao *
+# cmd/ao-broker is the broker's own binary: its imports are its closure, which the fence must cover (ci/gates/fence-covers-broker.sh); cmd/internal/start is what it shares with cmd/ao.
+cmd/ao-broker agent_orchestrator/cmd/internal/start agent_orchestrator/pkg/broker agent_orchestrator/pkg/connector agent_orchestrator/pkg/memory agent_orchestrator/pkg/secrets
+cmd/internal/start agent_orchestrator/pkg/store github.com/jackc/pgx/v5
+pkg/contract
+pkg/store agent_orchestrator/pkg/contract github.com/jackc/pgx/v5 agent_orchestrator/pkg/graph agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/domain/config agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/domain/agents agent_orchestrator/pkg/domain/workflows agent_orchestrator/pkg/domain/projects agent_orchestrator/pkg/domain/settings agent_orchestrator/pkg/domain/schedules
+# Only non-test imports are fenced (go list .Imports): a _test.go file may import more, e.g. pkg/store's tests run memfake.RunContract on Postgres.
+# The integrations layers (design v3 M3 §2): the domain is pure; the services see the domain only, never pgx or the store; the screen sees services, not SQL (ci/gates/screens-no-sql.sh).
+pkg/domain/integrations agent_orchestrator/pkg/contract agent_orchestrator/pkg/domain/environment
+pkg/domain/config
+# pkg/domain/environment is what a run gets (design v3 M4 §3.1): pure, stdlib only. pkg/graph reads its FixedTools, so it must never import pkg/graph.
+pkg/domain/environment
+pkg/service/integrations agent_orchestrator/pkg/domain agent_orchestrator/pkg/contract
+# memfake may import pkg/contract: its contract table checks that both implementations refuse a bad row as a contract.Refusal.
+pkg/service/integrations/memfake agent_orchestrator/pkg/domain agent_orchestrator/pkg/service/integrations agent_orchestrator/pkg/contract
+web/screens/integrations agent_orchestrator/pkg/service/integrations agent_orchestrator/pkg/domain agent_orchestrator/web/core agent_orchestrator/pkg/contract
+# The Environment form (design v3 M4 §4): the service sees the domain and the integrations services (its pickers), never pgx or the store; the screen sees the services.
+pkg/service/environment agent_orchestrator/pkg/domain agent_orchestrator/pkg/contract agent_orchestrator/pkg/service/integrations
+web/screens/environment agent_orchestrator/pkg/service/environment agent_orchestrator/pkg/service/integrations agent_orchestrator/pkg/domain agent_orchestrator/web/core agent_orchestrator/pkg/contract
+# The agents layers (design v3 M5): the domain is pure (it takes the integrations domain's history row and unit-of-work guard); the service sees the domain only, never pgx or the store; the screen sees services, not SQL (ci/gates/screens-no-sql.sh lists its emptied files).
+pkg/domain/agents agent_orchestrator/pkg/contract agent_orchestrator/pkg/domain/integrations
+pkg/service/agents agent_orchestrator/pkg/domain/agents agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract
+pkg/service/agents/memfake agent_orchestrator/pkg/domain/agents agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract
+# The workflows layers (design v3 M5): the domain is pure (it takes pkg/graph's rules, never copies them, and the integrations domain's history row and unit-of-work guard); the service sees the domain only, never pgx or the store; the screen sees the service, not SQL (ci/gates/screens-no-sql.sh).
+pkg/domain/workflows agent_orchestrator/pkg/contract agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/graph
+pkg/service/workflows agent_orchestrator/pkg/domain/workflows agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/contract agent_orchestrator/pkg/graph
+pkg/service/workflows/memfake agent_orchestrator/pkg/domain/workflows agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract agent_orchestrator/pkg/graph
+# The project settings layers (design v3 M5): the domain is pure (it takes the integrations domain's history row, unit-of-work guard and connector words, and the timeout's key); the service sees the domain only, never pgx or the store (the evidence kinds are pkg/proof/kinds, which imports nothing); the screen sees services, not SQL (ci/gates/screens-no-sql.sh lists its emptied files).
+pkg/domain/projects agent_orchestrator/pkg/contract agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/connlimit
+pkg/service/projects agent_orchestrator/pkg/domain/projects agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract agent_orchestrator/pkg/proof/kinds
+pkg/service/projects/memfake agent_orchestrator/pkg/domain/projects agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract
+# The instance settings layers (design v3 §5): the domain is pure (it takes the integrations domain's history row and unit-of-work guard, and the environment domain's host rule); the service sees the domain only, never pgx or the store; the screens (setup: Limits and config repo, alerts: Notifications, chat: Deputy-owner) save through it, their emptied files listed in ci/gates/screens-no-sql.sh.
+pkg/domain/settings agent_orchestrator/pkg/contract agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/domain/environment
+pkg/service/settings agent_orchestrator/pkg/domain/settings agent_orchestrator/pkg/domain/config agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract
+pkg/service/settings/memfake agent_orchestrator/pkg/domain/settings agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract
+# The deputy-owner's scheduled tasks (pkg/domain/schedules): the domain is pure (the schedule text and its next run, the rules, the ports); the service sees the domain only, never pgx or the store; the loop (pkg/schedule) fires them through pkg/chat and raises its alert through pkg/ops.
+pkg/domain/schedules agent_orchestrator/pkg/contract agent_orchestrator/pkg/domain/integrations
+pkg/service/schedules agent_orchestrator/pkg/domain/schedules agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract
+pkg/service/schedules/memfake agent_orchestrator/pkg/domain/schedules agent_orchestrator/pkg/domain/integrations
+pkg/schedule agent_orchestrator/pkg/chat agent_orchestrator/pkg/domain/schedules agent_orchestrator/pkg/ops
+pkg/agentfs agent_orchestrator/pkg/naive agent_orchestrator/pkg/store github.com/jackc/pgx/v5 agent_orchestrator/pkg/evidence
+migrations
+images
+pkg/boximages agent_orchestrator/images
+web/static
+# web/webtest is the tests' one way to write to the app as a browser does (an Origin on every write): stdlib only.
+web/webtest
+# web/core may import pkg/store: the first-run page (journey 1) creates the owner and spends its one-time token through store.FirstRun, the one place the owner-account SQL lives (the CLI uses it too); the shell holds no copy.
+web/core github.com/jackc/pgx/v5 golang.org/x/crypto agent_orchestrator/web/static agent_orchestrator/pkg/naive agent_orchestrator/pkg/store
+web
+pkg/envimage
+pkg/graph agent_orchestrator/pkg/domain/environment
+# pkg/store/dbtest may import pkg/domain/environment: RecordPlan writes a run's plan as the grant does (Compose, Record), for a test that renders without opening a grant.
+pkg/store/dbtest agent_orchestrator/migrations agent_orchestrator/pkg/store github.com/jackc/pgx/v5 agent_orchestrator/pkg/domain/environment
+pkg/evidence agent_orchestrator/pkg/graph github.com/jackc/pgx/v5
+pkg/connlimit
+# pkg/progress (the no-progress and horizon limits of a run) reads the run's log, tool calls and the two settings with pgx only.
+pkg/progress github.com/jackc/pgx/v5
+# pkg/engine and pkg/chat may import pkg/progress: it is the one rule that ends a card run (engine) or a chat/check run (chat) with no progress or past the horizon; no copy of it.
+# pkg/engine may import pkg/blockfix: the Image page address a run that lacks a program is sent to (ImageRecipe) is the one the card, its tile, the Inbox item and the run page read; no copy.
+pkg/engine agent_orchestrator/pkg/visitor agent_orchestrator/pkg/connector agent_orchestrator/pkg/connlimit agent_orchestrator/pkg/graph agent_orchestrator/pkg/contract agent_orchestrator/pkg/naive agent_orchestrator/pkg/ready github.com/jackc/pgx/v5 agent_orchestrator/pkg/store agent_orchestrator/pkg/progress agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/blockfix
+pkg/engine/fakes agent_orchestrator/pkg/contract
+pkg/launcher/fakes agent_orchestrator/pkg/contract agent_orchestrator/pkg/launcher agent_orchestrator/pkg/naive
+# pkg/seed may import pkg/configexport (pgx only): Import reads back the vps_config files, whose one format (Parse, Config) the export owns.
+# pkg/seed reads the permission defaults of the seed as contract.Perms (pkg/contract is the leaf package; the labels and the tool mapping stay there, never copied into seed).
+pkg/seed/seedtest github.com/jackc/pgx/v5
+pkg/seed github.com/jackc/pgx/v5 agent_orchestrator/pkg/configexport agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/contract agent_orchestrator/pkg/graph agent_orchestrator/pkg/wfbind agent_orchestrator/pkg/store agent_orchestrator/pkg/mcpreg agent_orchestrator/pkg/ready agent_orchestrator/pkg/domain/environment
+pkg/render agent_orchestrator/pkg/visitor agent_orchestrator/pkg/proof agent_orchestrator/pkg/contract agent_orchestrator/pkg/graph agent_orchestrator/pkg/evidence agent_orchestrator/pkg/ready github.com/jackc/pgx/v5 agent_orchestrator/pkg/skills agent_orchestrator/pkg/memory agent_orchestrator/pkg/store agent_orchestrator/pkg/domain/environment
+pkg/runlog agent_orchestrator/pkg/agentfs github.com/jackc/pgx/v5
+pkg/redact
+pkg/launcher agent_orchestrator/pkg/agentfs agent_orchestrator/pkg/contract agent_orchestrator/pkg/naive agent_orchestrator/pkg/ready agent_orchestrator/pkg/gitsync agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/boximages
+cmd/aclhelper
+cmd/sockfwd
+pkg/naive
+ci/engine/engd *
+# web/screens/runs may import pkg/contract (the broker refusals that are not an agent's, contract.ProbeSQL), pkg/store, pkg/domain/config and pkg/domain/integrations: a run file's link reads the setting forgejo_url by store.Get (config.Get's rule) and a code host's page rule (HostConfig.FileURL); no copy of either.
+web/screens/runs agent_orchestrator/pkg/contract github.com/jackc/pgx/v5 agent_orchestrator/pkg/agentfs agent_orchestrator/pkg/skills agent_orchestrator/web/core agent_orchestrator/pkg/store agent_orchestrator/pkg/domain/config agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/blockfix
+# web/screens/setup may import pkg/configexport and pkg/seed: the Settings page's config export and import run the one export and the one import `ao config` runs; no copy.
+web/screens/setup github.com/jackc/pgx/v5 agent_orchestrator/pkg/service/integrations agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/configexport agent_orchestrator/pkg/seed agent_orchestrator/pkg/skills agent_orchestrator/pkg/contract agent_orchestrator/pkg/proof agent_orchestrator/web/core agent_orchestrator/pkg/wfbind agent_orchestrator/pkg/connlimit agent_orchestrator/pkg/store agent_orchestrator/pkg/broker agent_orchestrator/pkg/service/agents agent_orchestrator/pkg/domain/agents agent_orchestrator/pkg/service/projects agent_orchestrator/pkg/domain/projects agent_orchestrator/pkg/proof/kinds agent_orchestrator/pkg/service/settings agent_orchestrator/pkg/domain/settings agent_orchestrator/pkg/ops
+web/screens/work github.com/jackc/pgx/v5 agent_orchestrator/pkg/evidence agent_orchestrator/pkg/contract agent_orchestrator/pkg/engine agent_orchestrator/pkg/graph agent_orchestrator/pkg/store agent_orchestrator/web/core agent_orchestrator/pkg/naive agent_orchestrator/pkg/blockfix agent_orchestrator/pkg/wfbind
+ci/engine/invariants github.com/jackc/pgx/v5 agent_orchestrator/pkg/evidence
+ci/engine/gate *
+ci/engine/chaos *
+ci/engine/rules
+pkg/secrets
+# pkg/blockfix is the one default link of a stop (the card, its board tile and the run page read it; the tools image is built on the page boximages.Fix names); web/screens/projects reads the plan page's findings through pkg/service/environment (ProjectFixes), the one judge of readiness.
+pkg/blockfix agent_orchestrator/pkg/boximages
+# pkg/ready may import pkg/graph (which imports only pkg/domain/environment): graph.GoalsGapText is the one sentence of a project with no goals, said by the turn-on, the pages and a run's readiness.
+pkg/ready github.com/jackc/pgx/v5 agent_orchestrator/pkg/contract agent_orchestrator/pkg/store agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/graph
+# pkg/connector may import pkg/domain/integrations (pure: stdlib and pkg/contract): a provider module's manifest is the domain's type and rule (ProviderManifest.Validate), held once.
+pkg/connector agent_orchestrator/pkg/connlimit agent_orchestrator/pkg/redact agent_orchestrator/pkg/domain/integrations
+pkg/connector/forgejo
+pkg/visitor github.com/jackc/pgx/v5 agent_orchestrator/pkg/evidence
+pkg/proof agent_orchestrator/pkg/visitor agent_orchestrator/pkg/evidence agent_orchestrator/pkg/proof/kinds
+pkg/proof/kinds
+# pkg/broker may import pkg/evidence (graph and pgx only): the one reading of the product's record of a card's branch, so a checker's grades wait for a change as the diff gate does.
+# pkg/broker may import pkg/connector/forgejo: the broker holds the webhook secret, so the code host delivers to it (webhook.go); the handler verifies and reads, the broker only wakes a card.
+# pkg/broker may import pkg/screen and the settings keys (pkg/domain/config): POST /screen scores a text where the provider keys are read (screen.go); pkg/screen is stdlib only, a scorer and its evaluation.
+pkg/broker agent_orchestrator/pkg/evidence agent_orchestrator/pkg/mcpreg agent_orchestrator/pkg/visitor agent_orchestrator/pkg/proof agent_orchestrator/pkg/connector agent_orchestrator/pkg/redact agent_orchestrator/pkg/naive agent_orchestrator/pkg/store agent_orchestrator/pkg/secrets agent_orchestrator/pkg/ready agent_orchestrator/pkg/contract github.com/jackc/pgx/v5 github.com/modelcontextprotocol/go-sdk agent_orchestrator/pkg/memory agent_orchestrator/pkg/graph agent_orchestrator/pkg/connlimit agent_orchestrator/pkg/connector/forgejo agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/domain/settings agent_orchestrator/pkg/domain/config golang.org/x/crypto/ssh golang.org/x/oauth2 agent_orchestrator/pkg/agentfs agent_orchestrator/pkg/screen
+pkg/memory agent_orchestrator/pkg/secrets github.com/modelcontextprotocol/go-sdk/mcp
+# pkg/mcpreg is the seed's and `ao mcp add`'s thin wrapper of the store's tool servers (design v3 M3 §2.3): its rule is the domain's, its writes the store's.
+pkg/mcpreg agent_orchestrator/pkg/contract github.com/jackc/pgx/v5 agent_orchestrator/pkg/store agent_orchestrator/pkg/domain/integrations
+pkg/skills agent_orchestrator/pkg/boximages
+pkg/provision github.com/jackc/pgx/v5 agent_orchestrator/pkg/memory agent_orchestrator/pkg/mcpreg agent_orchestrator/pkg/wfbind agent_orchestrator/pkg/store
+web/screens/projects github.com/jackc/pgx/v5 agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/provision agent_orchestrator/web/core agent_orchestrator/pkg/graph agent_orchestrator/pkg/wfbind agent_orchestrator/pkg/broker agent_orchestrator/pkg/store agent_orchestrator/pkg/service/environment agent_orchestrator/pkg/service/integrations
+# web/screens/memory may import pkg/ops (and pkg/contract for its refusals): Connect harness-memory is the one request to the box that Update Paranoia also writes (Deploy.RequestMemory); no copy.
+web/screens/memory github.com/jackc/pgx/v5 agent_orchestrator/pkg/memory agent_orchestrator/web/core agent_orchestrator/pkg/ops agent_orchestrator/pkg/contract
+# pkg/gitsync may import pkg/redact (stdlib only): a failed git call to the code host is masked by the one by-value rule before its text leaves the package.
+pkg/gitsync agent_orchestrator/pkg/redact agent_orchestrator/pkg/boximages
+pkg/seccomp
+pkg/sitehealth
+# pkg/ops and pkg/deputy/tools may import pkg/connector: the CI of record is the code host's runs (ops.CICode lists the projects and reads them through the ci_runs verb), used by the ci alert and, with the connector's types, by get_ci; one lister and one reader, no copy.
+pkg/ops github.com/jackc/pgx/v5 agent_orchestrator/pkg/contract agent_orchestrator/pkg/connector
+web/screens/alerts github.com/jackc/pgx/v5 agent_orchestrator/pkg/broker agent_orchestrator/pkg/ops agent_orchestrator/web/core agent_orchestrator/pkg/service/settings agent_orchestrator/pkg/domain/settings agent_orchestrator/pkg/store agent_orchestrator/pkg/contract
+pkg/egress github.com/jackc/pgx/v5
+web/screens/health agent_orchestrator/pkg/boximages github.com/jackc/pgx/v5 agent_orchestrator/pkg/contract agent_orchestrator/pkg/egress agent_orchestrator/pkg/proof agent_orchestrator/pkg/ready agent_orchestrator/pkg/visitor agent_orchestrator/web/core
+web/screens/workflows agent_orchestrator/pkg/contract agent_orchestrator/pkg/graph agent_orchestrator/web/core agent_orchestrator/pkg/service/workflows agent_orchestrator/pkg/domain/workflows
+pkg/wfbind github.com/jackc/pgx/v5 agent_orchestrator/pkg/graph agent_orchestrator/pkg/proof agent_orchestrator/pkg/connector agent_orchestrator/pkg/store agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/domain/workflows agent_orchestrator/pkg/domain/projects
+# pkg/chat may import pkg/screen (stdlib only): a research answer is screened at the seam and kept with the screen's own Answer and its Suspect rule, never a copy (slice 10C).
+pkg/chat github.com/jackc/pgx/v5 agent_orchestrator/pkg/agentfs agent_orchestrator/pkg/contract agent_orchestrator/pkg/progress agent_orchestrator/pkg/store agent_orchestrator/pkg/screen
+# The deputy-owner's gateway (pkg/deputy/actions): a registry that sees the services and their domain types, never pgx or the store, so what it can reach is what the owner's pages reach through the same services; pkg/deputy/tools serves it.
+pkg/deputy/actions agent_orchestrator/pkg/contract agent_orchestrator/pkg/domain/agents agent_orchestrator/pkg/domain/environment agent_orchestrator/pkg/domain/integrations agent_orchestrator/pkg/domain/projects agent_orchestrator/pkg/domain/settings agent_orchestrator/pkg/domain/workflows agent_orchestrator/pkg/graph agent_orchestrator/pkg/service/agents agent_orchestrator/pkg/service/environment agent_orchestrator/pkg/service/integrations agent_orchestrator/pkg/service/settings agent_orchestrator/pkg/domain/schedules
+pkg/deputy github.com/jackc/pgx/v5 agent_orchestrator/pkg/chat agent_orchestrator/pkg/evidence agent_orchestrator/pkg/ops agent_orchestrator/pkg/proof agent_orchestrator/pkg/store
+# pkg/deputy/tools may import pkg/domain/config (pure): which delegation classes are free after research is the domain's one list (config.FreeAfterResearch), read by the hold (slice 10C).
+pkg/deputy/tools github.com/jackc/pgx/v5 github.com/modelcontextprotocol/go-sdk agent_orchestrator/pkg/deputy/actions agent_orchestrator/pkg/contract agent_orchestrator/pkg/deputy agent_orchestrator/pkg/evidence agent_orchestrator/pkg/ops agent_orchestrator/pkg/connector agent_orchestrator/pkg/redact agent_orchestrator/pkg/store agent_orchestrator/pkg/domain/config
+# web/screens/chat may import web/screens/runs: a running turn's live lines are read, cleaned and drawn by the run page's own reader (runs.Log, runs.LineTpl); no copy.
+web/screens/chat agent_orchestrator/pkg/chat agent_orchestrator/pkg/deputy agent_orchestrator/pkg/domain/config agent_orchestrator/web/core agent_orchestrator/pkg/service/settings agent_orchestrator/pkg/store agent_orchestrator/pkg/contract agent_orchestrator/web/screens/runs agent_orchestrator/pkg/domain/schedules agent_orchestrator/pkg/service/schedules
+pkg/imagebuild github.com/jackc/pgx/v5 agent_orchestrator/pkg/contract agent_orchestrator/pkg/envimage agent_orchestrator/pkg/launcher agent_orchestrator/pkg/store agent_orchestrator/images agent_orchestrator/pkg/domain/settings
+web/screens/image github.com/jackc/pgx/v5 agent_orchestrator/pkg/contract agent_orchestrator/pkg/imagebuild agent_orchestrator/web/core agent_orchestrator/pkg/store
+pkg/configexport github.com/jackc/pgx/v5 agent_orchestrator/pkg/domain/config
+# pkg/screen is the screen's scorers (clef over plain net/http) and the acceptance run: stdlib only. cmd/screen-eval is its manual live run.
+pkg/screen
+cmd/screen-eval agent_orchestrator/pkg/screen

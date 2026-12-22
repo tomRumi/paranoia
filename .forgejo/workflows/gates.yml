@@ -1,0 +1,37 @@
+# The merge gates on every pull request to main (ci/merge-gates.sh: every ci/gates/*.sh, gofmt, the harness contract, then only the suites the change needs: ci/features.yaml; the engine gate, ~60 min, only when the change reaches the engine).
+# Runs on the host as ao_ci (label `gates`, ops/forgejo/gates-runner.sh), not in a job container: the suites and the engine gate need ao_ci's podman, CI postgres and /srv/ao_ci.
+# Main's protection requires the status "gates / all (pull_request)" (ops/forgejo/repo.sh).
+name: gates
+on:
+  pull_request:
+    branches: [main]
+# A new push to the same PR cancels the run in progress, so a superseded head does not hold the gates for 60 minutes.
+concurrency:
+  group: gates-${{ forgejo.event.pull_request.number }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  all:
+    runs-on: gates
+    timeout-minutes: 150
+    steps:
+      - name: checkout the PR head
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.extraHeader
+          GIT_CONFIG_VALUE_0: "Authorization: token ${{ forgejo.token }}"
+        run: |
+          # Plain git (no node for actions/checkout); full history, because ci/integrity.sh reads the commits since its base. The token reaches git through its environment, not argv.
+          git init -q .
+          git fetch -q "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "${{ forgejo.event.pull_request.head.sha }}"
+          git checkout -q --detach FETCH_HEAD
+          # the PR's base branch: ci/merge-gates.sh selects the suites from the files changed against it (ci/features/features.py steps)
+          git fetch -q "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "refs/heads/${{ forgejo.event.pull_request.base.ref }}:refs/remotes/origin/${{ forgejo.event.pull_request.base.ref }}"
+      - name: merge gates
+        env:
+          # the job's logs, clones and Go build cache live here and are removed when it ends (ci/merge-gates.sh); the runner removes the job's own directory ($W/host/...: empty between jobs, 2026-11-23)
+          MERGE_GATES_WORK: /srv/ao_ci/gates-runner/work
+          MERGE_GATES_BASE: origin/${{ forgejo.event.pull_request.base.ref }}
+        run: bash ci/merge-gates.sh

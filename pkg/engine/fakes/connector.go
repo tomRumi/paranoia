@@ -1,0 +1,292 @@
+package fakes
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Connector is the fake project connector (design 4.6): restore points and publishes that are remembered by key, so asking twice with one key does the work once.
+// With Dir set the memory is files (one per key), so it survives the death of the engine process and a checker outside the engine can count what really happened.
+type Connector struct {
+	Dir string // "" = in memory
+
+	mu    sync.Mutex
+	mem   map[string]int
+	calls map[string]int
+
+	// Fault knobs (tests). Each is read at every call.
+	Err            func(verb, key string) error // a call that fails (timeout, connection refused, ...)
+	Unverified     bool                         // verify answers verified:false
+	Unknown        bool                         // effect_check answers unknown
+	PublishRefuse  bool                         // publish answers ok:false
+	CheckProblems  []string                     // check answers ok:false with these problems
+	RestoreRefuse  bool                         // restore answers ok:false: refused, nothing restored
+	RestoreDiffers string                       // restore answers ok:false, ran:true with this detail: it was carried out, its own check after it differs
+	AnswerLost     func(verb, key string) bool  // the verb is carried out and its answer never arrives (a timeout after the work was done): the call fails
+	// Delay makes a verb slow (a real snapshot takes 30 s): the call waits that long, or until its context ends. Limit plays the broker (pkg/connector): a call that would take longer
+	// than Limit is cut at Limit with the runner's words; a publish cut so has been done (the work is not undone by the cut), a restore point has not.
+	Delay func(verb string) time.Duration
+	Limit time.Duration
+	// Code makes it a connector of the code profile (pkg/connector code.go): a repository host with this state. nil: the site profile.
+	Code *CodeHost
+}
+
+// CodeHost is the fake repository host behind a code connector: one merge request per card, its CI, the fence.
+type CodeHost struct {
+	CI          string // the CI of every request's head: pending, success or failure ("" = success)
+	Fence       bool   // the requests change a fence path: merge answers needs_owner until OwnerMerged
+	OwnerMerged bool   // the owner has merged the fence requests in the host
+	Pending     bool   // merge answers pending: the host has not finished checking whether the request can be merged
+	Refuse      string // merge answers refused with these words
+	merged      map[string]bool
+}
+
+// code answers the code profile's verbs for one card.
+func (h *CodeHost) code(verb, card string) ([]byte, error) {
+	if card == "" {
+		return nil, fmt.Errorf("fake code host: %s without a card", verb)
+	}
+	if h.merged == nil {
+		h.merged = map[string]bool{}
+	}
+	pr := "http://fake/pulls/" + card
+	ci := func() map[string]any {
+		st := h.CI
+		if st == "" {
+			st = "success"
+		}
+		return map[string]any{"state": st, "sha": "head-" + sum(card), "url": pr, "runs": []map[string]any{{"workflow": "ci.yml", "state": st, "url": "http://fake/runs/" + card}}, "detail": "ci.yml is " + st}
+	}
+	var out map[string]any
+	switch verb {
+	case "branch_open":
+		out = map[string]any{"branch": "card/" + card, "sha": "base-" + sum(card), "url": "http://fake/src/card/" + card}
+	case "mr_open":
+		out = map[string]any{"number": 1, "url": pr, "sha": "head-" + sum(card)}
+	case "merge":
+		c := ci()
+		switch {
+		case h.merged[card] || h.Fence && h.OwnerMerged:
+			h.merged[card] = true
+			out = map[string]any{"result": "merged", "already": true, "url": pr, "sha": "head-" + sum(card), "ci": c, "detail": "already merged"}
+		case c["state"] != "success":
+			out = map[string]any{"result": "ci_not_green", "url": pr, "ci": c, "detail": "not merged: the CI is " + h.CI}
+		case h.Pending:
+			out = map[string]any{"result": "pending", "url": pr, "ci": c, "detail": "Forgejo is still checking whether pull request 1 can be merged."}
+		case h.Refuse != "":
+			out = map[string]any{"result": "refused", "url": pr, "ci": c, "detail": h.Refuse}
+		case h.Fence:
+			out = map[string]any{"result": "needs_owner", "url": pr, "ci": c, "detail": "the request changes a protected (fence) path, so only the owner can merge it: " + pr}
+		default:
+			h.merged[card] = true
+			out = map[string]any{"result": "merged", "url": pr, "sha": "head-" + sum(card), "ci": c, "detail": "fast-forwarded"}
+		}
+	default:
+		return nil, fmt.Errorf("fake connector: no verb %q in the code profile", verb)
+	}
+	return json.Marshal(out)
+}
+
+// Merged says whether the fake code host merged the card's request.
+func (c *Connector) Merged(card string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Code != nil && c.Code.merged[card]
+}
+
+// NewConnector returns an in-memory connector.
+func NewConnector() *Connector { return &Connector{mem: map[string]int{}, calls: map[string]int{}} }
+
+func (c *Connector) bump(kind, key string) int {
+	if c.Dir == "" {
+		c.mem[kind+"/"+key]++
+		return c.mem[kind+"/"+key]
+	}
+	h := sha256.Sum256([]byte(key))
+	p := filepath.Join(c.Dir, kind+"-"+hex.EncodeToString(h[:8]))
+	n := c.count(kind, key) + 1
+	os.MkdirAll(c.Dir, 0o777)
+	os.WriteFile(p, []byte(strconv.Itoa(n)+" "+key+"\n"), 0o666)
+	return n
+}
+
+func (c *Connector) count(kind, key string) int {
+	if c.Dir == "" {
+		return c.mem[kind+"/"+key]
+	}
+	h := sha256.Sum256([]byte(key))
+	b, err := os.ReadFile(filepath.Join(c.Dir, kind+"-"+hex.EncodeToString(h[:8])))
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.Fields(string(b))[0])
+	return n
+}
+
+// Published says how many times publish was called for this key (more than 1 is a double publish: after the first, effect_check says applied).
+func (c *Connector) Published(key string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count("pub", key)
+}
+
+// Taken says how many restore points were really taken for this key.
+func (c *Connector) Taken(key string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count("rp", key)
+}
+
+// Restored says how many times restore was called for this point id.
+func (c *Connector) Restored(id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count("rs", id)
+}
+
+// Calls counts calls per verb (in memory).
+func (c *Connector) Calls(verb string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls[verb]
+}
+
+func (c *Connector) Call(ctx context.Context, project, verb string, in any) ([]byte, error) {
+	if c.Delay != nil {
+		if d := c.Delay(verb); d > 0 {
+			cut := c.Limit > 0 && d > c.Limit
+			if cut {
+				d = c.Limit
+			}
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if cut {
+				if verb == "publish" {
+					c.call(ctx, project, verb, in)
+				}
+				return nil, fmt.Errorf("the connector's %s timed out after %v", verb, c.Limit)
+			}
+		}
+	}
+	return c.call(ctx, project, verb, in)
+}
+
+func (c *Connector) call(ctx context.Context, project, verb string, in any) (out []byte, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var key string
+	defer func() {
+		if err == nil && c.AnswerLost != nil && c.AnswerLost(verb, key) {
+			out, err = nil, fmt.Errorf("fake connector: %s was done and its answer was lost", verb)
+		}
+	}()
+	if c.calls == nil {
+		c.calls = map[string]int{}
+		c.mem = map[string]int{}
+	}
+	c.calls[verb]++
+	var m map[string]any
+	if in != nil {
+		b, _ := json.Marshal(in)
+		json.Unmarshal(b, &m)
+	}
+	key, _ = m["key"].(string)
+	if c.Err != nil {
+		if err := c.Err(verb, key); err != nil {
+			return nil, err
+		}
+	}
+	if c.Code != nil {
+		if verb == "manifest" {
+			return []byte(`{"profile":"code","verbs":["manifest","health","branch_open","mr_open","ci_status","merge"]}`), nil
+		}
+		card, _ := m["card"].(string)
+		return c.Code.code(verb, card)
+	}
+	switch verb {
+	case "manifest":
+		return []byte(`{"verbs":["manifest","check","restore_point","verify","restore","publish","effect_check","health"],"publish_is_noop":false}`), nil
+	case "health":
+		return []byte(`{"ok":true,"problems":[],"points":{"front":"ok","page":"ok"}}`), nil
+	case "check":
+		if len(c.CheckProblems) > 0 {
+			b, _ := json.Marshal(map[string]any{"ok": false, "problems": c.CheckProblems})
+			return b, nil
+		}
+		return []byte(`{"ok":true,"problems":[]}`), nil
+	case "restore":
+		id, _ := m["id"].(string)
+		c.bump("rs", id)
+		if c.RestoreRefuse {
+			return []byte(`{"ok":false,"detail":"refused by the fake connector"}`), nil
+		}
+		if c.RestoreDiffers != "" {
+			b, _ := json.Marshal(map[string]any{"ok": false, "ran": true, "detail": c.RestoreDiffers})
+			return b, nil
+		}
+		return []byte(`{"ok":true,"detail":"fake"}`), nil
+	case "restore_point":
+		if c.count("rp", key) == 0 {
+			c.bump("rp", key)
+		}
+		return []byte(fmt.Sprintf(`{"id":"rp-%s","size_bytes":1024,"detail":"fake"}`, sum(key))), nil
+	case "verify":
+		return []byte(fmt.Sprintf(`{"verified":%v,"detail":"fake"}`, !c.Unverified)), nil
+	case "effect_check":
+		st := "not_applied"
+		if c.count("pub", key) > 0 {
+			st = "applied"
+		}
+		if c.Unknown {
+			st = "unknown"
+		}
+		return []byte(fmt.Sprintf(`{"state":%q}`, st)), nil
+	case "publish":
+		if c.PublishRefuse {
+			return []byte(`{"ok":false,"summary":"refused by the fake connector"}`), nil
+		}
+		c.bump("pub", key) // every call counts: effect_check answers applied after the first, so a second call is the engine publishing twice
+		return []byte(fmt.Sprintf(`{"ok":true,"url":"http://fake/%s","summary":"published"}`, sum(key))), nil
+	}
+	return nil, fmt.Errorf("fake connector: no verb %q", verb)
+}
+
+func sum(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:6]) }
+
+// DoublePublished lists the publish keys that were called more than once. After the first call effect_check answers applied, so a second call is the engine publishing twice.
+func (c *Connector) DoublePublished() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	if c.Dir == "" {
+		for k, n := range c.mem {
+			if strings.HasPrefix(k, "pub/") && n > 1 {
+				out = append(out, strings.TrimPrefix(k, "pub/"))
+			}
+		}
+		return out
+	}
+	files, _ := filepath.Glob(filepath.Join(c.Dir, "pub-*"))
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		fs := strings.Fields(string(b))
+		if len(fs) > 1 {
+			if n, _ := strconv.Atoi(fs[0]); n > 1 {
+				out = append(out, fs[1])
+			}
+		}
+	}
+	return out
+}

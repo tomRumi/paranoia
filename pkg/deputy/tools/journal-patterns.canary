@@ -1,0 +1,9 @@
+sk-ant-[A-Za-z0-9_-]+
+sk-or-v1[A-Za-z0-9_-]*
+hvs\.[A-Za-z0-9_-]{16,}
+CANARY_[A-Z0-9]{8,}
+sk-[A-Za-z0-9_-]{20,}
+gh[pousr]_[A-Za-z0-9]{20,}
+AKIA[0-9A-Z]{16}
+(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}
+(?i)\b(api[_-]?key|token|secret|password|passwd|authorization)("?\s*[:=]\s*"?)[^\s",]+

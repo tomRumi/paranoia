@@ -1,0 +1,28 @@
+# The check GitHub runs on the public copy: it builds and vets, offline from vendor/. The full suites need a prepared host and run on Forgejo (.forgejo/workflows).
+name: check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: docker.io/library/golang@sha256:fd9a91f0ece5664556f4851d06dce5e5b505a71166dffd385a03ba9d200b6983   # = IMG_GOLANG in ops/pins.txt
+    env:
+      GOFLAGS: -mod=vendor
+      GOPROXY: "off"
+      GOTOOLCHAIN: local
+    steps:
+      # plain git, as .forgejo/workflows/smoke.yml: no third-party action to trust
+      - name: checkout
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "${{ github.server_url }}/${{ github.repository }}.git" "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: build
+        run: go build -buildvcs=false -o /tmp/bin/ ./cmd/...
+      - name: vet
+        run: go vet ./cmd/... ./pkg/... ./web/...

@@ -1,0 +1,4 @@
+{
+ "message": "user should be an owner or a collaborator with admin write of a repository",
+ "url": "https://forgejo.example/api/swagger"
+}

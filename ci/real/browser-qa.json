@@ -1,0 +1,249 @@
+{
+ "schema": 1,
+ "implicit": {
+  "backlog": {
+   "key": "backlog",
+   "name": "Backlog",
+   "owners": [
+    "owner"
+   ]
+  },
+  "blocked": {
+   "key": "blocked",
+   "name": "Blocked"
+  }
+ },
+ "nodes": [
+  {
+   "id": "n1",
+   "type": "trigger",
+   "x": 30,
+   "y": 20,
+   "cfg": {
+    "name": "Card placed",
+    "kind": "owner_places"
+   }
+  },
+  {
+   "id": "n2",
+   "type": "stage",
+   "x": 216,
+   "y": 20,
+   "cfg": {
+    "key": "build",
+    "name": "Build",
+    "icon": "build",
+    "kind": "work",
+    "owners": [
+     "engineer"
+    ],
+    "wip": true
+   }
+  },
+  {
+   "id": "n3",
+   "type": "agent",
+   "x": 402,
+   "y": 20,
+   "cfg": {
+    "name": "Do the work",
+    "agent": "engineer",
+    "env": "build",
+    "mode": "ro",
+    "mcp": [],
+    "timeout_minutes": 10,
+    "retries": 1
+   }
+  },
+  {
+   "id": "n4",
+   "type": "gate",
+   "x": 588,
+   "y": 20,
+   "cfg": {
+    "name": "Approve the work",
+    "gate": "owner",
+    "evidence": [
+     {
+      "kind": "report",
+      "label": "Report on the card",
+      "required": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "n5",
+   "type": "stage",
+   "x": 30,
+   "y": 150,
+   "cfg": {
+    "key": "qa",
+    "name": "QA",
+    "icon": "test",
+    "kind": "work",
+    "owners": [
+     "tester"
+    ],
+    "wip": true
+   }
+  },
+  {
+   "id": "n6",
+   "type": "agent",
+   "x": 216,
+   "y": 150,
+   "cfg": {
+    "name": "Use as visitor",
+    "agent": "tester",
+    "env": "browser",
+    "mode": "ro",
+    "mcp": [
+     "playwright",
+     "project_memory"
+    ],
+    "timeout_minutes": 15,
+    "retries": 0
+   }
+  },
+  {
+   "id": "n7",
+   "type": "condition",
+   "x": 402,
+   "y": 150,
+   "cfg": {
+    "name": "QA result",
+    "on": "verdict",
+    "values": [
+     "pass",
+     "bug"
+    ]
+   }
+  },
+  {
+   "id": "n8",
+   "type": "stage",
+   "x": 588,
+   "y": 150,
+   "cfg": {
+    "key": "done",
+    "name": "Done",
+    "icon": "done",
+    "kind": "done",
+    "owners": []
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "n1",
+   "to": "n2",
+   "kind": "next"
+  },
+  {
+   "from": "n2",
+   "to": "n3",
+   "kind": "next"
+  },
+  {
+   "from": "n3",
+   "to": "n4",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n5",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n2",
+   "kind": "back"
+  },
+  {
+   "from": "n5",
+   "to": "n6",
+   "kind": "next"
+  },
+  {
+   "from": "n6",
+   "to": "n7",
+   "kind": "next"
+  },
+  {
+   "from": "n7",
+   "to": "n8",
+   "kind": "pass"
+  },
+  {
+   "from": "n7",
+   "to": "n2",
+   "kind": "bug",
+   "loop": true
+  }
+ ],
+ "moves": {
+  "owner": [
+   [
+    "backlog",
+    "build"
+   ],
+   [
+    "build",
+    "backlog"
+   ],
+   [
+    "build",
+    "blocked"
+   ],
+   [
+    "qa",
+    "backlog"
+   ],
+   [
+    "qa",
+    "build"
+   ],
+   [
+    "qa",
+    "blocked"
+   ],
+   [
+    "blocked",
+    "backlog"
+   ],
+   [
+    "blocked",
+    "build"
+   ],
+   [
+    "blocked",
+    "qa"
+   ],
+   [
+    "done",
+    "backlog"
+   ],
+   [
+    "backlog",
+    "qa"
+   ]
+  ],
+  "engineer": [
+   [
+    "build",
+    "blocked"
+   ]
+  ],
+  "tester": [
+   [
+    "qa",
+    "build"
+   ],
+   [
+    "qa",
+    "blocked"
+   ]
+  ]
+ }
+}

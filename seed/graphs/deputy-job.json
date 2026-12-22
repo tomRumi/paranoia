@@ -1,0 +1,124 @@
+{
+ "schema": 1,
+ "implicit": {
+  "backlog": {
+   "key": "due",
+   "name": "Due",
+   "owners": []
+  },
+  "blocked": {
+   "key": "blocked",
+   "name": "Blocked"
+  }
+ },
+ "nodes": [
+  {
+   "id": "n1",
+   "type": "trigger",
+   "x": 30,
+   "y": 30,
+   "cfg": {
+    "name": "Schedule fires",
+    "kind": "schedule"
+   }
+  },
+  {
+   "id": "n2",
+   "type": "stage",
+   "x": 216,
+   "y": 30,
+   "cfg": {
+    "key": "running",
+    "name": "Running",
+    "icon": "build",
+    "kind": "work",
+    "owners": [
+     "deputy-owner"
+    ]
+   }
+  },
+  {
+   "id": "n3",
+   "type": "agent",
+   "x": 402,
+   "y": 30,
+   "cfg": {
+    "name": "Do the job",
+    "agent": "deputy-owner",
+    "mode": "ro",
+    "mcp": [
+     "project_memory"
+    ],
+    "retries": 1
+   }
+  },
+  {
+   "id": "n4",
+   "type": "notify",
+   "x": 402,
+   "y": 130,
+   "cfg": {
+    "name": "Send summary",
+    "channel": "ntfy",
+    "when": "always"
+   }
+  },
+  {
+   "id": "n5",
+   "type": "stage",
+   "x": 588,
+   "y": 30,
+   "cfg": {
+    "key": "done",
+    "name": "Done",
+    "icon": "done",
+    "kind": "done",
+    "owners": []
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "n1",
+   "to": "n2",
+   "kind": "next"
+  },
+  {
+   "from": "n2",
+   "to": "n3",
+   "kind": "next"
+  },
+  {
+   "from": "n3",
+   "to": "n5",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n3",
+   "kind": "policy"
+  }
+ ],
+ "moves": {
+  "owner": [
+   [
+    "running",
+    "blocked"
+   ],
+   [
+    "blocked",
+    "running"
+   ],
+   [
+    "blocked",
+    "due"
+   ]
+  ],
+  "deputy-owner": [
+   [
+    "running",
+    "blocked"
+   ]
+  ]
+ }
+}

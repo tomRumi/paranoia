@@ -1,0 +1,7 @@
+{
+ "errors": [
+  "branch does not exist [name: card/no-such-card]"
+ ],
+ "message": "The target couldn't be found.",
+ "url": "https://forgejo.example/api/swagger"
+}

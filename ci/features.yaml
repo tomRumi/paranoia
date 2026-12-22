@@ -1,0 +1,192 @@
+# ci/features.yaml: the product's 13 features, with each feature's paths and its two suites (Fable review 2026-11-14 (h), the feature map; owner brief fn-tests).
+# Read by ci/features/features.py only (its own small reader: maps by two-space indent, `[a, b]` lists, `- item` lists, `#` comments).
+#
+# Paths. Every tracked file belongs to exactly ONE feature: the entry with the longest matching prefix wins ("pkg/broker/" for the broker, "pkg/broker/gateway.go" for tools); `*` in an entry is one path segment.
+#   code      the product: a change here runs the feature's backend suite AND its UI suite
+#   tests     backend test files besides the suite scripts: a change runs the backend suite
+#   ui_tests  UI test files besides the suite scripts: a change runs both suites
+#   A suite's own scripts belong to its feature (backend scripts like `tests`, UI scripts like `ui_tests`).
+#   not_code  is no feature's (documents): a change there runs the gates and fast only.
+#   ci/gates/features-map.sh fails on a tracked path in no feature, on an entry that names no file, on an entry listed twice, and on a suite script that is missing or not listed.
+#
+# Suites. <feature>-backend and <feature>-ui (ci/features/run.sh NAME runs one). Each has:
+#   go       Go packages: `go test` with the cache (fast ran them already: in a chain this is seconds)
+#   change   scripts run by a chain that selects the suite (CI_FORM=short, one browser)
+#   nightly  scripts run only by ci/run-all (nightly and slice end, every script of ci/features/) and by `ci/features/run.sh NAME --full`
+#   A script line may end in `+feature ...`: the script also runs when that feature's code changed (it tests both).
+#   Every script prints ITEM RESULT: ALL PASS when green (ci/lib.sh finish).
+#
+# Selection (ci/chain.sh NAME TREE select): the files changed against main pick the features; each picked feature runs its backend suite, and its UI suite when its code or UI tests changed.
+# The chain runs the gates first, then fast (gofmt and go vet of the touched Go packages, go test of those and of every package that imports one, transitively: `go list`; never ./...), then the suites.
+# A suite runs when a path its feature OWNS changed (a suite script is owned by its feature), or when its feature's entry in this file changed (a change to this file runs the suites whose entry differs between the old and the new file; a comment runs none).
+# Reach is not ownership: a package that imports a touched one (not through a _test.go file only: a test-only import stops at the importer) or reads a touched file has its Go tests run by `fast`; its scripts run only on a path the feature owns.
+# So a pkg/store change runs the engine's Go tests and not engine-gate.sh; a path in pkg/engine/ runs both. The rig (the fence's ci/ paths no feature names: this file's reader, the chain, the lib) still runs every suite.
+# ci/merge-gates.sh (the required check) runs the same selection against the PR's base.
+#
+# Release regression: the scripted GUI acceptance run on the deployed app (run 6's flow plus the admin-guide shots; docs/factory-app-run/functional/briefs/acceptance.md,
+# its scripts in /srv/ao_ci/data/fn-accept) is the ONE full end-to-end suite. It is not a chain step: it runs on a major version, or when the owner asks.
+
+not_code: [docs/, README.md, DEPENDENCIES.md, LICENSE, SECURITY.md, CONTRIBUTING.md, .github/, web/README.md, .gitignore]
+
+features:
+  projects:
+    title: Projects (owner step 1)
+    code: [web/screens/projects/, pkg/provision/, web/screens/setup/projects.go, web/screens/setup/projsettings.go, pkg/domain/projects/, pkg/service/projects/, pkg/store/projsettings.go, pkg/store/projsettings_test.go, pkg/wfbind/, cmd/ao/project.go, ci/fixtures/projects/]
+    backend:
+      go: [./web/screens/projects, ./pkg/provision, ./pkg/wfbind, ./pkg/domain/projects, ./pkg/service/projects/..., ./web/screens/setup]
+      change:
+        - ci/features/projects/provision.sh
+    ui:
+      change: []
+
+  workflows:
+    title: Workflows (owner step 2)
+    code: [pkg/graph/, web/screens/workflows/, pkg/domain/workflows/, pkg/service/workflows/, pkg/store/workflows.go, pkg/store/workflows_test.go, pkg/wfbind/workflows.go, web/static/canvas.js, web/static/canvas-inspector.js, seed/graphs/]
+    backend:
+      go: [./pkg/graph, ./web/screens/workflows, ./pkg/domain/workflows, ./pkg/service/workflows/...]
+    ui:
+      change: []
+
+  environments:
+    title: Environments and images (owner step 3)
+    code: [pkg/imagebuild/, pkg/envimage/, pkg/seccomp/, images/, web/screens/image/, web/screens/environment/, pkg/service/environment/, web/screens/setup/envs_test.go, web/screens/setup/buildlimits.go, web/screens/setup/neverhosts.go, web/screens/setup/neverhosts_test.go, web/screens/setup/configrepo.go, pkg/domain/settings/, pkg/service/settings/, pkg/store/instsettings.go, pkg/store/instsettings_test.go, cmd/ao/envimage.go, cmd/ao/imagebuild.go, cmd/ao/imagebuild_box_test.go, cmd/ao/never_save_test.go]
+    ui_tests: [ci/pw/t_envui.js, ci/pw/t_envform.js, ci/pw/t_never.js, ci/pw/t_phoneboard.js, ci/pw/t_answered.js, ci/pw/t_mcpform.js, ci/pw/t_mcptools.js]
+    backend:
+      go: [./pkg/imagebuild, ./pkg/envimage, ./pkg/seccomp, ./web/screens/image, ./web/screens/environment, ./pkg/service/environment, ./pkg/domain/settings, ./pkg/service/settings/..., ./web/screens/setup]
+    ui:
+      change:
+        - ci/features/environments/envui.sh +tools +cards
+        - ci/features/environments/never.sh
+
+  tools:
+    title: Tools and secrets (owner step 4)
+    code: [pkg/mcpreg/, pkg/secrets/, pkg/domain/, pkg/service/, pkg/broker/gateway.go, pkg/broker/oauthrefresh.go, pkg/broker/oauthrefresh_test.go, pkg/broker/oauthconnect.go, pkg/broker/oauthconnect_test.go, pkg/broker/sshrun.go, pkg/broker/sshrun_test.go, pkg/broker/sshserver.go, pkg/broker/sshserver_test.go, pkg/broker/servercheck.go, pkg/broker/servercheck_test.go, pkg/broker/mcpsave.go, pkg/broker/target_test.go, web/screens/setup/mcp.go, web/screens/integrations/, cmd/ao/agentmover.go, cmd/ao/agentmover_test.go, cmd/ao/mcp.go, cmd/ao/mcp_test.go, ci/fake/testmcp.py, ci/fake/vault.py, ci/fake/fakeforgejo.py]
+    ui_tests: [ci/pw/t_mcpcheck.js, ci/pw/t_remove.js]
+    backend:
+      go: [./pkg/mcpreg, ./pkg/secrets, ./pkg/broker, ./pkg/domain/integrations, ./pkg/domain/config, ./pkg/service/integrations, ./pkg/service/integrations/memfake, ./web/screens/integrations]
+      change:
+        - ci/features/tools/target-gateway.sh +broker
+    ui:
+      change:
+        - ci/features/tools/mcpcheck.sh
+
+  cards:
+    title: Cards, criteria, board, Inbox, Decisions; the web shell and sign-in (owner step 5)
+    code: [pkg/store/, pkg/blockfix/, web/screens/work/, web/core/, web/webtest/, web/static/, web/nav_test.go, cmd/ao/serve.go, cmd/ao/admin.go]
+    ui_tests: [ci/pw/t_board.js, ci/pw/t_settle.js, ci/pw/t_modals.js, ci/pw/t_auth.js, ci/pw/t_roles.js, ci/pw/t_m25.js, ci/pw/t_overflow.js, ci/pw/fixtures/, ci/pw/mockshot.js, ci/mockup/]
+    backend:
+      go: [./pkg/store, ./web/screens/work, ./web/core, ./web]
+    ui:
+      change:
+        - ci/features/cards/board.sh
+        - ci/features/cards/golden-path.sh +engine +runs
+        - ci/features/cards/golden-path-memory.sh +memory
+        - ci/features/cards/ux-idea.sh
+        - ci/features/cards/send-back.sh
+        - ci/features/cards/overflow.sh +projects +workflows +environments +tools +runs +agents +memory +deputy +publish
+
+  engine:
+    title: Engine (card movement, gates, evidence)
+    code: [pkg/engine/, pkg/progress/, pkg/evidence/, pkg/proof/, pkg/visitor/, pkg/naive/, migrations/, cmd/ao/change.go, cmd/ao/change_test.go, cmd/ao/change_after_test.go]
+    tests: [ci/engine/]
+    backend:
+      go: [./pkg/engine, ./pkg/progress, ./pkg/evidence, ./pkg/proof, ./pkg/visitor, ./ci/engine/gate]
+      change:
+        - ci/features/engine/engine-gate.sh
+      nightly:
+        - ci/features/engine/adversarial.sh
+    ui:
+      change: []
+
+  runs:
+    title: Runs, the harness, skills and workspaces
+    code: [pkg/launcher/, pkg/render/, pkg/runlog/, pkg/agentfs/, pkg/ready/, pkg/skills/, pkg/gitsync/, harness/, cmd/sockfwd/, web/screens/runs/, images/tools/, pkg/boximages/, cmd/ao/boximages.go, ops/harness-stage.sh, ops/git/, ops/skills/, cmd/ao/gitcmd.go, cmd/ao/harness.go, cmd/ao/harness_autoload_test.go, cmd/ao/gitremote.go, cmd/ao/appsource.go, cmd/ao/appsource_test.go, cmd/ao/harness_subagent_test.go, cmd/ao/harness_prompt_test.go, cmd/ao/janitor.go, cmd/ao/janitor_test.go, cmd/ao/cleanup.go, cmd/ao/cleanup_test.go, cmd/ao/ready.go, cmd/ao/runskills.go, cmd/ao/skills.go, cmd/ao/skills_test.go, cmd/ao/skillproblem_test.go, cmd/ao/skillsources.go, cmd/ao/skillsources_test.go, cmd/ao/unwalled_test.go]
+    tests: [ci/harness-contract/, ci/harness-proof/P1-pi-fake.sh, ci/harness-proof/P2-claude-fake.sh, ci/harness-proof/P3-mcp-fake.sh, ci/harness-proof/P3b-memory.sh, ci/harness-proof/P3c-mcp-tls.sh, ci/harness-proof/P4-browser.sh, ci/harness-proof/P5-pi-real.sh, ci/harness-proof/P6-claude-max.sh, ci/harness-proof/P7-vision.sh, ci/harness-proof/stage.sh, ci/harness-proof/prove-release.sh, ci/harness-proof/mcp_tools.py, ci/harness-proof/mkseccomp.py, ci/harness-bench/, ci/prod/t_exit.sh, ci/prod/t_verdict.sh, ci/prod/t_rerun.sh, ci/prod/t_ready.sh, ci/prod/t_janitor.sh, ci/prod/t01.sh, ci/prod/t02.sh, ci/prod/t10.sh, ci/fake/fake_provider.py]
+    ui_tests: [ci/pw/t_m32.js]
+    backend:
+      go: [./pkg/launcher, ./pkg/render, ./pkg/runlog, ./pkg/agentfs, ./pkg/ready, ./pkg/skills, ./pkg/gitsync, ./cmd/sockfwd, ./web/screens/runs]
+      change:
+        - ci/features/runs/harness-proofs.sh
+        - ci/features/runs/harness-glue.sh
+        - ci/features/runs/skills.sh
+        - ci/features/runs/workspace-git.sh
+      nightly:
+        - ci/features/runs/exit-table.sh
+    ui:
+      change:
+        - ci/features/runs/agent-given.sh +broker
+
+  broker:
+    title: Broker and the fence (walls, egress, redaction)
+    code: [pkg/broker/, pkg/contract/, pkg/egress/, pkg/redact/, cmd/aclhelper/, ops/squid/, cmd/ao-broker/, cmd/ao/walls.go, cmd/ao/walls_test.go, cmd/ao/proxyname_test.go, cmd/ao/scrub.go, cmd/ao/scrub_test.go, cmd/ao/testdata/]
+    tests: [ci/broker/, ci/wall/, ci/prod/walls-stack.sh]
+    backend:
+      go: [./pkg/broker, ./pkg/contract, ./pkg/egress, ./pkg/redact, ./cmd/aclhelper]
+      change:
+        - ci/features/broker/walls.sh +runs
+      nightly:
+        - ci/features/broker/rails.sh
+    ui:
+      change: []
+
+  agents:
+    title: Agents, permissions, providers, models
+    code: [web/screens/setup/, pkg/domain/agents/, pkg/service/agents/, pkg/store/agents.go, pkg/store/agents_test.go, pkg/contract/perms.go, pkg/broker/perms_test.go, pkg/seed/, seed/agents/, seed/shared/, seed/base.json, seed/system.json, cmd/ao/seed.go]
+    ui_tests: [ci/pw/t_agentmodel.js, ci/pw/t_scroll.js]
+    backend:
+      go: [./web/screens/setup, ./pkg/seed, ./pkg/domain/agents, ./pkg/service/agents/...]
+    ui:
+      change:
+        - ci/features/agents/model-and-scroll.sh +cards
+
+  memory:
+    title: Memory
+    code: [pkg/memory/, web/screens/memory/, pkg/broker/recall.go, pkg/broker/recall_test.go, pkg/broker/memory_test.go, ops/memory/, ops/hms-sync.sh, cmd/ao/memory.go, cmd/ao/memory_test.go, cmd/ao/memdefaults.go, cmd/ao/memdefaults_test.go]
+    tests: [ci/recall/, ci/prod/m4lib.sh]
+    backend:
+      go: [./pkg/memory, ./web/screens/memory]
+      change:
+        - ci/features/memory/memory-hms.sh
+      nightly:
+        - ci/features/memory/recall-quality.sh
+    ui:
+      change: []
+
+  deputy:
+    title: Deputy, chat, alerts, health
+    code: [pkg/deputy/, pkg/chat/, pkg/schedule/, pkg/ops/, web/screens/chat/, web/screens/alerts/, web/screens/health/, ops/watchdog/, cmd/ao/chat.go, cmd/ao/ops.go, pkg/screen/, cmd/screen-eval/]
+    backend:
+      go: [./pkg/deputy, ./pkg/chat, ./pkg/schedule, ./pkg/ops, ./pkg/screen, ./web/screens/chat, ./web/screens/alerts, ./web/screens/health]
+    ui:
+      change: []
+
+  publish:
+    title: Publish and restore (connectors, site health)
+    code: [pkg/connector/, pkg/connlimit/, pkg/sitehealth/, pkg/engine/connector.go, pkg/broker/connector.go, pkg/broker/connector_test.go, connectors/, seed/connectors/, web/screens/setup/connector.go, web/screens/setup/connector_test.go, web/screens/setup/connector_form_test.go, ops/install-connectors.sh, cmd/ao/connhealth.go, cmd/ao/connhealth_test.go, cmd/ao/codehost.go, cmd/ao/connector_bind_test.go, cmd/ao/sitehealth.go]
+    tests: [ci/connector-contract]
+    ui_tests: [ci/pw/t_m62.js, ci/pw/publish-ci.json, ci/pw/publish-ci-visitor.json]
+    backend:
+      go: [./pkg/connector, ./pkg/connlimit, ./pkg/sitehealth]
+      change:
+        - ci/features/publish/connector-contract.sh
+        - ci/features/publish/project-connectors.sh
+    ui:
+      change:
+        - ci/features/publish/restore.sh
+
+  ops:
+    title: Ops (install, deploy, backup, the CI rig, the live guard)
+    code: [ops/, .forgejo/, cmd/ao/main.go, VERSION, cmd/internal/start/, pkg/configexport/, cmd/ao/config.go, cmd/ao/config_test.go, go.mod, go.sum, vendor/]
+    tests: [ci/]   # includes ci/offbox/: the Go suite off the box (ci/offbox/test.sh, design v3 M1)
+    backend:
+      change:
+        - ci/features/ops/fence-proofs.sh
+        - ci/features/ops/install-profile.sh
+        - ci/features/ops/harness-proof.sh
+        - ci/features/ops/forgejo-repo.sh
+        - ci/features/ops/deploy-status.sh
+      nightly:
+        - ci/features/ops/clean-copy.sh
+        - ci/features/ops/rig-proofs.sh
+    ui:
+      change: []

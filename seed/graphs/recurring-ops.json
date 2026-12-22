@@ -1,0 +1,237 @@
+{
+ "schema": 1,
+ "implicit": {
+  "backlog": {
+   "key": "due",
+   "name": "Due",
+   "owners": []
+  },
+  "blocked": {
+   "key": "blocked",
+   "name": "Blocked"
+  }
+ },
+ "nodes": [
+  {
+   "id": "n1",
+   "type": "trigger",
+   "x": 30,
+   "y": 30,
+   "cfg": {
+    "name": "Schedule fires",
+    "kind": "schedule"
+   }
+  },
+  {
+   "id": "n2",
+   "type": "stage",
+   "x": 216,
+   "y": 30,
+   "cfg": {
+    "key": "running",
+    "name": "Running",
+    "icon": "build",
+    "kind": "work",
+    "owners": [
+     "engineer"
+    ]
+   }
+  },
+  {
+   "id": "n3",
+   "type": "agent",
+   "x": 402,
+   "y": 30,
+   "cfg": {
+    "name": "Do the upkeep",
+    "agent": "engineer",
+    "mode": "rw",
+    "mcp": [
+     "target",
+     "project_memory"
+    ],
+    "retries": 2,
+    "restore_point": true
+   }
+  },
+  {
+   "id": "n4",
+   "type": "stage",
+   "x": 30,
+   "y": 160,
+   "cfg": {
+    "key": "verify",
+    "name": "Verify",
+    "icon": "test",
+    "kind": "work",
+    "owners": [
+     "tester"
+    ]
+   }
+  },
+  {
+   "id": "n5",
+   "type": "agent",
+   "x": 216,
+   "y": 160,
+   "cfg": {
+    "name": "Check the result",
+    "agent": "tester",
+    "mode": "ro",
+    "mcp": [
+     "playwright"
+    ],
+    "retries": 2
+   }
+  },
+  {
+   "id": "n6",
+   "type": "gate",
+   "x": 402,
+   "y": 160,
+   "cfg": {
+    "name": "Verify gate",
+    "gate": "agent",
+    "approver": "reviewer",
+    "mcp": [
+     "playwright",
+     "project_memory"
+    ],
+    "evidence": [
+     {
+      "kind": "screenshot",
+      "label": "Screenshots",
+      "required": true
+     },
+     {
+      "kind": "restore_point",
+      "label": "Restore point",
+      "required": true
+     },
+     {
+      "kind": "reviewer_check",
+      "label": "Reviewer looked itself",
+      "required": true,
+      "check": {
+       "artifact_or_step": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "n7",
+   "type": "stage",
+   "x": 588,
+   "y": 160,
+   "cfg": {
+    "key": "done",
+    "name": "Done",
+    "icon": "done",
+    "kind": "done",
+    "owners": []
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "n1",
+   "to": "n2",
+   "kind": "next"
+  },
+  {
+   "from": "n2",
+   "to": "n3",
+   "kind": "next"
+  },
+  {
+   "from": "n3",
+   "to": "n4",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n5",
+   "kind": "next"
+  },
+  {
+   "from": "n5",
+   "to": "n6",
+   "kind": "next"
+  },
+  {
+   "from": "n6",
+   "to": "n7",
+   "kind": "next"
+  },
+  {
+   "from": "n6",
+   "to": "n4",
+   "kind": "back"
+  }
+ ],
+ "moves": {
+  "owner": [
+   [
+    "due",
+    "running"
+   ],
+   [
+    "running",
+    "blocked"
+   ],
+   [
+    "verify",
+    "blocked"
+   ],
+   [
+    "blocked",
+    "running"
+   ],
+   [
+    "blocked",
+    "verify"
+   ],
+   [
+    "blocked",
+    "due"
+   ],
+   [
+    "verify",
+    "done"
+   ]
+  ],
+  "deputy-owner": [
+   [
+    "blocked",
+    "running"
+   ],
+   [
+    "blocked",
+    "verify"
+   ]
+  ],
+  "reviewer": [
+   [
+    "verify",
+    "done"
+   ],
+   [
+    "verify",
+    "blocked"
+   ]
+  ],
+  "engineer": [
+   [
+    "running",
+    "blocked"
+   ]
+  ],
+  "tester": [
+   [
+    "verify",
+    "blocked"
+   ]
+  ]
+ }
+}

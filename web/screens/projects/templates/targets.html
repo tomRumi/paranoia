@@ -1,0 +1,63 @@
+{{define "thelp"}}<button type="button" class="btn btn-sm btn-link p-0 align-baseline text-body-secondary" data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="bottom" data-bs-content="{{.}}" aria-label="What is this?">?</button>{{end}}
+
+{{/* a label over its control: the fields of the add and edit forms stack on a phone and sit side by side from lg up (flex utilities, never the Bootstrap grid: app.css has its own .row) */}}
+{{define "tsignin"}}{{$f := .F}}{{$p := .P}}
+<div class="d-flex flex-column flex-lg-row gap-3">
+ <div class="flex-fill"><label class="form-label" for="{{$p}}-signin">Sign-in</label><select class="form-select" id="{{$p}}-signin" name="sign_in"><option value="none"{{if or (eq $f.SignIn "none") (eq $f.SignIn "")}} selected{{end}}>None</option><option value="fixed"{{if eq $f.SignIn "fixed"}} selected{{end}}>Token (bearer)</option><option value="basic"{{if eq $f.SignIn "basic"}} selected{{end}}>User and password</option></select></div>
+ <div class="flex-fill"><label class="form-label" for="{{$p}}-cred">Token, or the password</label><select class="form-select" id="{{$p}}-cred" name="cred"><option value="">none</option>{{range .Groups}}<optgroup label="{{.Label}}">{{range .Opts}}<option value="{{.Value}}"{{if eq $f.Cred .Value}} selected{{end}}>{{.Label}}</option>{{end}}</optgroup>{{end}}</select></div>
+ <div class="flex-fill"><label class="form-label" for="{{$p}}-user">User name (user and password only)</label><select class="form-select" id="{{$p}}-user" name="user"><option value="">none</option>{{range .Groups}}<optgroup label="{{.Label}}">{{range .Opts}}<option value="{{.Value}}"{{if eq $f.User .Value}} selected{{end}}>{{.Label}}</option>{{end}}</optgroup>{{end}}</select></div>
+</div>
+{{end}}
+
+{{define "tmay"}}{{$f := .F}}<div><label class="form-label" for="{{.P}}-may">Agents may</label><select class="form-select" id="{{.P}}-may" name="may_change"><option value="change"{{if $f.MayChange}} selected{{end}}>change it</option>{{if not .Stdio}}<option value="read"{{if not $f.MayChange}} selected{{end}}>only read it</option>{{end}}</select>{{if .Stdio}}<div class="form-text">A server started inside the run cannot be held to read-only, so agents may change it.</div>{{end}}</div>{{end}}
+
+{{define "targets"}}<div class="px-2 px-md-0" data-page="targets" data-project="{{.Slug}}">
+{{if .Done}}<div class="alert alert-success" role="status" id="targets-done">{{.Done}}</div>{{end}}
+{{if and .Refusal (not .RefusedFor)}}<div class="alert alert-danger" role="alert" id="target-refusal"><b>Refused.</b> {{.Refusal}}</div>{{end}}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2"><h1 class="h4 m-0">Targets of {{.Slug}}</h1>
+ <span class="d-flex flex-wrap gap-2"><a class="btn btn-outline-secondary btn-sm" href="/projects/{{.Slug}}">Back to the project</a>{{if .CanEdit}}<button class="btn btn-primary btn-sm" id="target-add" type="button" data-bs-toggle="collapse" data-bs-target="#target-add-panel" aria-expanded="{{if and .Refusal (not .RefusedFor)}}true{{else}}false{{end}}">Add target</button>{{end}}</span></div>
+<p class="text-body-secondary mb-3">What this project's agents work on, such as a website. Each is reached by one MCP server. {{template "thelp" "A step that uses targets gets every target below. Agents may change a target set to change it, in a step that can write; a target set to only read it is read in every step, and a change to it goes through a gate and the connector's publish. Restore points are taken by the project's own connector."}}</p>
+{{if .CanEdit}}<div class="collapse{{if and .Refusal (not .RefusedFor)}} show{{end}} mb-3" id="target-add-panel"><div class="card"><div class="card-body">
+<h2 class="h6 card-title">Add target</h2>
+<form method="post" action="/projects/{{.Slug}}/targets" id="target-add-form" class="d-flex flex-column gap-3" autocomplete="off">
+ <div class="d-flex flex-column flex-lg-row gap-3">
+  <div class="flex-fill"><label class="form-label" for="t-name">Name</label><input class="form-control" id="t-name" name="name" required maxlength="40" pattern="[a-z0-9][a-z0-9_\-]*" value="{{.AddPart.F.Name}}" placeholder="preview"></div>
+  <div class="flex-fill" style="flex-grow:2!important"><label class="form-label" for="t-url">Address of the MCP server <span class="text-body-secondary">(http:// or https://, as Paranoia's broker reaches it)</span></label><input class="form-control" id="t-url" name="url" required value="{{.AddPart.F.URL}}"></div>
+ </div>
+ {{template "tsignin" .AddPart}}
+ {{template "tmay" .AddPart}}
+ <div class="d-flex flex-column flex-md-row align-items-md-center gap-2 gap-md-3"><button class="btn btn-primary align-self-start" id="t-add">Add and check</button><span class="small text-body-secondary">The MCP server is made with the target, as this project's own, and asked once which tools it offers. <a href="/integrations/credentials?project={{.Slug}}&next={{printf "/projects/%s/targets" .Slug | urlquery}}" id="t-new-credential">New credential…</a></span></div>
+</form></div></div></div>{{end}}
+{{range .Cards}}{{$c := .}}<div class="card mb-3" id="target-{{.Name}}" data-target="{{.Name}}" data-may-change="{{.MayChange}}" data-server="{{.ServerName}}">
+ <div class="card-header d-flex justify-content-between align-items-center gap-2"><span class="fw-semibold text-break" data-target-name>{{.Name}}</span>
+  <span class="d-flex align-items-center gap-2"><span class="badge text-bg-secondary" data-badge="mcp">MCP</span>
+  {{if $.CanEdit}}<div class="dropdown"><button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions of {{.Name}}" id="target-menu-{{.Name}}">&#8943;</button>
+   <ul class="dropdown-menu dropdown-menu-end"><li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#target-edit-{{.Name}}" id="target-edit-btn-{{.Name}}">Edit</button></li>
+   <li><form method="post" action="/projects/{{$.Slug}}/targets/{{.Name}}/check"><button class="dropdown-item" id="target-check-{{.Name}}">Check now</button></form></li>
+   <li><hr class="dropdown-divider"></li>
+   <li><button class="dropdown-item text-danger" type="button" id="target-remove-{{.Name}}" data-remove-dialog="{{.RemoveHref}}">Remove…</button></li></ul></div>{{end}}</span></div>
+ <div class="card-body">
+  <div class="font-monospace small text-break mb-2" data-address>{{.Address}}</div>
+  <div class="small d-flex flex-column">
+   <div class="d-flex flex-column flex-md-row gap-0 gap-md-3 py-1"><span class="text-body-secondary flex-shrink-0" style="min-width:9rem">Agents may</span><span data-agents-may>{{if .MayChange}}change it{{else}}only read it{{end}}</span></div>
+   <div class="d-flex flex-column flex-md-row gap-0 gap-md-3 py-1"><span class="text-body-secondary flex-shrink-0" style="min-width:9rem">Reached by</span><span class="text-break" data-reached-by>MCP server <a href="{{.ServerHref}}" data-server-link>{{.ServerName}}</a>{{if not .OwnServer}} <span class="badge text-bg-light border" data-shared-server>shared server</span>{{end}} · {{if .Tools}}<span data-tools>{{.Tools}} tools ({{.Read}} read, {{.Write}} write)</span>{{else}}<span data-tools>no tools seen yet</span>{{end}} · {{if .Checked}}{{if .CheckOK}}<span class="text-success" data-check data-ok title="{{.CheckText}}">&#10003; checked {{.CheckAt}}</span>{{else}}<span class="text-danger" data-check data-failed>&#10007; check failed {{.CheckAt}}: {{.CheckText}}</span>{{end}}{{else}}<span class="text-body-secondary" data-check>not checked</span>{{end}}</span></div>
+   <div class="d-flex flex-column flex-md-row gap-0 gap-md-3 py-1"><span class="text-body-secondary flex-shrink-0" style="min-width:9rem">Sign-in</span><span class="text-break" data-sign-in>{{.SignIn}}</span></div>
+   <div class="d-flex flex-column flex-md-row gap-0 gap-md-3 py-1"><span class="text-body-secondary flex-shrink-0" style="min-width:9rem">Restore points</span><span class="text-break" data-connector>{{if $.Connector}}connector {{$.Connector}} of the project{{else}}<span class="text-body-secondary">none</span>{{end}}</span></div>
+   {{if .Stdio}}<div class="d-flex flex-column flex-md-row gap-0 gap-md-3 py-1"><span class="text-body-secondary flex-shrink-0" style="min-width:9rem">Server kind</span><span data-stdio>started inside the run: it cannot be held to read-only, so agents may change this target</span></div>{{end}}
+  </div>
+  {{if and $.CanEdit (eq $.RefusedFor .Name)}}<div class="alert alert-danger mt-3 mb-0" role="alert" id="target-refusal"><b>Refused.</b> {{$.Refusal}}</div>{{end}}
+ </div>
+ {{if $.CanEdit}}<div class="collapse{{if eq $.RefusedFor .Name}} show{{end}} border-top" id="target-edit-{{.Name}}"><form method="post" action="/projects/{{$.Slug}}/targets/{{.Name}}" class="d-flex flex-column gap-3 p-3" id="target-edit-form-{{.Name}}" autocomplete="off">
+  {{$f := .Part.F}}
+  <div class="d-flex flex-column flex-lg-row gap-3">
+   <div class="flex-fill"><label class="form-label" for="e-{{.Name}}-name">Name</label><input class="form-control" id="e-{{.Name}}-name" name="name" required maxlength="40" pattern="[a-z0-9][a-z0-9_\-]*" value="{{$f.Name}}"></div>
+   {{if .OwnServer}}<div class="flex-fill" style="flex-grow:2!important"><label class="form-label" for="e-{{.Name}}-url">Address of the MCP server</label><input class="form-control" id="e-{{.Name}}-url" name="url" required value="{{$f.URL}}"></div>{{else}}<input type="hidden" name="url" value="{{$f.URL}}">{{end}}
+  </div>
+  {{if .OwnServer}}{{template "tsignin" .Part}}{{else}}<input type="hidden" name="sign_in" value="{{$f.SignIn}}"><input type="hidden" name="cred" value="{{$f.Cred}}"><input type="hidden" name="user" value="{{$f.User}}"><p class="small text-body-secondary m-0" data-shared-note>Its address and sign-in belong to the shared tool server <a href="{{.ServerHref}}">{{.ServerName}}</a>; change them on its page.</p>{{end}}
+  {{template "tmay" .Part}}
+  <div><button class="btn btn-primary" id="target-save-{{.Name}}">Save</button></div></form></div>{{end}}
+</div>{{else}}<div class="card" id="targets-empty"><div class="card-body text-body-secondary">This project has no target yet. Add one for the agents to work on.
+{{if and .NoTargetOffer .CanEdit}}<form method="post" action="/projects/{{.Slug}}/no-target" class="mt-2 d-flex flex-wrap align-items-center gap-2">
+ {{if .NoTarget}}<span id="no-target-on">This project works on no target: steps that use targets run without one.</span><button class="btn btn-outline-secondary btn-sm" id="no-target-clear">Undo</button>
+ {{else}}<input type="hidden" name="none" value="on"><button class="btn btn-outline-secondary btn-sm" id="no-target-set">This project works on no target</button>{{end}}</form>{{end}}</div></div>{{end}}
+</div>{{end}}

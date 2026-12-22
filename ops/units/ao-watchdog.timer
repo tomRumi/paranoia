@@ -1,0 +1,12 @@
+# Every minute (backlog I1.1: a stopped app reaches the phone within 2 minutes: two misses, one minute apart). The first run 1 min after boot: OnBootSec plus two intervals stay
+# inside the app's stale limit for the heartbeat (pkg/ops WatchdogStale, 4 min; TestWatchdogTimerFitsTheStaleLimit), so a reboot does not raise watchdog.stale.
+[Unit]
+Description=Agent Orchestrator watchdog, every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

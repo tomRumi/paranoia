@@ -1,0 +1,20 @@
+{{template "head" .}}
+<div class="lg">{{if .Gone}}<div class="lgc">
+<div class="brand"><span class="ws-mark">AO</span><span class="sb">Paranoia</span></div>
+{{if .NoToken}}<h1 class="lgh">Open the link the install printed</h1>
+<p class="mu sm">The owner account is made from the one-time link the installer printed, not from this address. If you have an account, <a href="/login">sign in</a>. If you lost the link, ask whoever installed Paranoia for a new one: on the server, <code>ao admin first-run-token</code> prints one, or run the installer again.</p>
+{{else}}<h1 class="lgh">This link has been used or has expired</h1>
+<p class="mu sm">A first-run link works once, for 24 hours. If you have an account, <a href="/login">sign in</a>. If not, ask whoever installed Paranoia for a new link: on the server, <code>ao admin first-run-token</code> prints one, or run the installer again.</p>{{end}}
+</div>{{else}}<form class="lgc" method="post" action="/first-run" autocomplete="off">
+<div class="brand"><span class="ws-mark">AO</span><span class="sb">Paranoia</span></div>
+<h1 class="lgh">Create the owner account</h1>
+<p class="mu sm">This is the account that sets Paranoia up and decides what agents may do. You can use it once; this link then stops working.</p>
+{{if .Error}}<div class="refuse" role="alert"><div class="m">{{.Error}}</div></div>{{end}}
+<label class="lbl" for="l">Login</label><input class="inp" type="text" id="l" name="login" autocomplete="username" required value="{{.Login}}">
+<label class="lbl" for="fp">Password ({{.MinLen}} characters or more)</label><input class="inp" type="password" id="fp" name="password" autocomplete="new-password" minlength="{{.MinLen}}" required autofocus>
+<label class="lbl" for="fc">Repeat the password</label><input class="inp" type="password" id="fc" name="confirm" autocomplete="new-password" minlength="{{.MinLen}}" required>
+<button class="btn big d" type="submit" id="go">Create account and sign in</button>
+<p class="xs mu">Already have an account? <a href="/login">Sign in</a></p>
+</form>{{end}}</div>
+{{template "version"}}
+{{template "foot" .}}

@@ -1,0 +1,4 @@
+{
+ "message": "token does not have at least one of required scope(s): [read:user]",
+ "url": "https://forgejo.example/api/swagger"
+}

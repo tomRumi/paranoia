@@ -1,0 +1,9 @@
+# A request that arrives while the deploy runs is not seen (the path unit waits for the service); its outcome shows the run that was going.
+# the owner's "Deploy main now" (Paranoia → Settings → Update Paranoia): the app rewrites this request file it owns; root starts paranoia-deploy-now.service. Production only (ops/deploy.sh).
+[Unit]
+Description=Paranoia: the owner asked to deploy main now
+[Path]
+PathChanged=/srv/ao_app/run/deploy/request
+Unit=paranoia-deploy-now.service
+[Install]
+WantedBy=paths.target

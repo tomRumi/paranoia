@@ -1,0 +1,392 @@
+{
+ "schema": 1,
+ "implicit": {
+  "backlog": {
+   "key": "backlog",
+   "name": "Backlog",
+   "owners": [
+    "deputy-owner"
+   ]
+  },
+  "blocked": {
+   "key": "blocked",
+   "name": "Blocked"
+  }
+ },
+ "nodes": [
+  {
+   "id": "n1",
+   "type": "trigger",
+   "x": 30,
+   "y": 20,
+   "cfg": {
+    "name": "Card placed",
+    "kind": "owner_places"
+   }
+  },
+  {
+   "id": "n2",
+   "type": "stage",
+   "x": 216,
+   "y": 20,
+   "cfg": {
+    "key": "refinement",
+    "name": "Refinement",
+    "icon": "refine",
+    "kind": "work",
+    "owners": [
+     "architect"
+    ],
+    "waits_children": true
+   }
+  },
+  {
+   "id": "n3",
+   "type": "agent",
+   "x": 402,
+   "y": 20,
+   "cfg": {
+    "name": "Write scope",
+    "agent": "architect",
+    "mode": "ro",
+    "mcp": [],
+    "retries": 1
+   }
+  },
+  {
+   "id": "n4",
+   "type": "gate",
+   "x": 588,
+   "y": 20,
+   "cfg": {
+    "name": "Scope gate",
+    "gate": "owner",
+    "evidence": [
+     {
+      "kind": "report",
+      "label": "Report",
+      "required": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "n5",
+   "type": "stage",
+   "x": 30,
+   "y": 150,
+   "cfg": {
+    "key": "build",
+    "name": "Build",
+    "icon": "build",
+    "kind": "work",
+    "owners": [
+     "engineer",
+     "reviewer"
+    ],
+    "wip": true
+   }
+  },
+  {
+   "id": "n8",
+   "type": "agent",
+   "x": 588,
+   "y": 150,
+   "cfg": {
+    "name": "Implement",
+    "agent": "engineer",
+    "mode": "rw",
+    "mcp": [],
+    "retries": 1,
+    "restore_point": false
+   }
+  },
+  {
+   "id": "n11",
+   "type": "gate",
+   "x": 216,
+   "y": 340,
+   "cfg": {
+    "name": "Build gate",
+    "gate": "owner",
+    "evidence": [
+     {
+      "kind": "report",
+      "label": "Report",
+      "required": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "n12",
+   "type": "stage",
+   "x": 402,
+   "y": 340,
+   "cfg": {
+    "key": "qa",
+    "name": "QA",
+    "icon": "test",
+    "kind": "work",
+    "owners": [
+     "tester"
+    ],
+    "wip": true
+   }
+  },
+  {
+   "id": "n13",
+   "type": "agent",
+   "x": 588,
+   "y": 340,
+   "cfg": {
+    "name": "Use as visitor, admin",
+    "agent": "tester",
+    "mode": "ro",
+    "mcp": [],
+    "retries": 1
+   }
+  },
+  {
+   "id": "n14",
+   "type": "condition",
+   "x": 30,
+   "y": 480,
+   "cfg": {
+    "name": "QA result",
+    "on": "verdict",
+    "values": [
+     "pass",
+     "bug"
+    ]
+   }
+  },
+  {
+   "id": "n17",
+   "type": "stage",
+   "x": 402,
+   "y": 590,
+   "cfg": {
+    "key": "done",
+    "name": "Done",
+    "icon": "done",
+    "kind": "done",
+    "owners": []
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "n1",
+   "to": "n2",
+   "kind": "next"
+  },
+  {
+   "from": "n2",
+   "to": "n3",
+   "kind": "next"
+  },
+  {
+   "from": "n3",
+   "to": "n4",
+   "kind": "next"
+  },
+  {
+   "from": "n4",
+   "to": "n5",
+   "kind": "next"
+  },
+  {
+   "from": "n11",
+   "to": "n12",
+   "kind": "next"
+  },
+  {
+   "from": "n12",
+   "to": "n13",
+   "kind": "next"
+  },
+  {
+   "from": "n13",
+   "to": "n14",
+   "kind": "next"
+  },
+  {
+   "from": "n14",
+   "to": "n5",
+   "kind": "bug",
+   "loop": true
+  },
+  {
+   "from": "n4",
+   "to": "n2",
+   "kind": "back"
+  },
+  {
+   "from": "n11",
+   "to": "n8",
+   "kind": "back"
+  },
+  {
+   "from": "n8",
+   "to": "n11",
+   "kind": "next"
+  },
+  {
+   "from": "n14",
+   "to": "n17",
+   "kind": "pass"
+  },
+  {
+   "from": "n5",
+   "to": "n8",
+   "kind": "next"
+  }
+ ],
+ "moves": {
+  "owner": [
+   [
+    "backlog",
+    "refinement"
+   ],
+   [
+    "backlog",
+    "build"
+   ],
+   [
+    "backlog",
+    "qa"
+   ],
+   [
+    "refinement",
+    "backlog"
+   ],
+   [
+    "refinement",
+    "build"
+   ],
+   [
+    "refinement",
+    "qa"
+   ],
+   [
+    "refinement",
+    "blocked"
+   ],
+   [
+    "build",
+    "backlog"
+   ],
+   [
+    "build",
+    "refinement"
+   ],
+   [
+    "build",
+    "blocked"
+   ],
+   [
+    "qa",
+    "backlog"
+   ],
+   [
+    "qa",
+    "refinement"
+   ],
+   [
+    "qa",
+    "build"
+   ],
+   [
+    "qa",
+    "done"
+   ],
+   [
+    "qa",
+    "blocked"
+   ],
+   [
+    "blocked",
+    "backlog"
+   ],
+   [
+    "blocked",
+    "refinement"
+   ],
+   [
+    "blocked",
+    "build"
+   ],
+   [
+    "blocked",
+    "qa"
+   ],
+   [
+    "done",
+    "backlog"
+   ]
+  ],
+  "deputy-owner": [
+   [
+    "backlog",
+    "refinement"
+   ],
+   [
+    "refinement",
+    "backlog"
+   ],
+   [
+    "blocked",
+    "refinement"
+   ],
+   [
+    "blocked",
+    "build"
+   ],
+   [
+    "blocked",
+    "qa"
+   ]
+  ],
+  "architect": [
+   [
+    "refinement",
+    "backlog"
+   ],
+   [
+    "refinement",
+    "blocked"
+   ]
+  ],
+  "engineer": [
+   [
+    "build",
+    "blocked"
+   ]
+  ],
+  "reviewer": [
+   [
+    "build",
+    "qa"
+   ],
+   [
+    "build",
+    "refinement"
+   ],
+   [
+    "build",
+    "blocked"
+   ]
+  ],
+  "tester": [
+   [
+    "qa",
+    "build"
+   ],
+   [
+    "qa",
+    "blocked"
+   ]
+  ]
+ }
+}

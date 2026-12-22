@@ -1,0 +1,6 @@
+# The bench image (S2b's tools image): the build tool image plus PyYAML (the scratch repo's unit tests need it) and ripgrep. No harness inside: harnesses are mounted at /opt/harness.
+# Build after `bin/ao box-images build`:  podman build -t localhost/ao-bench:1 -f ci/harness-bench/Containerfile ci/harness-bench
+FROM localhost/ao-tools-build:1
+USER root
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-yaml ripgrep >/dev/null && rm -rf /var/lib/apt/lists/*
+USER 2001

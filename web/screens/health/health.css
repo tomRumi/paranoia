@@ -1,0 +1,16 @@
+/* health screen (web/screens/health): status page tiles, the run page's Network section, the card page's Evidence section */
+.health-tile .health-src{font-size:11px;line-height:14px;color:var(--faint);margin-top:auto;padding-top:4px}
+.health-tile[data-dot="b"]{border-color:var(--bad)}
+.health-bad{color:var(--bad)}
+.health-sub{flex-wrap:wrap;min-height:36px;padding-block:8px;border-top:1px solid var(--border);font-size:13px}
+.health-t{width:100%;border-collapse:collapse;font-size:13px}
+.health-t th{font-weight:500;color:var(--muted);font-size:12px;text-align:left;padding:6px 16px;border-top:1px solid var(--border)}
+.health-t td{padding:6px 16px;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.health-t .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.health-refused td,.lr.health-refused{color:var(--bad)}
+.health-refused td.mu,.lr.health-refused .mu{color:var(--bad);opacity:.8}
+@media (max-width:640px){.health-t th:nth-child(4),.health-t td:nth-child(4),.health-t th:nth-child(6),.health-t td:nth-child(6){display:none}.health-t th,.health-t td{padding-inline:8px}.health-t td.mono{overflow-wrap:normal;word-break:break-all}#egress-refusals .lr{flex-wrap:wrap;padding-block:6px}#egress-refusals .grow{flex-basis:100%;order:3}}
+.health-log{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;margin:6px 0 0}
+#box-images{margin-bottom:12px}
+.box-img-ref{overflow-wrap:anywhere}
+#evidence-runs .badge{white-space:normal;text-align:start} /* the counts of a run wrap under the run on a phone instead of widening the card */

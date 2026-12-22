@@ -1,0 +1,15 @@
+{{template "head" .}}
+<div class="lg">{{if .NoOwner}}<div class="lgc">
+<div class="brand"><span class="ws-mark">AO</span><span class="sb">Paranoia</span></div>
+<h1 class="lgh">Welcome to Paranoia</h1>
+<p class="mu sm">No account exists yet. Open the first-run link the installer printed to create the owner account.</p>
+</div>{{else}}<form class="lgc" method="post" action="/login" autocomplete="on">
+<div class="brand"><span class="ws-mark">AO</span><span class="sb">Paranoia</span></div>
+<h1 class="lgh">Sign in to Paranoia</h1>
+{{if .Error}}<div class="refuse" role="alert"><div class="m">{{.Error}}</div></div>{{end}}
+<label class="lbl" for="l">Login</label><input class="inp" type="text" id="l" name="login" autocomplete="username" autofocus required value="{{.Login}}">
+<label class="lbl" for="p">Password</label><input class="inp" type="password" id="p" name="password" autocomplete="current-password" required>
+<button class="btn big d" type="submit" id="go">Sign in</button>
+</form>{{end}}</div>
+{{template "version"}}
+{{template "foot" .}}

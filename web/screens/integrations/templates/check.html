@@ -1,0 +1,10 @@
+{{define "check_fixes"}}{{range .Fixes}} <a class="btn s o" href="{{.Href}}" data-fix>{{.Label}}</a>{{end}}{{end}}
+
+{{/* a Check's words: its sentence and, when red, the pages that fix it */}}
+{{define "check_words"}}{{.Text}}{{if not .OK}}{{template "check_fixes" .}}{{end}}{{end}}
+
+{{/* the raw text behind a red Check, for debugging: closed by default */}}
+{{define "check_details"}}{{with .Detail}}<details class="xs mu chk-d" data-detail><summary>Details</summary><pre class="code">{{.}}</pre></details>{{end}}{{end}}
+
+{{/* the Check's result as the bar above a page: green or red, never an "added" bar over a failed Check */}}
+{{define "check_bar"}}{{if .Checked}}{{if .OK}}<div class="okbar" role="status" id="{{.ID}}"><div class="grow">{{.Text}}</div></div>{{else}}<div class="refuse" role="alert" id="{{.ID}}"><div class="m"><b>{{if .What}}{{.What}}{{else}}Check{{end}} failed.</b> {{template "check_words" .}}</div></div>{{template "check_details" .}}{{end}}{{end}}{{end}}

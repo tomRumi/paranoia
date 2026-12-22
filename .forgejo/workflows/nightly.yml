@@ -1,0 +1,47 @@
+# The full run (ci/run-all full: every check and suite, the engine gate in its full form, about 3.5 to 4 h) as an option, OFF by default. The merge check (gates.yml) already tests every change.
+# Switch: Forgejo -> paranoia -> Settings -> Actions -> Variables -> NIGHTLY = on. The job's `if` below reads that repository variable (Forgejo reference, jobs.<job-id>.if: contexts env, forgejo, inputs, needs, secrets, vars);
+# with no variable (the state of every box) or any other value the schedule and "Run workflow" start a run whose job is skipped. Actions -> nightly -> Disable stops it too. No admin sign-in, no script step.
+# WARNING: an enabled nightly holds the ONE gates runner (capacity 1) for 3 to 4 h, so every merge check queues behind it until it ends. Runs on the host as ao_ci like gates.yml (label `gates`), under /srv/ao_ci/ci.lock.
+name: nightly
+on:
+  schedule:
+    - cron: '17 3 * * *'   # 03:17 UTC, a quiet hour
+  workflow_dispatch:
+# one at a time, and a run is never cancelled by the next: the second waits.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  full:
+    if: ${{ vars.NIGHTLY == 'on' }}
+    runs-on: gates
+    timeout-minutes: 300   # the gates runner's task timeout is 5h too (ops/forgejo/gates-runner.sh), as is Forgejo's ENDLESS_TASK_TIMEOUT (ops/forgejo/install.sh); a full run takes 3.5 to 4 h
+    steps:
+      - name: checkout
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.extraHeader
+          GIT_CONFIG_VALUE_0: "Authorization: token ${{ forgejo.token }}"
+        run: |
+          git init -q .
+          git fetch -q "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "${{ forgejo.sha }}"
+          git checkout -q --detach FETCH_HEAD
+      - name: ci/run-all full
+        env:
+          WORK: /srv/ao_ci/gates-runner/work
+          AO_WALL_REQUESTS: "400"
+          AO_T9_UNIT: "30"
+        run: |
+          # the job's data and Go caches live in one directory that is removed when the job ends, green, red or cancelled (owner rule 2026-11-23); the runner removes the checkout
+          export PATH=/usr/local/lib/paranoia/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=off
+          mkdir -p "$WORK"; J=$(mktemp -d "$WORK"/nightly-job.XXXXXX)
+          cleanup() { chmod -R u+w "$J" 2>/dev/null; rm -rf "$J"; }   # the Go module cache is read-only
+          trap cleanup EXIT; trap 'exit 143' TERM INT HUP
+          mkdir "$J/gocache" "$J/gomod" "$J/data"
+          echo "$$ $(awk '{print $22}' /proc/$$/stat)" > "$J/.owner" && mv "$J/.owner" "$J/owner"   # ci/merge-gates.sh sweeps the directory of a killed job by this file
+          export GOCACHE=$J/gocache GOMODCACHE=$J/gomod AO_JOB_GOCACHE=$J/gocache
+          git rev-parse HEAD > REVISION
+          AO_CI_SRC=$PWD AO_CI_DATA=$J/data bash ci/run-all full

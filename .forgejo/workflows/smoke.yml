@@ -1,0 +1,38 @@
+# Smoke check on every push: vet and build in the pinned Go image, offline (vendored modules, no proxy, no toolchain download).
+# Plain git instead of actions/checkout, which needs node. The job token reaches git through its environment, not argv.
+name: smoke
+on: push
+defaults:
+  run:
+    shell: bash
+jobs:
+  vet-build:
+    runs-on: docker
+    container:
+      image: docker.io/library/golang@sha256:fd9a91f0ece5664556f4851d06dce5e5b505a71166dffd385a03ba9d200b6983   # = IMG_GOLANG in ops/pins.txt
+    env:
+      GOFLAGS: -mod=vendor
+      GOPROXY: "off"
+      GOTOOLCHAIN: local
+    steps:
+      - name: checkout
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.extraHeader
+          GIT_CONFIG_VALUE_0: "Authorization: token ${{ forgejo.token }}"
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "${{ forgejo.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: go is the pinned version
+        run: |
+          go version
+          test "$(go env GOVERSION)" = "go$(sed -n 's/^GO_VERSION=//p' ops/pins.txt)"
+      - name: vet
+        run: |
+          go vet ./...
+          echo "vet ok, $(go list ./... | wc -l) packages"
+      - name: build
+        run: |
+          go build -o /tmp/ao ./cmd/ao
+          ls -l /tmp/ao

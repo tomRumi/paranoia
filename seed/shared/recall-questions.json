@@ -1,0 +1,12 @@
+{"scope": "shared", "questions": [
+ {"question": "What does a reviewer need before an approval counts?", "marker": "an approval without evidence is a failure"},
+ {"question": "How should a secret be passed to a command?", "marker": "stdin, environment or a file descriptor"},
+ {"question": "Why must a cleanup never use a broad filter?", "marker": "took the shared database"},
+ {"question": "What happens when a run ends without submit_result?", "marker": "asked once to submit one"},
+ {"question": "How long may one memory note be?", "marker": "under 500 characters"},
+ {"question": "What should a read-only run do when the task needs a write?", "marker": "say in the result that the task needs a write"},
+ {"question": "Who decides about public names, opening ports, publishing and spending?", "marker": "anything public, irreversible or spending money"},
+ {"question": "What happens to a memory note that is retired?", "marker": "its text stays in the history"},
+ {"question": "When should a function that keeps getting fixed be restructured?", "marker": "stop at 3 fix commits on one function"},
+ {"question": "Where do the credentials of the factory live?", "marker": "all credentials live in the vault"}
+]}

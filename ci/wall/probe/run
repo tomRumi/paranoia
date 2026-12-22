@@ -1,0 +1,12 @@
+#!/bin/sh
+# The probe harness of the wall tests (test code, not a product harness): runs /config/probe.sh in the wall exactly as an agent's shell would, keeps its output in /outbox.
+# The test writes probe.sh into the run's config directory; this is the only thing it does.
+case "${1:-}" in
+  ready) mkdir -p /outbox; printf '{"ready":true,"problems":[]}\n' > /outbox/ready.json; exit 0 ;;
+  start|deliver) ;;
+  *) exit 2 ;;
+esac
+bash /config/probe.sh > /outbox/probe.out 2>&1
+rc=$?
+echo "$rc" > /outbox/probe.rc
+exit "$rc"

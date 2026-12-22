@@ -1,0 +1,4 @@
+{
+ "message": "not allowed to merge [reason: Changed protected files]",
+ "url": "https://forgejo.example/api/swagger"
+}

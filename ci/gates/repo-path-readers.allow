@@ -1,0 +1,7 @@
+# Reviewed exceptions for ci/gates/repo-path-readers.sh: "<file> <rule> # why a change to what it reads still selects its tests".
+# The four below are path-traversal test data (a hostile string the code under test must refuse), not a repo path the test reads.
+pkg/agentfs/agentfs_test.go dotdot-literal # traversal test data, no repo file is read
+pkg/broker/broker_test.go dotdot-literal # traversal test data, no repo file is read
+pkg/domain/integrations/skills_test.go dotdot-literal # traversal test data, no repo file is read
+pkg/evidence/evidence_test.go dotdot-literal # traversal test data, no repo file is read
+pkg/service/settings/settings_test.go dotdot-literal # traversal test data, no repo file is read

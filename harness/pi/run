@@ -1,0 +1,89 @@
+#!/bin/bash
+# harness/pi/run: Pi (unmodified binary in the same directory) behind the harness contract (design 8.1, 8.2). Product glue; shared parts in lib.sh next to this file.
+# Native behaviour used (Pi 1.5.0 `pi --help` and docs/, read 2026-11-08): `--mode json` prints one JSON event per line; `--session-id ID` reuses the cwd's session or creates it; `--append-system-prompt`
+# takes text or a file and may repeat; `--thinking LEVEL` sets the effort; `-nbt -xt '*'` run with no tools; models.json and mcp.json in PI_CODING_AGENT_DIR hold the provider and the MCP servers;
+# PI_OFFLINE, PI_SKIP_VERSION_CHECK, PI_TELEMETRY=0 stop its calls home. Pi has NO turn cap and always exits 0: the glue counts assistant messages and reads the last message's stop reason.
+# Credentials: the run holds no key. PROVIDER_API_KEY is a placeholder and base_url is the broker's model route on the run's own socket (http://127.0.0.1:<local_port>/model, through sockfwd): the
+# broker adds the real key to each request. A provider with no key (a local model) keeps its own base_url. MCP goes to http://127.0.0.1:<local_port>/mcp/<server> through sockfwd, with no header.
+# Exit codes: 0 ok, 2 bad call, 10 deliver without session, 11 auth, 12 provider limit/overload, 13 other failure, 15 cap (a turn cap the agent has set, or the context window), 143 SIGTERM.
+set -u; umask 007
+verb="${1:-}"; arg="${2:-}"; D="$(cd "$(dirname "$0")" && pwd)"; . "$D/lib.sh"; PI="$D/pi/pi"; [ -x "$PI" ] || PI="$D/pi"
+export HOME=/state/home PI_CODING_AGENT_DIR=/state/pi PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 TMPDIR=/state/tmp
+mkdir -p "$HOME" /state/pi /state/tmp /outbox; cd /work || exit 2
+RAW=/outbox/pi-events.jsonl; ERRF=/outbox/pi-err.txt
+gen_config() {
+  jq '{providers:{p:{baseUrl:.base_url, api:(if (.wire // "openai") == "anthropic" then "anthropic-messages" else "openai-completions" end), apiKey:"$PROVIDER_API_KEY",
+        models:[{id:.model, name:.model, input:(if (.images // false) then ["text","image"] else ["text"] end)} + (if .context_tokens then {contextWindow:.context_tokens} else {} end) + (if .max_output_tokens then {maxTokens:.max_output_tokens} else {} end)]}}}' $ROLE > /state/pi/models.json
+  # Pi's own retry of a transient provider failure (settings.json, docs/settings.md retry.*): its defaults (3 tries, 2 s, doubling) give up on a 429 in about 14 s (S2c). A route with a per-minute limit
+  # (OpenRouter's free models: 20 requests a minute) needs longer waits; role.json may say retry_max_retries and retry_base_delay_ms. Absent: Pi's own defaults.
+  jq '{retry:{enabled:true, maxRetries:(.retry_max_retries // 3), baseDelayMs:(.retry_base_delay_ms // 2000), maxAgentDelayMs:60000}}' $ROLE > /state/pi/settings.json
+  # MCP: {name, url} over HTTP, or {name, command, args?, env?} over stdio. Full descriptions (exposure direct). NO Authorization header unless the entry names a bearer_env (a server that is not behind
+  # the broker; the launcher never sets one: the broker knows a run by its socket).
+  jq '{mcpServers:([.mcp[]? | select(.url or .command) | {(.name|gsub("[^A-Za-z0-9_-]";"_")):
+        (if .url then ({url:.url, exposure:"direct"} + (if .bearer_env then {headers:{Authorization:("Bearer ${" + .bearer_env + "}")}} else {} end)) else ({command:.command, args:(.args // []), cwd:"/outbox", exposure:"direct"} + (if .env then {env:.env} else {} end)) end)}] | add // {})}' $ROLE > /state/pi/mcp.json
+}
+# Pi's events, in the product's kinds (design 8.1): llm = an assistant message, tool = a tool call and its end, step_start/step_end = a turn.
+FILTER='(select(.type=="turn_start") | {t:now,kind:"step_start",text:"turn"}),
+ (select(.type=="turn_end") | {t:now,kind:"step_end",text:"turn"}),
+ (select(.type=="message_end" and .message.role=="assistant") | {t:now,kind:"llm",text:((.message.content // [])|map(select(.type=="text").text)|join("")|.[0:300]),tokens_out:(.message.usage.output // 0)}),
+ (select(.type=="tool_execution_start") | {t:now,kind:"tool",text:((.toolName // "tool")+" "+((.args // {})|tostring|.[0:200]))}),
+ (select(.type=="tool_execution_end") | {t:now,kind:"tool",text:((.toolName // "tool")+" "+(if .isError then "failed" else "ok" end))})'
+# this harness holds the card's conversation when Pi saved its session file (finding 1 of the slice-3 review)
+own_session() { [ -n "${sid:-}" ] && ls /state/pi/sessions/*/*_"$sid".jsonl >/dev/null 2>&1; }
+turns() { grep -c '"type":"message_end","message":{"role":"assistant"' "$RAW" 2>/dev/null || true; }
+last_err() { jq -rs '[.[]|select(.type=="message_end" and .message.role=="assistant")]|last|if .message.stopReason=="error" then (.message.errorMessage // "error") else "" end' "$RAW" 2>/dev/null; }
+do_export() { # DIR
+  local out="$1"; mkdir -p "$out"; cp "$RAW" "$out/transcript.jsonl" 2>/dev/null
+  jq -r 'select(.type=="message_end") | "## " + .message.role + "\n" + ((.message.content // []) | map(if .type=="text" then .text elif .type=="toolCall" then ("call " + .name + " " + (.arguments|tostring)) else "" end) | join("\n"))' "$out/transcript.jsonl" > "$out/transcript.md" 2>/dev/null
+  jq -n --arg a "$(sha256sum "$out/transcript.md" | cut -d' ' -f1)" --arg b "$(sha256sum "$out/transcript.jsonl" | cut -d' ' -f1)" --arg s "$(cat /state/session 2>/dev/null)" '{transcript_md_sha256:$a, transcript_jsonl_sha256:$b, session:$s}' > "$out/manifest.json"
+}
+case "$verb" in
+start|deliver)
+  [ -f "$arg" ] || exit 2
+  [ "$verb" = deliver ] && [ ! -s /state/session ] && { echo "no session" >&2; exit 10; }
+  if [ "$(rj .auth)" = none ]; then export PROVIDER_API_KEY="${PROVIDER_API_KEY:-none}"; fi   # a provider with no login (a local model): Pi still wants a string
+  [ -n "${PROVIDER_API_KEY:-}" ] || { echo "no PROVIDER_API_KEY in the environment" >&2; exit 11; }
+  gen_config || exit 2
+  start_fwd || { echo "sockfwd did not start" >&2; exit 13; }
+  trap 'kill -TERM ${CHILD:-} ${FWD:-} 2>/dev/null; wait ${CHILD:-} 2>/dev/null; note_session; redact_run_files; exit 143' TERM   # a stopped run leaves nothing to clean either (podman stop's grace bounds this)
+  sid="card$(jq -r '.card' "$arg" | tr -dc 'a-zA-Z0-9')"
+  prompt="$(wake_prompt "$arg")"
+  model="$(rj .model)"; effort="$(rj .effort)"; sys=(--append-system-prompt /config/role.md); [ -s /inbox/ready.md ] && sys+=(--append-system-prompt /inbox/ready.md)
+  think=(); [ -n "$effort" ] && think=(--thinking "$effort")
+  : > /outbox/events.jsonl; session_check "$verb"
+  # Pi's own context files (Pi 1.5.0 docs/configuration.md "Context files"): from its agent directory, then / and the working directory, in each the first of AGENTS.override.md,
+  # AGENTS.md, AGENTS.MD, CLAUDE.md, CLAUDE.MD (the override replaces the others in its own directory only)
+  al=(); for d in /state/pi "" /work; do for n in AGENTS.override.md AGENTS.md AGENTS.MD CLAUDE.md CLAUDE.MD; do [ -f "$d/$n" ] && { al+=("$d/$n"); break; }; done; done
+  autoload_line ${al[@]+"${al[@]}"}
+  # skills, Pi's own way (Pi 1.5.0 docs/cli.md:200-203; in its binary `this.noSkills ? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)`): --no-skills drops every
+  # discovered skill (its agent directory, ~/.agents/skills, a repository's own), and each --skill loads one folder the launcher mounted at /skills/<name>
+  sk=(--no-skills); while IFS= read -r d; do sk+=(--skill "$d"); done < <(skill_dirs)
+  run_streamed "$RAW" "$FILTER" "$PI" --mode json --provider p --model "$model" "${think[@]}" "${sys[@]}" "${sk[@]}" --session-id "$sid" "$prompt"
+  supervise turns; rc=$RC; capped="$CAP"; note_session
+  # what it received: as passed (Pi reports no list of what it loaded; --no-skills keeps exactly the --skill paths, and its system prompt lists them)
+  received_write "pi: as passed (pi does not report what it loaded)" "$(skill_dirs | xargs -r -n1 basename | jq -Rsc 'split("\n")|map(select(length>0))')" "$(jq -c '[.mcp[]? | select(.url or .command) | .name]' $ROLE 2>/dev/null)"
+  e="$(last_err)"; cls=0; why=; [ -n "$e" ] && { c="$(exit_class "$e")"; cls="${c%%:*}"; [ "$c" != "$cls" ] && why="${c#*:}"; }
+  [ "$cls" = 15 ] && capped="${capped:-$why}"
+  turns_work="$(turns)"
+  last="$(jq -rs '[.[]|select(.type=="message_end" and .message.role=="assistant")]|last|.message.content|map(select(.type=="text").text)|join("")' "$RAW" 2>/dev/null)"
+  [ -n "$capped" ] && [ -z "$last" ] && last="Stopped at the ${capped}. No final report could be written. Last event: $(last_statement)"
+  ended=end_turn
+  printf '%s\n' "$last" > "/outbox/turn-$(date +%s).txt"
+  jq -s --arg sid "$sid" --arg model "$model" --arg stop "${capped:-$ended}" --arg sum "${last:0:500}" --arg note "$SESSION_NOTE" --argjson turns "${turns_work:-0}" '[.[]|select(.type=="message_end" and .message.role=="assistant")] as $a | {session_note:$note, session:$sid, model:$model, turns:$turns, input_tokens:([$a[].message.usage|(.input+.cacheRead+.cacheWrite)]|add // 0), output_tokens:([$a[].message.usage.output]|add // 0), cache_tokens:([$a[].message.usage.cacheRead]|add // 0), tool_calls:([.[]|select(.type=="tool_execution_start")]|length), stop_reason:$stop, exit:0, summary:$sum}' "$RAW" > /outbox/result.json 2>/dev/null
+  [ -n "$capped" ] && echo "{\"stop_reason\":\"$capped\"}" > /outbox/capped.json
+  do_export /outbox/export
+  redact_run_files
+  [ -n "${FWD:-}" ] && kill "$FWD" 2>/dev/null
+  [ -n "$capped" ] && exit 15
+  [ "$cls" != 0 ] && exit "$cls"
+  [ "$rc" -ne 0 ] && exit 13
+  [ -s "$(ls -t /outbox/turn-*.txt | head -n 1)" ] || exit 13   # no final answer text = failed wake
+  exit 0;;
+end) rm -rf /state/tmp; exit 0;;
+ready) p='[]'
+  [ -x "$PI" ] || p="$(jq -c --argjson x "$(problem configuration harness_binary 'The Pi binary is missing from the harness tree.')" '. + [$x]' <<<"$p")"
+  [ -x "$PI" ] && ! "$PI" --version >/dev/null 2>&1 && p="$(jq -c --argjson x "$(problem configuration harness_binary 'pi --version failed in this container.')" '. + [$x]' <<<"$p")"
+  ready_verb "$p"; c=$?; [ -n "${FWD:-}" ] && kill "$FWD" 2>/dev/null; exit $c;;
+export) do_export "${2:-/outbox/export}"; exit 0;;
+*) exit 2;;
+esac

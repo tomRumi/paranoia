@@ -1,0 +1,13 @@
+# ops/autodeploy.sh of the deployed release, by the timer (off since 2026-11-14 by the owner's order: the owner deploys with paranoia-deploy-now; enable the timer to deploy by itself). Installed by ops/install.sh (production only).
+# It runs the script of the release that runs now (root's tree, /usr/local/lib/paranoia/<deployed commit>), so a deploy brings its own next version of it. The commit comes from
+# root's own record (/var/lib/paranoia/deployed.ao_app, written by ops/deploy.sh), never from the app's REVISION, and must be a commit id ($$ is systemd's literal $).
+[Unit]
+Description=Paranoia: release and deploy Forgejo's protected main
+After=network-online.target postgresql.service ao.service
+[Service]
+Type=oneshot
+Environment=AO_FORGEJO_URL=http://127.0.0.1:3030 AO_SRC_REPO=@SRC_REPO@ HMS_SRC_REPO=@HMS_SRC_REPO@
+ExecStart=/bin/bash -c 'r=$$(head -c 40 /var/lib/paranoia/deployed.ao_app) && [[ $$r =~ ^[0-9a-f]{40}$$ ]] || { echo "no deployed commit recorded in /var/lib/paranoia/deployed.ao_app"; exit 1; }; exec bash /usr/local/lib/paranoia/$$r/ops/autodeploy.sh'
+TimeoutStartSec=3h
+Nice=10
+IOSchedulingClass=idle

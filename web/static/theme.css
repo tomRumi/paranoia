@@ -1,0 +1,56 @@
+/* Paranoia theme for Bootstrap 5.3: a neutral shadcn-like look (zinc greys, one blue accent, 0.5rem radius, quiet buttons, the system font stack). Load order: bootstrap.min.css, this,
+   shell.css, then app.css last, so the old pages keep their look until they are converted. The colours are NOT repeated here: every Bootstrap variable points at app.css's tokens
+   (--canvas, --fg, --brand ...), which already switch with the system dark mode and [data-theme]; one set of colours for old and new markup. */
+:root,[data-bs-theme=light],[data-bs-theme=dark]{
+  --bs-body-font-family:var(--sans);--bs-font-sans-serif:var(--sans);--bs-font-monospace:var(--mono);--bs-body-font-size:.875rem;--bs-body-line-height:1.43;
+  --bs-body-color:var(--fg);--bs-body-bg:var(--canvas);--bs-emphasis-color:var(--fg);--bs-heading-color:var(--fg);--bs-secondary-color:var(--muted);--bs-tertiary-color:var(--faint);
+  --bs-secondary-bg:var(--selected);--bs-tertiary-bg:var(--hover);--bs-border-color:var(--border2);--bs-border-color-translucent:var(--border);
+  --bs-border-radius:.5rem;--bs-border-radius-sm:.375rem;--bs-border-radius-lg:.75rem;--bs-border-radius-xl:1rem;
+  --bs-link-color:var(--brand);--bs-link-hover-color:var(--brand);--bs-code-color:currentcolor;--bs-highlight-bg:var(--warn-soft);--bs-highlight-color:var(--fg);
+  --bs-primary:var(--brand);--bs-success:var(--ok);--bs-danger:var(--bad);--bs-warning:var(--warn);--bs-info:var(--info);--bs-secondary:var(--muted);
+  --bs-box-shadow:var(--s-surface);--bs-box-shadow-sm:var(--s-surface);--bs-box-shadow-lg:var(--s-dialog);
+  --bs-focus-ring-color:var(--brand-soft);--bs-focus-ring-width:.2rem;
+}
+:root,[data-bs-theme=light]{--bs-primary-rgb:0,112,227;--bs-success-rgb:28,136,45;--bs-danger-rgb:217,0,10;--bs-warning-rgb:220,164,0;--bs-link-color-rgb:0,112,227;--bs-link-hover-color-rgb:0,112,227}
+[data-bs-theme=dark]{--bs-primary-rgb:74,156,242;--bs-success-rgb:73,179,90;--bs-danger-rgb:240,88,95;--bs-warning-rgb:224,174,28;--bs-link-color-rgb:74,156,242;--bs-link-hover-color-rgb:74,156,242}
+
+/* components in use: badges (the sidebar counts), buttons (a Bootstrap button is app.css's .btn here: one line-height of 20px, as the mockup has it), the drawer's close button. The card,
+   table, form, popover and modal mappings come with the slices that convert pages to them. */
+.badge{--bs-badge-font-size:.75rem;--bs-badge-font-weight:500;--bs-badge-padding-x:.5em;--bs-badge-padding-y:.25em;--bs-badge-border-radius:.375rem}
+.btn{--bs-btn-color:var(--fg);--bs-btn-hover-color:var(--fg);--bs-btn-hover-bg:var(--hover);--bs-btn-active-bg:var(--active);--bs-btn-active-color:var(--fg);--bs-btn-border-radius:.5rem;--bs-btn-font-size:.8125rem;--bs-btn-font-weight:500;--bs-btn-line-height:20px;--bs-btn-focus-box-shadow:0 0 0 .2rem var(--brand-soft)}
+.btn-close{--bs-btn-close-focus-shadow:0 0 0 .2rem var(--brand-soft)}
+
+/* Bootstrap's reboot against the old pages: what it sets that app.css does not, put back to what those pages were drawn for. The grid classes .row and .col are app.css's flex line
+   and column here (Bootstrap's grid is not used: pages are tables, cards and forms); .vr is app.css's list row. */
+img,svg{vertical-align:revert}
+h1,h2,h3,h4,h5,h6{font-size:revert;font-weight:revert;line-height:revert;margin-bottom:revert;color:inherit}
+ul,ol{margin-bottom:revert;padding-left:revert}
+.row,.row>*{--bs-gutter-x:0;--bs-gutter-y:0;flex-wrap:nowrap;margin:0}
+.row>*{flex-shrink:1;width:auto;max-width:none;padding-inline:0}
+.col{flex:0 1 auto}
+.vr{background-color:transparent;opacity:1;min-height:0;align-self:auto}
+select:disabled{opacity:.7}
+.btn:disabled[title],.btn.disabled[title]{pointer-events:auto} /* a disabled button that says why (its title) still shows the tooltip */
+
+/* the components the converted pages use, on app.css's tokens: a primary button is the near-black one, an outline button a quiet bordered one, a card the white surface, a table
+   quiet rows with a muted header, a nav pill the grey selected one, an alert the soft tint of its token. */
+.btn-primary{--bs-btn-color:var(--primary-fg);--bs-btn-bg:var(--primary);--bs-btn-border-color:var(--primary);--bs-btn-hover-color:var(--primary-fg);--bs-btn-hover-bg:var(--primary);--bs-btn-hover-border-color:var(--primary);--bs-btn-active-color:var(--primary-fg);--bs-btn-active-bg:var(--primary);--bs-btn-active-border-color:var(--primary);--bs-btn-disabled-color:var(--primary-fg);--bs-btn-disabled-bg:var(--primary);--bs-btn-disabled-border-color:var(--primary)}
+.btn-danger{--bs-btn-color:#fff;--bs-btn-bg:var(--bad);--bs-btn-border-color:var(--bad);--bs-btn-hover-color:#fff;--bs-btn-hover-bg:var(--bad);--bs-btn-hover-border-color:var(--bad);--bs-btn-active-color:#fff;--bs-btn-active-bg:var(--bad);--bs-btn-active-border-color:var(--bad)}
+.btn-primary:hover,.btn-danger:hover{opacity:.88}
+.btn-outline-secondary{--bs-btn-color:var(--fg);--bs-btn-bg:var(--surface);--bs-btn-border-color:var(--border2);--bs-btn-hover-color:var(--fg);--bs-btn-hover-bg:var(--hover);--bs-btn-hover-border-color:var(--border2);--bs-btn-active-color:var(--fg);--bs-btn-active-bg:var(--active);--bs-btn-active-border-color:var(--border3);--bs-btn-disabled-color:var(--fg);--bs-btn-disabled-bg:var(--surface);--bs-btn-disabled-border-color:var(--border2)}
+.card{--bs-card-bg:var(--surface);--bs-card-border-color:var(--border2);--bs-card-cap-bg:transparent;--bs-card-border-radius:.75rem;--bs-card-inner-border-radius:calc(.75rem - 1px);--bs-card-box-shadow:var(--s-surface);box-shadow:var(--s-surface)}
+.card-header{border-bottom-color:var(--border)}
+.table{--bs-table-bg:transparent;--bs-table-color:var(--fg);--bs-table-border-color:var(--border);--bs-table-hover-bg:var(--hover);--bs-table-hover-color:var(--fg);--bs-table-striped-bg:var(--hover)}
+.table>thead>tr>th{font-weight:400;color:var(--muted);white-space:nowrap}
+.table tr[data-go]{cursor:pointer}
+.nav-pills{--bs-nav-link-color:var(--muted);--bs-nav-link-hover-color:var(--fg);--bs-nav-link-font-size:.8125rem;--bs-nav-link-font-weight:500;--bs-nav-pills-border-radius:.375rem;--bs-nav-pills-link-active-color:var(--fg);--bs-nav-pills-link-active-bg:var(--selected)}
+.alert{--bs-alert-border-width:0;--bs-alert-border-radius:.5rem;--bs-alert-padding-y:.5rem;--bs-alert-padding-x:.75rem;--bs-alert-color:var(--fg);font-size:.8125rem}
+.alert-danger{--bs-alert-bg:var(--bad-soft);--bs-alert-link-color:var(--bad)}
+.alert-success{--bs-alert-bg:var(--ok-soft);--bs-alert-link-color:var(--ok)}
+.alert-warning{--bs-alert-bg:var(--warn-soft);--bs-alert-link-color:var(--warn-fg)}
+.alert-info{--bs-alert-bg:var(--brand-soft);--bs-alert-link-color:var(--brand)}
+.text-bg-secondary{background-color:var(--selected)!important;color:var(--muted)!important}
+.form-control,.form-select{--bs-border-color:var(--border2);background-color:var(--surface);font-size:.8125rem}
+.form-control:focus,.form-select:focus{border-color:var(--brand)}
+.form-label{font-size:.75rem;font-weight:500;color:var(--muted);margin-bottom:.25rem}
+.list-group{--bs-list-group-bg:var(--surface);--bs-list-group-border-color:var(--border2);--bs-list-group-color:var(--fg)}

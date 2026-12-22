@@ -1,0 +1,31 @@
+# OpenBao of one AO install, rendered by ops/openbao/bootstrap.sh. Loopback only. The seal key id travels with the key: a restore names the id the snapshot was sealed with.
+ui            = false
+disable_mlock = true   # swap is blocked by MemorySwapMax=0 in the unit
+api_addr      = "http://127.0.0.1:@BAO_PORT@"
+cluster_addr  = "http://127.0.0.1:@BAO_CPORT@"
+
+storage "raft" {
+  path    = "@BAO_DATA@"
+  node_id = "@U_BAO@"
+}
+
+listener "tcp" {
+  address         = "127.0.0.1:@BAO_PORT@"
+  cluster_address = "127.0.0.1:@BAO_CPORT@"
+  tls_disable     = 1
+}
+
+seal "static" {
+  current_key_id = "@SEAL_KEY_ID@"
+  current_key    = "file:///run/credentials/@U_BAO@.service/static-key"
+}
+
+# The audit device is stored in the vault, so a snapshot carries its path: every install writes /var/log/openbao/audit.log as the server sees it, and the unit binds
+# that directory to the install's own (BindPaths). A restored snapshot then audits into the new install's directory, never another's.
+audit "file" "file-audit" {
+  description = "file audit log"
+  options {
+    file_path = "/var/log/openbao/audit.log"
+    mode      = "0600"
+  }
+}

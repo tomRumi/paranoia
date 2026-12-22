@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent Orchestrator CI: ci/cleanup.sh (old work, soak and hc.* trees, dangling images), under the CI lock; started by ao-ci-cleanup.timer
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/ao_ci
+# ci/run-all ends with the same cleanup, but the nightly is a Forgejo workflow that is off by default: this timer keeps the box clean without it. ci/lock.sh takes the one CI lock as ci/run-all does,
+# so the cleanup never runs under a CI run (ci/cleanup.sh: the lock does not cover every user of /srv/ao_ci, which is why it tests every tree itself). A full run holds the lock for up to 5 h 40 min, so wait for it that long.
+Environment=CI_LOCK_WAIT=21600 CI_JOB=cleanup
+ExecStart=/srv/ao_ci/src/ci/lock.sh /srv/ao_ci/src/ci/cleanup.sh
+# 6 h wait for the lock (CI_LOCK_WAIT) + 30 min for the cleanup itself (lsof +D over the trees; minutes in practice)
+TimeoutStartSec=6h30min
+# Stopping this unit must stop the whole run: the default KillMode=control-group, as in ao-ci.service (ci/lock.sh keeps the lock until all of it is gone).
+TimeoutStopSec=2min

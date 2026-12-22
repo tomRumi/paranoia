@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Gate: the list of tests that do not run off the box (ci/offbox/box-tests.txt, read by ci/offbox/test.sh) holds. Every entry names a test function that exists in that package
+# and has a skip in its file (an entry for a test that was renamed, or no longer skips, would hide nothing but would let the next one in); every entry has a class and a reason;
+# no entry twice; and the list is no longer than MAX below. Off the box a skip that is not listed fails the run (ci/offbox/summary.py), so a new box-only test needs a line
+# here, and once the list is at MAX it needs this ceiling raised too: a reviewed change to this file, never a line slipped into the list. Lower MAX when tests move off the box.
+# Shown able to fail: it refuses samples of each rule before it looks at the tree.
+set -euo pipefail; cd "$(dirname "$0")/../.."
+MAX=46   # 46: M4 PR 6 adds the stacked build on the real builder (cmd/ao TestBoxAStackedBuildFindsWhatTheHarnessesNeed) and the check of a real image (pkg/imagebuild TestBoxTheCheckReadsARealImage)
+check() { # list : prints each refusal; returns 1 when there is one
+  local list=$1 rc=0 n=0 kw pkg t cls rest f
+  while read -r kw pkg t cls rest; do
+    case $kw in ''|'#'*) continue;; esac
+    n=$((n+1))
+    [ "$kw" = skip ] || { echo "offbox-box-tests: not a skip line: $kw $pkg $t"; rc=1; continue; }
+    case $cls in box:|external:|everywhere:|tool:) ;; *) echo "offbox-box-tests: $pkg $t: the class is box:, external:, everywhere: or tool:, not '$cls'"; rc=1;; esac
+    [ -n "$rest" ] || { echo "offbox-box-tests: $pkg $t: no reason"; rc=1; }
+    f=$(grep -lE "^func $t\(t \*testing\.T\)" "$pkg"/*_test.go 2>/dev/null | head -1 || true)
+    [ -n "$f" ] || { echo "offbox-box-tests: $pkg $t: no such test"; rc=1; continue; }
+    grep -qE 't\.Skip(f|Now)?\(' "$f" || { echo "offbox-box-tests: $pkg $t: its file $f has no skip: it runs off the box, take it off the list"; rc=1; }
+  done <"$list"
+  local dup; dup=$(awk '$1=="skip"{print $2" "$3}' "$list" | sort | uniq -d)
+  [ -z "$dup" ] || { echo "offbox-box-tests: listed twice: $dup"; rc=1; }
+  [ "$n" -le "$MAX" ] || { echo "offbox-box-tests: $n entries, more than the ceiling of $MAX (ci/gates/offbox-box-tests.sh): a new box-only test is a reviewed change"; rc=1; }
+  return $rc
+}
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/p"
+printf 'package p\nfunc TestRuns(t *testing.T) {}\n' >"$T/p/a_test.go"
+printf 'package p\nfunc TestSkips(t *testing.T) { t.Skip("x") }\n' >"$T/p/b_test.go"
+for bad in "skip $T/p TestGone box: a reason" "skip $T/p TestRuns box: a reason" "skip $T/p TestSkips odd: a reason" "skip $T/p TestSkips box:" \
+           "skip $T/p TestSkips box: a reason\nskip $T/p TestSkips box: again" "$(for i in $(seq 0 $MAX); do echo "skip $T/p TestSkips box: n$i"; done)"; do
+  printf '%b\n' "$bad" >"$T/list"
+  if check "$T/list" >/dev/null; then echo "offbox-box-tests: the gate passed a bad list:"; cat "$T/list" | head -3; exit 1; fi
+done
+printf 'skip %s TestSkips box: a reason\n' "$T/p" >"$T/list"
+check "$T/list" >/dev/null || { echo "offbox-box-tests: the gate refused a good list"; exit 1; }
+check ci/offbox/box-tests.txt
+echo "offbox-box-tests ok ($(grep -c '^skip ' ci/offbox/box-tests.txt) tests do not run off the box, ceiling $MAX)"

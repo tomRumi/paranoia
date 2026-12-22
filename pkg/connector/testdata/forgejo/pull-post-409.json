@@ -1,0 +1,4 @@
+{
+ "message": "pull request already exists for these targets [id: 9, issue_id: 9, head_repo_id: 2, base_repo_id: 2, head_branch: card/LT-1114-031910-fence, base_branch: main]",
+ "url": "https://forgejo.example/api/swagger"
+}

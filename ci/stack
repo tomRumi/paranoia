@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# ci/stack up|down|check|need [part...] : the ONE owner of the shared test stack's life (pg, playwright, net, images, squid, fake, mcp, wall, fakehost; hms when its build exists).
+#   up     bring the stack up on THIS tree's inputs: a part whose container already runs with the same inputs hash is left alone (same container id), a part whose inputs changed is recreated, and only
+#          when no other item is attached to it. Called once per run by ci/run.sh and ci/run-all, under the CI lock (and by the root halves, ci/box/*.sh, which hold it too).
+#   down   take parts away (the tests of the stack itself: M0.5, M0.6 P0e/P0f/P0g; ci/services.sh refuses it for anyone else). A part with an item attached is not taken away: REFUSED, in words (M0.5 runs alone, last; if it did not, it is red and says so).
+#   probe-NAME  a part for the proofs of the stack itself (M0.6 P0e, P0f): `ci/stack up|need|down probe-p0f` is one minimal container of its own, through the same owner functions, so a proof never changes the shared stack.
+#   check  health of every part, read only. A container counts as up when its processes exist (State.Pid and State.ConmonPid of `podman inspect`), not when podman says "running": a supervisor killed behind podman's back leaves
+#          that record unchanged. `up` and `need` use the same test, so a dead part is recreated by `up` and named by `need`, never taken for up (ci/harness-proof/P0g).
+#   need   what an ITEM calls: "this part must be up on this tree's inputs". It starts a stopped container made from these inputs (same id) and creates and recreates NOTHING; else it fails in words.
+# Why one owner: every item used to call `ci/services.sh up`, which removed and recreated the shared containers while a lane that used them was in the middle of a run (M5.6, M2.5, the lane races
+# of slice-end 2026-11-11). Now an item that has no stack gets a sentence, not a new container; ci/gates/stack-owner.sh holds that no other file creates one.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+verb=${1:-check}; shift || true
+case $verb in
+  up|down)
+    # the CI lock must be held by someone (a run, ci/run.sh, ci/run-all or ci/box/run.sh): a stack that changes with nobody holding the lock changes under whoever starts next
+    [ -e /srv/ao_ci/ci.lock ] && ! ( flock -n 8 ) 8< /srv/ao_ci/ci.lock 2>/dev/null || { echo "ci/stack $verb: the CI lock is not held. Run it through ci/lock.sh (ci/run.sh and ci/run-all do)." >&2; exit 2; }
+    if [ $verb = up ] && [ $# = 0 ]; then   # the whole stack; hms only where it was built (ci/box/memory-ci.sh)
+      set -- pg playwright net images squid fake mcp wall fakehost; [ -x /srv/ao_ci/hms/bin/hms ] && set -- "$@" hms
+    fi
+    STACK_OWNER=1 exec ci/services.sh $verb "$@";;
+  need) exec ci/services.sh need "$@";;
+  check) exec ci/services.sh health "$@";;
+  *) echo "usage: ci/stack up|down|check|need [part...]" >&2; exit 2;;
+esac

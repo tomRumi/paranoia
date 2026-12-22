@@ -1,0 +1,13 @@
+# ops/nightly-backup.sh of the deployed release, by paranoia-backup.timer: the databases, the vault, Forgejo and the install's config, to restic on this disk and off the box.
+# Installed and enabled by ops/deploy.sh and ops/install.sh (production only). It runs the script of the release that runs now, by root's own record of it, like
+# paranoia-autodeploy.service ($$ is systemd's literal $). The outcome is /var/lib/paranoia/backup/ao.json, which the app's backup alert reads.
+[Unit]
+Description=Paranoia: nightly backup (databases, vault, Forgejo, config)
+Wants=postgresql.service openbao.service
+After=network-online.target postgresql.service openbao.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'r=$$(head -c 40 /var/lib/paranoia/deployed.ao_app) && [[ $$r =~ ^[0-9a-f]{40}$$ ]] || { echo "no deployed commit recorded in /var/lib/paranoia/deployed.ao_app"; exit 1; }; exec bash /usr/local/lib/paranoia/$$r/ops/nightly-backup.sh'
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,13 @@
+# ops/box-check.sh of the deployed release, by paranoia-boxcheck.timer: read-only check that every enabled service came back, the tailnet and its served ports, that nothing is
+# open to the internet, pending updates and reboot, live memory bounds. Installed and enabled by ops/deploy.sh and ops/install.sh (production only), like paranoia-backup.service.
+# The outcome is /var/lib/paranoia/boxcheck/ao.json, which the app's box alert reads (pkg/ops BoxCheck).
+[Unit]
+Description=Paranoia: box check (services back, tailnet, exposure, updates, pending reboot)
+After=network-online.target tailscaled.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'r=$$(head -c 40 /var/lib/paranoia/deployed.ao_app) && [[ $$r =~ ^[0-9a-f]{40}$$ ]] || { echo "no deployed commit recorded in /var/lib/paranoia/deployed.ao_app"; exit 2; }; exec bash /usr/local/lib/paranoia/$$r/ops/box-check.sh'
+TimeoutStartSec=10min
+Nice=10
+# a red check is the outcome (exit 1), not a failure of the unit: the status file carries it and the app alerts; the unit fails only when the script cannot run
+SuccessExitStatus=1

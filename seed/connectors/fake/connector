@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""The fake connector (design 4.6, test 7): the product's own stand-in for a project's connector, so the contract and the engine are tested without any outside system.
+
+Contract (pkg/connector): argv[1] is the verb; stdin is one JSON object (the verb's input plus "config", the project's non-secret connector_config); stdout is one JSON object; a
+non-zero exit is a failure. Secrets arrive only as environment variables. State is files in the working directory (or config.state_dir), one per key, in the layout of
+pkg/engine/fakes.Connector: rp-<hex of sha256(key)[:8]> and pub-<same> hold "<count> <key>".
+
+config.mode:  idempotent (default: publish de-duplicates by key) | naive (every publish call counts: a second call is a double publish) | no_effect_check (the manifest does
+              not offer effect_check) | unknown (effect_check always answers unknown)
+outside-effects: none (state is local files in its working directory; there is no outside system to look at)
+config.publish_is_noop: true declares it in the manifest. The manifest says "test": true: it is installed only with ops/install-connectors.sh --with-test-modules (install.sh --test-modules), and pages mark it.
+config.problem: a text; check answers ok:false with it.
+config.health:  ok (default) | broken (health says the target does not work) | broken_after_publish (healthy until a publish has been counted, then broken: the failure a change causes) |
+                broken_after_restore (the restore leaves it broken). A restore puts the target back: it removes what publish counted (effect_check then says not_applied). The state is the fake's own files, like everything else it keeps.
+config.fault:   "<verb>:<kind>" with kind hang | exit | garbage | leak | incomplete: a connector that misbehaves, for the tests of the runner. leak prints the first secret in
+                the environment to stdout and stderr.
+"""
+import hashlib, json, os, sys, time
+
+VERBS = ["manifest", "check", "restore_point", "verify", "restore", "publish", "effect_check", "health"]
+
+
+def main():
+    verb = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = sys.stdin.read()
+    req = json.loads(raw) if raw.strip() else {}
+    cfg = req.get("config") or {}
+    mode = cfg.get("mode", "idempotent")
+    state = cfg.get("state_dir") or "state"
+    os.makedirs(state, exist_ok=True)
+
+    fv, _, kind = (cfg.get("fault") or ":").partition(":")
+    if fv == verb:
+        if kind == "hang":
+            time.sleep(600)
+        if kind == "exit":
+            sys.stderr.write("the fake connector was told to fail\n")
+            sys.exit(3)
+        if kind == "garbage":
+            print("this is not json")
+            return
+        if kind == "incomplete":
+            print("{}")
+            return
+        if kind == "leak":
+            secret = [v for k, v in sorted(os.environ.items()) if k.startswith("FAKE_")]
+            leaked = secret[0] if secret else "no-secret-in-env"
+            sys.stderr.write("leaked " + leaked + "\n")
+            print(json.dumps({"ok": True, "problems": [], "detail": leaked}))
+            return
+
+    def path(prefix, key):
+        return os.path.join(state, prefix + "-" + hashlib.sha256(key.encode()).hexdigest()[:16])
+
+    def count(prefix, key):
+        try:
+            return int(open(path(prefix, key)).read().split()[0])
+        except (OSError, ValueError, IndexError):
+            return 0
+
+    def bump(prefix, key):
+        n = count(prefix, key) + 1
+        with open(path(prefix, key), "w") as f:
+            f.write("%d %s\n" % (n, key))
+        return n
+
+    if "budget_seconds" in req:  # what the runner says is left of the call's limit (pkg/connector), kept for the tests of the runner
+        open(os.path.join(state, "budget-" + verb), "w").write("%d\n" % req["budget_seconds"])
+    key = req.get("key", "")
+    if verb == "manifest":
+        verbs = [v for v in VERBS if not (mode == "no_effect_check" and v == "effect_check")]
+        out = {"verbs": verbs, "config_keys": [], "publish_is_noop": bool(cfg.get("publish_is_noop", False)), "test": True}
+    elif verb == "check":
+        names = sorted(k for k in os.environ if k.startswith("FAKE_"))
+        problems = [cfg["problem"]] if cfg.get("problem") else []
+        out = {"ok": not problems, "problems": problems,
+               "detail": "uid: %d; env: " % os.getuid() + ",".join(sorted(os.environ)) + "; secrets: " + ",".join("%s=%d chars" % (k, len(os.environ[k])) for k in names)}
+    elif verb == "restore_point":
+        rid = "rp-" + hashlib.sha256(key.encode()).hexdigest()[:12]
+        if count("rp", key) == 0:  # one point per key: asking again with the same key takes nothing
+            bump("rp", key)
+            open(os.path.join(state, "id-" + rid), "w").write(key + "\n")
+        out = {"id": rid, "size_bytes": 1024, "detail": "fake point for " + str(req.get("card", ""))}
+    elif verb == "health":
+        hm = cfg.get("health", "ok")
+        published = any(f.startswith("pub-") for f in os.listdir(state))
+        restored = any(f.startswith("restored-") for f in os.listdir(state))
+        broken = hm == "broken" or (hm == "broken_after_publish" and published) or (hm == "broken_after_restore" and restored)
+        pts = {"front": "ok", "touched": "bad" if broken else "ok"}
+        out = {"ok": not broken, "problems": ["the target does not work (health mode %s)" % hm] if broken else [], "points": pts}
+    elif verb == "verify":
+        ok = os.path.exists(os.path.join(state, "id-" + str(req.get("id", "")).replace("/", "_")))
+        out = {"verified": ok, "detail": "known point" if ok else "no such point"}
+    elif verb == "restore":
+        ok = os.path.exists(os.path.join(state, "id-" + str(req.get("id", "")).replace("/", "_")))
+        if ok:
+            open(os.path.join(state, "restored-" + str(req["id"])), "w").write("1\n")
+            for f in os.listdir(state):  # a restore puts the target back: what the publish did is gone (a test double that behaves like a target)
+                if f.startswith("pub-"):
+                    os.remove(os.path.join(state, f))
+        out = {"ok": ok, "detail": "restored" if ok else "no such point"}
+    elif verb == "publish":
+        if mode == "naive" or count("pub", key) == 0:
+            bump("pub", key)
+        out = {"ok": True, "url": "http://fake/" + hashlib.sha256(key.encode()).hexdigest()[:12], "summary": "published"}
+    elif verb == "effect_check":
+        st = "applied" if count("pub", key) > 0 else "not_applied"
+        if mode == "unknown":
+            st = "unknown"
+        out = {"state": st, "evidence": "fake count %d" % count("pub", key)}
+    else:
+        sys.stderr.write("no verb %r\n" % verb)
+        sys.exit(2)
+    print(json.dumps(out))
+
+
+main()

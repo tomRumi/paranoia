@@ -1,0 +1,28 @@
+# The broker (design 2.3): its own Unix user, its own binary (cmd/ao-broker, built from the broker's code only) and connectors only root can change, the AppRole files only it can read. Installed by ops/install.sh (enabled, not
+# started: ops/deploy.sh starts it once the binary is in place, and restarts it only when no run is live).
+# Named ao-broker (the design's factory-broker.service predates the product name). A system unit like ao.service, so `systemctl status ao-broker` shows it.
+[Unit]
+Description=Agent Orchestrator broker (secrets, MCP gateway, factory tools)
+Wants=@PG_UNIT@
+After=network.target @PG_UNIT@
+
+[Service]
+User=@BRK_U@
+Group=@BRK_U@
+EnvironmentFile=@ETC@/broker.env
+WorkingDirectory=@BRK_HOME@
+# the projects' connectors (design 4.6): installed root-owned by ops/install-connectors.sh, run by this process with a working directory of their own
+Environment=AO_CONNECTOR_DIR=@BRK_HOME@/connectors AO_CONNECTOR_WORK=@BRK_HOME@/connector-work
+ExecStart=@BRK_HOME@/bin/ao-broker
+Restart=always
+RestartSec=1
+TimeoutStopSec=10
+# nothing to write outside its own home and the run sockets
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# and hms's token directory, which it writes (pkg/memory/tokens.go, ops/memory/install.sh)
+ReadWritePaths=@APP_HOME@/run -@BRK_HOME@/connector-work -@BRK_HOME@/hms-tokens
+
+[Install]
+WantedBy=multi-user.target

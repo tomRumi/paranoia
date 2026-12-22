@@ -1,0 +1,9 @@
+# The box images (the tool images): built on the box by the product (`ao box-images build`, pkg/boximages), never pulled. This file is their one list: the build, the Health page,
+# the readiness words and gate ci/gates/box-images-built.sh all read it. One line per image: <ref> <Containerfile in this directory> <base: a ref above, or -> <checks> <what it is for, in words>.
+# A base is passed as --build-arg BASE. Each image is labelled with the hash of its recipe (its Containerfile, its base's hash): a changed recipe under the same tag is rebuilt.
+# checks: tools (bash, jq, git, timeout, date run), browser (the browser's MCP and Chromium are there).
+localhost/ao-tools-browser:1 browser.Containerfile - browser The browser layer, and the browser environment's image
+localhost/ao-tools-build:1   build.Containerfile   - tools The git helper: brings a card's branch to an agent and takes its work back
+localhost/ao-tools-review:1  review.Containerfile  - tools The review tools without a browser
+localhost/ao-tools-build:2   build.Containerfile   localhost/ao-tools-browser:1 tools,browser The agents that build (environment agent-build)
+localhost/ao-tools-review:2  review.Containerfile  localhost/ao-tools-browser:1 tools,browser The agents that review, and the deputy (agent-review, deputy-ops)

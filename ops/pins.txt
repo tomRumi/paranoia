@@ -1,0 +1,64 @@
+# Shell-sourceable pins. Every download is checked against the sha256 here.
+GO_VERSION=1.26.10
+GO_SHA256=ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
+IMG_ALPINE=docker.io/library/alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+PW_CORE_VERSION=1.64.1
+PW_CORE_TARBALL=https://registry.npmjs.org/playwright-core/-/playwright-core-1.64.1.tgz
+PW_CORE_SHA512_B64=BC4s8y6SEVA6Q1rSxZTto8hI1KUI3xXlHGZgvGqP4IqPdI/a6FX9H29IDNz7vKo9l21b6LfYosScPL6M3xxyDQ==
+IMG_PG=docker.io/library/postgres@sha256:3a4264520e121176619f54ff867d12774bc81e95e7b84db58d63bccdb6144b81
+# Playwright 1.64.1 on Ubuntu noble (mcr.microsoft.com/playwright:v1.64.1-noble, manifest list digest below): Chromium 1248 (current stable line), Firefox 1555, WebKit 2370. The 1.49 image it replaces was 23 months old and did not freeze on the script that froze a real Chrome.
+PW_IMAGE_REF=mcr.microsoft.com/playwright@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+# the git helper's image (cmd/ao/walls.go and pkg/skills defaults, AO_GIT_IMAGE): a box image (images/tools/images.txt), built on the box by `ao box-images build`, which ops/deploy.sh runs; never pulled
+IMG_TOOLS_GIT=localhost/ao-tools-build:1
+IMG_PY=docker.io/library/python@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30
+IMG_SQUID=docker.io/ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+IMG_DEBIAN=docker.io/library/debian@sha256:13e0a2e78aa0554ad5ff66e4e260c6dbcdff807eb1f39d43b9fb0288aae88b04
+# the builder of project images (pkg/imagebuild): podman in a container, quay.io/podman/stable:v5.7.0 (the box's podman version), Apache-2.0; spiked rootless-in-rootless on the box 2026-11-12
+IMG_BUILDER=quay.io/podman/stable@sha256:c852d2bb3081494f4ab933062ab6f31875de4ea5c5e1003d2e205c60bd3bdd25
+IMG_NODE=docker.io/library/node@sha256:54f84b4cf8432b21aaffd5d3ce8d41e12cea0d10d33c09d2f3c9879d49d6b446
+# harness trees (M0.6). Pi: github earendil-works/pi release v1.5.0, MIT. Claude CLI: npm @anthropic-ai/claude-code-linux-x64, unmodified, licence in the package.
+PI_VERSION=1.5.0
+PI_URL=https://github.com/earendil-works/pi/releases/download/v1.5.0/pi-linux-x64.tar.gz
+PI_SHA256=df870ba0e344cb7b3358d8d8f19397b8b8d225a8669784736ad68a5c2169d53b
+CC_VERSION=2.1.311
+CC_URL=https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.311.tgz
+CC_SHA512_B64=dk1lVMt7n+NlYucKM7dLp/PfrK32pa/4oKQkacfazlSj8rG+hkH67wnDnaFG9Gs2al3OjK8PTVHgZ2WGHXoWUg==
+# harness-memory (hms), the product's memory service (M7.0): a commit that its public repository holds. The CI box builds it from this commit (ops/hms-sync.sh puts the source there, ci/box/memory-ci.sh builds it); the deploy installs that build.
+HMS_COMMIT=86f6f97e67b3030581316f6b1b2913ed0d36d66f
+# Box services of the installer (ops/install.sh, LLD 1 and 3.1): what runs on the box and is tested, not the newest. Root downloads each and checks its sha256 (upstream's published sum, recomputed).
+# Postgres: the major of the Ubuntu archive (26.04: 18); the instance clusters are pg_createcluster of this major.
+POSTGRES_MAJOR=18
+OPENBAO_VERSION=2.7.2
+OPENBAO_URL=https://github.com/openbao/openbao/releases/download/v2.7.2/openbao_2.7.2_linux_amd64.deb
+OPENBAO_SHA256=42bd0890a8e2060e5f29410ea828ee047aa2de21028045731a0516d5a532928c
+# Ollama: the box's version. A newer one may change the embeddings hms already holds; an upgrade is a card of its own.
+OLLAMA_VERSION=0.40.2
+OLLAMA_URL=https://github.com/ollama/ollama/releases/download/v0.40.2/ollama-linux-amd64.tar.zst
+OLLAMA_SHA256=726bee78706c281b0eeef00746efe51a044d71c592c3f0b195820707f31fdf04
+OLLAMA_EMBED_MODEL=nomic-embed-text:latest
+OLLAMA_EMBED_DIGEST=0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f
+# ntfy: the push pipe to the owner's phone (LLD 9.3), tailnet only; one per instance
+NTFY_VERSION=2.37.2
+NTFY_URL=https://github.com/binwiederhier/ntfy/releases/download/v2.37.2/ntfy_2.37.2_linux_amd64.tar.gz
+NTFY_SHA256=e67f53d7fbed529b83faf3993b584110921ef3567b0ac0b033c6910879a4ffd1
+# gitleaks: the secret scan of the merge gates (ci/gates/secrets.sh); a dev box installs it at /usr/local/lib/paranoia/gitleaks (ops/box.sh)
+GITLEAKS_VERSION=8.30.1
+GITLEAKS_URL=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+# tailscale: the box's only way in (ops/install.sh). From tailscale's own apt repository for the box's Ubuntu (26.04 = resolute), at the box's version; the repository key's sha256
+# is checked, apt checks the package against that key.
+TAILSCALE_VERSION=1.104.5
+TAILSCALE_CODENAME=resolute
+TAILSCALE_REPO=https://pkgs.tailscale.com/stable/ubuntu
+TAILSCALE_KEY_URL=https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg
+TAILSCALE_KEY_SHA256=3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
+# Forgejo v15 LTS (EOL 2027-07-15), official binary from codeberg; sha256 = the release's .sha256 file. ops/forgejo/install.sh
+FORGEJO_VERSION=15.0.11
+FORGEJO_URL=https://codeberg.org/forgejo/forgejo/releases/download/v15.0.11/forgejo-15.0.11-linux-amd64
+FORGEJO_SHA256=17b59b5f8a8f968126b7a6fcc1d45d9531228dbf293f172cf5565d2e72e999a3
+# forgejo-runner, official binary; ops/forgejo/runner.sh
+RUNNER_VERSION=13.2.1
+RUNNER_URL=https://code.forgejo.org/forgejo/runner/releases/download/v13.2.1/forgejo-runner-13.2.1-linux-amd64
+RUNNER_SHA256=bb369fe1ecb50fdc983c0b1d993f19b0920df6e5864511892b3cdbf16d858b34
+# CI job image: golang:1.26.10-trixie (Go = GO_VERSION), manifest list digest
+IMG_GOLANG=docker.io/library/golang@sha256:fd9a91f0ece5664556f4851d06dce5e5b505a71166dffd385a03ba9d200b6983

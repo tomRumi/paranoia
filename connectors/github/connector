@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""The GitHub connector: the code profile of the connector contract (pkg/connector code.go, LLD 4.2) for one repository on GitHub (github.com, or a GitHub Enterprise server).
+
+Contract (pkg/connector): argv[1] is the verb; stdin is one JSON object (the verb's input, "config" and "budget_seconds"); stdout is one JSON object; a non-zero exit is a failure.
+The broker runs it with the project's secrets as environment variables: GITHUB_TOKEN, the bot account's token (fine-grained, or classic with the scope repo). The token goes
+only into the Authorization header of requests to config.api_url; it is never printed, and redirects are not followed (a redirect would carry the header to another address).
+
+config: api_url (the REST API: https://api.github.com, or https://<server>/api/v3), web_url (what people open and git clones from: https://github.com), repo (owner/name),
+        base (the branch merges go to; default main).
+        Which checks must be green is read from the base branch's protection, never from this config; a stored required_workflows is ignored.
+
+  manifest     profile code, the verbs, config_keys, config_defaults and host_config; with a config that names the repository, also "git": <web_url>/<repo>.git, the base branch,
+               GITHUB_TOKEN as the secret git presents and x-access-token as the user name it is presented with (GitHub's git takes a token as HTTP basic). No network.
+  health       the repository answers with the token, the token may push to it (permissions.push), the base branch exists
+  branch_open  card/<card> from the base branch's commit (git refs), unless it exists
+  mr_open      the open pull request of card/<card> into base, else a new one; title and body carry the card key
+  ci_status    the CI of the request's head commit. Where the base branch's protection requires checks, those: each is a check run of GitHub Actions' own app (GET /commits/{sha}/check-runs,
+               app github-actions) whose name is the required context; its event is the event of the Actions run of the same check suite. A head counts every required check; the base
+               branch's head only those that ran on push. A required check with no run is pending, a red one a failure. A status or a check run another app posts is no proof that CI
+               ran (R20 b). Without such protection: the Actions runs (GET /actions/runs?head_sha=), per workflow file (the newest run per workflow and event), with links.
+  ci_runs      the CI of the repository as a whole, for a reader with no card: the runs of the base branch's head and of each open pull request's head (at most 10; "more" counts the
+               rest), each the answer of ci_status. Input "prs": false asks for the base branch alone.
+  merge        only when ci_status of the head is green (R20 a), or none: no run, and no status check required by the base branch's
+               branch protection (protection.required_status_checks of GET /branches/{base}), so there is nothing to wait for; then PUT /pulls/{n}/merge with sha pinned to that head (GitHub refuses it when the head moved, 409) and
+               merge_method merge. GitHub has no fast-forward-only merge in its API, so the read-back is "the base branch contains the head", not "the base is the head".
+               A refusal that waits for a person's review (approving reviews, a code owner's review) is needs_owner with the request's link (R17: the owner reviews
+               and merges such requests on GitHub); one naming status checks is ci_not_green; any other is refused, in GitHub's words.
+  repo_delete  the project is being deleted: the repository goes. Only when the token is an admin of it (and, classic, has delete_repo); a repository that is already gone is
+               {"deleted": false}. The repository's address is read back: it must answer 404.
+
+The code host verbs (design v3 M3 §5.1), called with the host's addresses only (config api_url and web_url, no repo) and the host's bot token:
+  host_check   GET /user: who the bot is. A classic token's scopes come in the X-OAuth-Scopes header: it needs repo (else the check fails and says so), and the answer says
+               whether workflow (agents may change CI files) and delete_repo (a project's delete takes its repository) are there. A fine-grained token sends no such header:
+               "scopes" is null and its permissions are checked per repository, by health, when a project picks one.
+  repo_list    GET /user/repos?affiliation=owner,collaborator,organization_member, every page: the repositories the bot may push to, with their default branch.
+No webhook verb: GitHub's deliveries have no listener in Paranoia yet, so a project on GitHub is poll-only.
+"""
+import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+
+VERBS = ["manifest", "health", "branch_open", "mr_open", "ci_status", "ci_runs", "merge", "repo_delete", "host_check", "repo_list"]
+CONFIG_KEYS = ["api_url", "web_url", "repo", "base"]
+DEFAULTS = {"api_url": "https://api.github.com", "web_url": "https://github.com", "base": "main"}
+HOST_CONFIG = {
+    "url_key": "api_url", "repo_key": "repo", "token_env": "GITHUB_TOKEN", "web_url_key": "web_url", "title": "GitHub",
+    "default_web_url": "https://github.com", "default_api_url": "https://api.github.com", "api_path": "/api/v3", "browse_path": "/{repo}/blob/{branch}/{path}",
+    "token_help": "A fine-grained token of the bot account, on the repositories it may work on, with Contents: read and write, Pull requests: read and write, Actions: read, "
+                  "Metadata: read, and Workflows: write if agents may change CI files. Or a classic token with repo, plus workflow for CI files. Deleting a project's repository "
+                  "with the project also needs Administration: write (fine-grained) or delete_repo (classic); without it, the delete stops at the repository and says so.",
+}
+# GitHub's refusals of a merge that waits for a person's review (branch protection: required approving reviews, code owners' review, changes requested), in its words
+REVIEW_REFUSALS = ("approving review", "code owner", "review is required", "changes requested")
+GREEN = {"success"}  # a completed run with any other conclusion (failure, cancelled, skipped, timed_out, action_required, neutral, stale, startup_failure) is red
+API_URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*/?$")
+WEB_URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+CARD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+DEADLINE = None
+
+
+def fail(msg, code=1):
+    sys.stderr.write(msg + "\n")
+    sys.exit(code)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def conf(cfg, key):
+    return cfg[key] if key in cfg else DEFAULTS.get(key)
+
+
+def api_root(cfg):
+    url = str(conf(cfg, "api_url") or "")
+    if not API_URL_RE.match(url):
+        fail("config api_url must be GitHub's API address, https://api.github.com or https://<server>/api/v3, not %r" % url)
+    return url.rstrip("/")
+
+
+def repo_of(cfg):
+    repo = str(cfg.get("repo") or "")
+    if not REPO_RE.match(repo) or ".." in repo:
+        fail("config repo must be owner/name, not %r" % repo)
+    return repo
+
+
+def api(cfg, method, path, body=None, at_host=False, soft=False):
+    """One request; returns (HTTP status, decoded JSON or None, headers). A GitHub refusal is returned with its message, not raised; an address that does not answer fails the
+    verb, or with soft (the check verbs, which answer in classes) is status 0 with the reason. at_host: path is under the API root (the code host verbs), not under the repository's."""
+    tok = os.environ.get("GITHUB_TOKEN", "")
+    if not tok:
+        fail("GITHUB_TOKEN is not set: the project's connector config must name the bot token as the secret GITHUB_TOKEN")
+    url = api_root(cfg) + ("" if at_host else "/repos/" + repo_of(cfg)) + path
+    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), method=method)
+    req.add_header("Authorization", "Bearer " + tok)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    req.add_header("User-Agent", "paranoia-connector")  # GitHub refuses a request without one
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    left = 30 if DEADLINE is None else max(DEADLINE - time.time() - 3, 1)
+    try:
+        with OPENER.open(req, timeout=left) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw.strip() else None), r.headers
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            got = json.loads(raw)
+            msg = got.get("message") or ""
+            errs = [x.get("message") or x.get("code") or "" for x in (got.get("errors") or []) if isinstance(x, dict)]
+            if any(errs):
+                msg = "%s (%s)" % (msg, "; ".join(x for x in errs if x))
+        except (ValueError, AttributeError):
+            msg = raw.decode("utf-8", "replace")[:300]
+        return e.code, {"message": str(msg)}, e.headers
+    except (urllib.error.URLError, OSError) as e:
+        why = "GitHub at %s does not answer: %s" % (conf(cfg, "api_url"), getattr(e, "reason", e))
+        if soft:
+            return 0, {"message": why}, {}
+        fail(why)
+
+
+def need(st, got, want, what):
+    if st not in want:
+        fail("%s: GitHub answered HTTP %d: %s" % (what, st, (got or {}).get("message", "")))
+    return got
+
+
+def branch_of(req):
+    card = str(req.get("card", ""))
+    if not CARD_RE.match(card) or card.endswith(".lock"):
+        fail("%r cannot name a card branch" % card, 2)
+    return card, "card/" + card
+
+
+def q(ref):
+    return urllib.parse.quote(ref, safe="/")
+
+
+def web(cfg):
+    url = str(conf(cfg, "web_url") or "")
+    if not WEB_URL_RE.match(url):
+        fail("config web_url must be GitHub's address, https://github.com or https://<server>, with no path, not %r" % url)
+    return url.rstrip("/")
+
+
+def head_sha(cfg, ref):
+    """The commit of a branch, or None when there is no such branch."""
+    st, got, _ = api(cfg, "GET", "/git/ref/heads/" + q(ref))
+    if st == 404:
+        return None
+    return need(st, got, (200,), "reading the branch %s" % ref)["object"]["sha"]
+
+
+def find_pr(cfg, branch):
+    """The card's pull request: the open one of branch into base; else a merged one; else None (a closed, unmerged one is gone)."""
+    base, head = conf(cfg, "base"), repo_of(cfg).split("/")[0] + ":" + branch
+    for state in ("open", "closed"):
+        st, prs, _ = api(cfg, "GET", "/pulls?state=%s&head=%s&base=%s&per_page=100" % (state, urllib.parse.quote(head), urllib.parse.quote(base)))
+        for p in need(st, prs, (200,), "listing the %s pull requests of %s" % (state, branch)) or []:
+            if p["head"]["ref"] == branch and p["base"]["ref"] == base and (state == "open" or p.get("merged_at")):
+                return p
+    return None
+
+
+def others_open(cfg, branch, number):
+    """True when an open pull request other than #number (into any base) has branch as its head: such a branch is still in use and is never deleted. A listing that fails counts as in use:
+    deleting the branch is best effort and never fails the merge."""
+    head = repo_of(cfg).split("/")[0] + ":" + branch
+    st, prs, _ = api(cfg, "GET", "/pulls?state=open&head=%s&per_page=100" % urllib.parse.quote(head), soft=True)
+    return st != 200 or any(p["head"]["ref"] == branch and p["number"] != number for p in prs or [])
+
+
+def drop_branch(cfg, branch, number, head):
+    """Delete a merged pull request's head branch (GitHub's merge keeps it), best effort: only while the branch still ends at the merged head (commits pushed after the merge are new work),
+    never the base branch, never one another open pull request uses. True when it is gone."""
+    st, b, _ = api(cfg, "GET", "/git/ref/heads/" + q(branch), soft=True)
+    if st == 404:
+        return True
+    if st != 200 or ((b or {}).get("object") or {}).get("sha") != head or branch == conf(cfg, "base") or others_open(cfg, branch, number):
+        return False
+    st, _, _ = api(cfg, "DELETE", "/git/refs/heads/" + q(branch), soft=True)
+    return st in (204, 404, 422)  # 422: the reference does not exist (deleted meanwhile)
+
+
+def branch_note(br, gone):
+    return " Branch %s %s." % (br, "deleted" if gone else "kept (deleting it is best effort)")
+
+
+def workflow_of(run):
+    """A run's workflow file name: the last part of its path (.github/workflows/smoke.yml), without a ref suffix."""
+    return (run.get("path") or "").split("@")[0].rsplit("/", 1)[-1] or str(run.get("workflow_id", ""))
+
+
+def required_checks(cfg):
+    """The status checks GitHub's branch protection of the base branch requires before a merge (protection.required_status_checks of GET /branches/{base}); [] when none.
+    A protected branch whose rules the token cannot read counts as requiring something (it keeps waiting)."""
+    st, b, _ = api(cfg, "GET", "/branches/" + q(conf(cfg, "base")))
+    b = need(st, b, (200,), "reading the base branch %s" % conf(cfg, "base"))
+    prot = b.get("protection")
+    if prot is None:
+        return ["(the branch protection is not readable)"] if b.get("protected") else []
+    rsc = prot.get("required_status_checks") or {}
+    return list(rsc.get("contexts") or []) + [c.get("context", "") for c in rsc.get("checks") or []] if prot.get("enabled") else []
+
+
+def workflow_files(cfg, sha):
+    """The workflow files of the repository at the commit; [] when it has no CI there (no .github/workflows directory, a 404)."""
+    st, got, _ = api(cfg, "GET", "/contents/.github/workflows?ref=%s" % q(sha))
+    got = need(st, got, (200, 404), "listing .github/workflows at %s" % sha[:12])
+    return [f.get("name", "") for f in got if isinstance(f, dict) and f.get("type") == "file" and str(f.get("name", "")).endswith((".yml", ".yaml"))] if st == 200 and isinstance(got, list) else []
+
+
+def ci_of(cfg, pr, base=False):
+    """ci_status of a pull request's head commit (base: the base branch's own head): the base branch's required checks where it has any, else the Actions runs."""
+    if pr is None:
+        return {"state": "none", "sha": "", "url": "", "runs": [], "detail": "the card has no open pull request"}
+    sha, runs, page = pr["head"]["sha"], [], 1
+    while page <= 10:
+        st, got, _ = api(cfg, "GET", "/actions/runs?head_sha=%s&per_page=100&page=%d" % (sha, page))
+        got = need(st, got, (200,), "listing the CI runs of %s" % sha[:12])
+        batch = got.get("workflow_runs") or []
+        runs += batch
+        if len(batch) < 100 or len(runs) >= int(got.get("total_count") or 0):
+            break
+        page += 1
+    newest = {}  # (workflow, event) -> the newest run: a re-run keeps its id (run_attempt grows), a second event (push, pull_request) is its own run
+    for r in runs:
+        if r.get("head_sha") != sha:
+            continue
+        k = (workflow_of(r), r.get("event", ""))
+        if k not in newest or r["id"] > newest[k]["id"]:
+            newest[k] = r
+    checks = required_checks(cfg)
+    if checks:
+        return protected_ci(cfg, pr, sha, checks, runs, base)
+    out, problems = [], []
+    for w in sorted({w for w, _ in newest}):
+        mine = [r for (rw, _), r in sorted(newest.items()) if rw == w]
+        if not mine:
+            out.append({"workflow": w, "state": "pending", "url": ""})
+            problems.append("%s has not run yet" % w)
+        for r in mine:
+            s, c = r.get("status", ""), r.get("conclusion") or ""
+            state = "pending" if s != "completed" else "success" if c in GREEN else "failure"
+            out.append({"workflow": w, "state": state, "url": r.get("html_url", ""), "status": c or s, "event": r.get("event", ""), "created": r.get("run_started_at") or r.get("created_at") or ""})
+            if state != "success":
+                problems.append("%s (%s) is %s: %s" % (w, r.get("event", ""), c or s, r.get("html_url", "")))
+    if not out:  # nothing declared and nothing ran: no CI at this commit (no workflow files, or Actions off) means nothing to wait for; workflow files with no run yet means the run is still to come
+        files = workflow_files(cfg, sha)
+        if files:
+            return {"state": "pending", "sha": sha, "url": pr["html_url"], "runs": [],
+                    "detail": "this repository has checks (%s) and none has started yet" % ", ".join(files)}
+        return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [],
+                "detail": "No checks are required for this repository, so it was merged without waiting."}
+    states = {r["state"] for r in out}
+    state = "failure" if "failure" in states else "pending" if "pending" in states else "success"
+    detail = "; ".join(problems) or "every check passed"
+    return {"state": state, "sha": sha, "url": pr["html_url"], "runs": out, "detail": detail}
+
+
+def protected_ci(cfg, pr, sha, checks, runs, base):
+    """The base branch's required checks at a commit: each is a check run of GitHub Actions' own app with that name (another app's check run or a status is no proof, R20 b); its
+    event is the event of the Actions run of the same check suite. On the base branch's own head a check that did not run there is not waited for, unless none did."""
+    st, got, _ = api(cfg, "GET", "/commits/%s/check-runs?per_page=100" % sha)
+    got = need(st, got, (200,), "reading the check runs of %s" % sha[:12])
+    event = {r.get("check_suite_id"): r.get("event", "") for r in runs if r.get("head_sha") == sha}
+    mine = {c.get("name", ""): c for c in got.get("check_runs") or [] if (c.get("app") or {}).get("slug") == "github-actions"}
+    out, problems = [], []
+    for c in checks:
+        cr = mine.get(c)
+        if cr is None:
+            if not base:
+                out.append({"workflow": c, "state": "pending", "url": ""})
+                problems.append("%s has not run yet" % c)
+            continue
+        s, concl = cr.get("status", ""), cr.get("conclusion") or ""
+        ev = event.get((cr.get("check_suite") or {}).get("id"), "")
+        if base and ev != "push":
+            continue
+        state = "pending" if s != "completed" else "success" if concl in GREEN else "failure"
+        out.append({"workflow": c, "state": state, "url": cr.get("html_url", ""), "status": concl or s, "event": ev, "created": cr.get("started_at") or ""})
+        if state != "success":
+            problems.append("%s is %s: %s" % (c, concl or s, cr.get("html_url", "")))
+    if not out and base:  # nothing required ran on push: nothing to wait for on the base branch's own head (as the Forgejo connector)
+        return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [], "detail": "No push checks are required on the base branch."}
+    states = {r["state"] for r in out}
+    return {"state": "failure" if "failure" in states else "pending" if "pending" in states else "success", "sha": sha, "url": pr["html_url"], "runs": out,
+            "detail": "; ".join(problems) or "every required check passed"}
+
+
+MAX_PRS = 10
+
+
+def ci_runs(cfg, req):
+    """The CI of the repository with no card in view: the base branch's head and the open pull requests' heads, each as ci_status answers it."""
+    base = conf(cfg, "base")
+    st, b, _ = api(cfg, "GET", "/branches/" + q(base))
+    sha = need(st, b, (200,), "reading the base branch %s" % base)["commit"]["sha"]
+    _, repo, _ = api(cfg, "GET", "")
+    tip = ci_of(cfg, {"head": {"sha": sha}, "html_url": (repo or {}).get("html_url", "") + "/commit/" + sha}, base=True)
+    if req.get("prs") is False:  # a reader of the base branch alone (the ci alert) is not given the requests
+        tip["branch"] = base
+        return {"base": tip, "prs": [], "more": 0}
+    st, prs, _ = api(cfg, "GET", "/pulls?state=open&base=%s&per_page=%d" % (urllib.parse.quote(base), MAX_PRS + 1))
+    prs = need(st, prs, (200,), "listing the open pull requests") or []
+    out = [{"number": p["number"], "title": p.get("title", ""), "branch": p["head"]["ref"], "url": p["html_url"], "ci": ci_of(cfg, p)} for p in prs[:MAX_PRS]]
+    tip["branch"] = base
+    return {"base": tip, "prs": out, "more": max(len(prs) - MAX_PRS, 0)}
+
+
+def health(cfg):
+    points, problems = {}, []
+    st, repo, _ = api(cfg, "GET", "")
+    points["repository"] = "ok" if st == 200 else "bad"
+    if st != 200:
+        problems.append("the repository %s cannot be read with the token: HTTP %d %s" % (cfg.get("repo"), st, (repo or {}).get("message", "")))
+    else:
+        push = (repo.get("permissions") or {}).get("push")
+        points["write access"] = "ok" if push else "bad"
+        if not push:
+            problems.append("the bot can read %s but not push to it" % cfg.get("repo"))
+        st, _, _ = api(cfg, "GET", "/branches/" + q(conf(cfg, "base")))
+        points["base branch"] = "ok" if st == 200 else "bad"
+        if st != 200:
+            problems.append("%s has no branch %s" % (cfg.get("repo"), conf(cfg, "base")))
+    return {"ok": not problems and all(v == "ok" for v in points.values()), "problems": problems, "points": points}
+
+
+def branch_open(cfg, req):
+    _, br = branch_of(req)
+    sha, created = head_sha(cfg, br), False
+    if sha is None:
+        base_sha = head_sha(cfg, conf(cfg, "base"))
+        if base_sha is None:
+            fail("the base branch %s of %s does not exist" % (conf(cfg, "base"), cfg.get("repo")))
+        st, got, _ = api(cfg, "POST", "/git/refs", {"ref": "refs/heads/" + br, "sha": base_sha})
+        if st == 422 and "already exists" in (got or {}).get("message", ""):  # made by someone else between the two calls
+            sha = head_sha(cfg, br)
+        else:
+            sha, created = need(st, got, (201,), "opening the branch %s" % br)["object"]["sha"], True
+    return {"branch": br, "sha": sha, "url": "%s/%s/tree/%s" % (web(cfg), repo_of(cfg), q(br)), "created": created}
+
+
+def mr_open(cfg, req):
+    card, br = branch_of(req)
+    pr, created = find_pr(cfg, br), False
+    if pr is None:
+        title = str(req.get("title") or "").strip()
+        body = {"head": br, "base": conf(cfg, "base"), "title": title if card in title else ("%s: %s" % (card, title) if title else "Card %s" % card),
+                "body": ("%s\n\nCard %s" % (str(req.get("body") or "").strip(), card)).strip()}
+        st, pr, _ = api(cfg, "POST", "/pulls", body)
+        if st == 422 and "already exists" in (pr or {}).get("message", ""):  # opened by someone else meanwhile
+            pr = find_pr(cfg, br)
+        else:
+            need(st, pr, (201,), "opening the pull request of %s (branch_open first)" % br)
+            created = True
+        if pr is None:
+            fail("GitHub refused a second pull request for %s and none is open" % br)
+    return {"number": pr["number"], "url": pr["html_url"], "sha": pr["head"]["sha"], "created": created}
+
+
+def contains(cfg, base_sha, sha):
+    """Whether the commit base_sha has sha in its history (compare base...head: identical, or the head behind the base)."""
+    st, got, _ = api(cfg, "GET", "/compare/%s...%s" % (base_sha, sha))
+    return need(st, got, (200,), "comparing the base branch with the head")["status"] in ("identical", "behind")
+
+
+def merge(cfg, req):
+    _, br = branch_of(req)
+    pr = find_pr(cfg, br)
+    if pr is None:
+        fail("the card has no open pull request to merge (mr_open first)")
+    ci = ci_of(cfg, pr)
+    if pr.get("merged_at"):  # merged before this call, by anyone (the owner's merge of a fence request on GitHub included)
+        return {"result": "merged", "already": True, "url": pr["html_url"], "sha": pr.get("merge_commit_sha") or "", "ci": ci, "detail": "already merged",
+                "branch_deleted": drop_branch(cfg, br, pr["number"], pr["head"]["sha"])}
+    if ci["state"] not in ("success", "none"):  # none: the project and the base branch require no CI, so there is nothing to wait for
+        return {"result": "ci_not_green", "url": pr["html_url"], "ci": ci, "detail": "not merged: the CI of %s is %s: %s" % (ci["sha"][:12], ci["state"], ci["detail"])}
+    st, got, _ = api(cfg, "PUT", "/pulls/%d/merge" % pr["number"], {"sha": ci["sha"], "merge_method": "merge"})
+    msg = (got or {}).get("message", "")
+    if st == 200 and (got or {}).get("merged"):
+        now = head_sha(cfg, conf(cfg, "base"))
+        if now is None or not contains(cfg, now, ci["sha"]):
+            fail("GitHub answered the merge with 200, but the base branch %s does not contain the head %s" % (conf(cfg, "base"), ci["sha"][:12]))
+        gone = drop_branch(cfg, br, pr["number"], ci["sha"])
+        return {"result": "merged", "url": pr["html_url"], "sha": now, "ci": ci, "detail": "merged %s into %s (%s)" % (ci["sha"][:12], conf(cfg, "base"), now[:12]) + (" " + ci["detail"] if ci["state"] == "none" else "") + branch_note(br, gone),
+                "branch_deleted": gone}
+    low = msg.lower()
+    if any(w in low for w in REVIEW_REFUSALS):
+        return {"result": "needs_owner", "url": pr["html_url"], "ci": ci,
+                "detail": "GitHub merges the request only after a person's review (its branch protection), so the owner reviews and merges it, on GitHub: %s (GitHub: %s)" % (pr["html_url"], msg)}
+    if "status check" in low:
+        return {"result": "ci_not_green", "url": pr["html_url"], "ci": ci, "detail": "GitHub's required status checks are not met: %s" % msg}
+    return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "GitHub refused the merge (HTTP %d): %s" % (st, msg)}
+
+
+def repo_delete(cfg):
+    st, repo, _ = api(cfg, "GET", "")
+    if st == 404:
+        return {"repo": cfg.get("repo"), "deleted": False, "detail": "the repository was already gone"}
+    need(st, repo, (200,), "reading the repository %s" % cfg.get("repo"))
+    if not (repo.get("permissions") or {}).get("admin"):
+        fail("the token may not delete %s (it is not an admin of the repository); nothing was deleted" % cfg.get("repo"))
+    st, got, _ = api(cfg, "DELETE", "")
+    if st == 403:
+        fail("GitHub refused to delete %s (403: %s): the token needs Administration: write (fine-grained) or delete_repo (classic); nothing was deleted" % (cfg.get("repo"), (got or {}).get("message", "")))
+    need(st, got, (204,), "deleting the repository %s" % cfg.get("repo"))
+    st, _, _ = api(cfg, "GET", "")
+    if st != 404:
+        fail("GitHub answered the delete of %s with 204, but the repository still answers (HTTP %d)" % (cfg.get("repo"), st))
+    return {"repo": cfg.get("repo"), "deleted": True, "detail": "deleted"}
+
+
+def status_class(st):
+    """What an HTTP status means to the owner (the closed class vocabulary of the check answer: auth, no_credential, forbidden, unreachable, not_found, limit, other)."""
+    if st == 0 or st >= 500:
+        return "unreachable"
+    return {401: "auth", 403: "forbidden", 404: "not_found", 402: "limit", 429: "limit"}.get(st, "other")
+
+
+def scope_words(scopes):
+    """What a classic token's scopes allow, and the problems: repo is needed; workflow and delete_repo are said as present or missing."""
+    have = set(scopes)
+    problems = [] if "repo" in have else ["the classic token lacks the scope repo (it has %s): make it with repo, plus workflow for CI files" % (", ".join(scopes) or "none")]
+    notes = ["workflow %s" % ("present: agents may change CI files" if "workflow" in have else "missing: agents cannot change CI files"),
+             "delete_repo %s" % ("present" if "delete_repo" in have else "missing: deleting a project stops at its repository")]
+    return problems, notes
+
+
+def host_check(cfg):
+    problems, notes, login, scopes, cls = [], [], "", None, ""
+    st, u, hdr = api(cfg, "GET", "/user", at_host=True, soft=True)
+    if st == 0:  # nothing answered at the address: the class says so, so Paranoia's own helper is not blamed
+        why = (u or {}).get("message", "")
+        return {"ok": False, "api_version": "", "bot_login": "", "scopes": None, "problems": [why], "text": why, "class": "unreachable"}
+    version = (hdr or {}).get("X-GitHub-Enterprise-Version") or (hdr or {}).get("X-GitHub-Api-Version-Selected") or ""
+    if st == 200:
+        login = (u or {}).get("login", "")
+        raw = (hdr or {}).get("X-OAuth-Scopes")
+        if raw is not None:  # a classic token; a fine-grained one sends no scopes header
+            scopes = [s.strip() for s in raw.split(",") if s.strip()]
+            problems, notes = scope_words(scopes)
+            cls = "forbidden" if problems else ""
+        else:
+            notes = ["fine-grained token: its permissions (workflow and delete_repo included) are checked per repository"]
+    elif st == 401:
+        problems.append("GitHub refused the token (401: %s): it is not a valid token, or it expired or was revoked" % (u or {}).get("message", ""))
+        cls = "auth"
+    elif st == 403:
+        problems.append("GitHub refused to say who the token belongs to (403): %s" % (u or {}).get("message", ""))
+        cls = "forbidden"
+    else:
+        problems.append("GitHub did not say who the token belongs to: HTTP %d %s" % (st, (u or {}).get("message", "")))
+        cls = status_class(st)
+    ok = not problems and bool(login)
+    text = ("GitHub answers; the token is the bot %s. %s. Write access is checked when a project picks a repository." % (login, "; ".join(notes))) if ok else "; ".join(problems)
+    return {"ok": ok, "api_version": version, "bot_login": login, "scopes": scopes, "problems": problems, "text": text, "class": "" if ok else (cls or "other")}
+
+
+def repo_list(cfg):
+    out, page = [], 1
+    while page <= 20:  # 2000 repositories at most: a bot of a project host has far fewer
+        st, got, _ = api(cfg, "GET", "/user/repos?affiliation=owner,collaborator,organization_member&per_page=100&page=%d" % page, at_host=True)
+        got = need(st, got, (200,), "listing the bot's repositories")
+        for r in got or []:
+            if (r.get("permissions") or {}).get("push") and not r.get("archived"):
+                out.append({"repo": r.get("full_name", ""), "push": True, "default_branch": r.get("default_branch") or "main"})
+        if len(got or []) < 100:
+            break
+        page += 1
+    out.sort(key=lambda r: r["repo"].lower())
+    return {"repos": out, "text": "%d repositories the bot may push to" % len(out)}
+
+
+def main():
+    global DEADLINE
+    verb = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = sys.stdin.read()
+    req = json.loads(raw) if raw.strip() else {}
+    cfg = req.get("config") or {}
+    if req.get("budget_seconds"):
+        DEADLINE = time.time() + float(req["budget_seconds"])
+    if verb == "manifest":
+        out = {"profile": "code", "verbs": VERBS, "config_keys": CONFIG_KEYS, "config_defaults": DEFAULTS, "host_config": HOST_CONFIG}
+        if cfg.get("repo"):
+            api_root(cfg)  # the same checks as every other verb: a bad address is said here too
+            out["git"] = {"url": "%s/%s.git" % (web(cfg), repo_of(cfg)), "base": conf(cfg, "base"), "token_env": "GITHUB_TOKEN", "user": "x-access-token"}
+    elif verb == "health":
+        out = health(cfg)
+    elif verb == "branch_open":
+        out = branch_open(cfg, req)
+    elif verb == "mr_open":
+        out = mr_open(cfg, req)
+    elif verb == "ci_status":
+        out = ci_of(cfg, find_pr(cfg, branch_of(req)[1]))
+    elif verb == "ci_runs":
+        out = ci_runs(cfg, req)
+    elif verb == "merge":
+        out = merge(cfg, req)
+    elif verb == "repo_delete":
+        out = repo_delete(cfg)
+    elif verb == "host_check":
+        out = host_check(cfg)
+    elif verb == "repo_list":
+        out = repo_list(cfg)
+    else:
+        fail("no verb %r" % verb, 2)
+    print(json.dumps(out))
+
+
+main()

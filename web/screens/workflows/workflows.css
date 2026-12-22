@@ -1,0 +1,23 @@
+/* workflow designer: what the canvas, the moves grid and the versions add to app.css's canvas block (web/README.md: the canvas rules are branch C's) */
+.workflows-page{flex:1;min-height:0;display:flex;flex-direction:column}
+.workflows-page .wf{flex:1;min-height:0}
+.workflows-page .tabs{padding:0 16px}
+.workflows-note{width:180px;height:28px}
+.nd .workflows-nbad{position:absolute;right:-7px;top:-7px;min-width:16px;height:16px;border-radius:8px;background:var(--bad);color:var(--surface);font-size:10px;line-height:16px;text-align:center;padding:0 4px;z-index:3}
+.nd .pt.workflows-pb{border-color:var(--high)}
+.nd .pl{right:10px;pointer-events:none}
+.workflows-vrow{width:100%;text-align:left}
+.workflows-vrow:hover{background:var(--hover)}
+.workflows-dot{width:16px;height:16px;border-radius:50%;background:var(--bad-soft);color:var(--bad);display:grid;place-items:center;font-size:11px;font-weight:600;flex:none}
+.workflows-ev{display:grid;grid-template-columns:1fr 1fr auto auto;gap:4px;align-items:center}
+.workflows-ev .sel,.workflows-ev .inp{min-width:0}
+.mx td.workflows-mc{padding:0}
+.mx td.workflows-mc label{display:grid;place-items:center;min-height:30px;min-width:48px;cursor:pointer}
+.mx td.workflows-mbad{background:var(--bad-soft);box-shadow:inset 0 0 0 1px var(--bad)}
+.workflows-vn{width:72px;height:28px}
+/* a finger needs a bigger port than a mouse: touch wiring */
+@media (pointer:coarse){.nd .pt{width:18px;height:18px;margin:-4px}}
+/* a counted edge (back, loop): app.css's .edge.back clashes with the shell's .back (display:none) */
+.edge.workflows-counted{stroke-dasharray:3 3;stroke:var(--high)}
+.workflows-gui{padding:6px 16px 0}
+.workflows-page .wf-half{min-width:0}@media (min-width:992px){.workflows-page .wf-half{flex-basis:0}} /* the two halves of Versions share the width; never Bootstrap .row/.col here: app.css still defines its own .row and .col (a flex row with no wrap), which put the halves side by side on a phone */

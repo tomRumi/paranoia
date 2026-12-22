@@ -1,0 +1,11 @@
+{{define "deploy"}}<div class="doc" data-page="deploy">{{template "notes" .}}
+<h1>Update Paranoia</h1><p class="mu">Deploys the protected main of Forgejo to this box. The app does nothing itself: it asks, and the box does the update.</p>
+<div class="box" id="deploy"><div class="box-h">This box</div><div class="box-b col gap4">
+<p class="sm" id="deploy-version">{{.Version}}</p>
+{{with .Refusal}}<p><span class="spill warn" id="deploy-refusal">{{.}}</span></p>{{end}}
+{{with .Status}}<p class="sm" id="deploy-last"><span class="spill {{if eq .State "failed" "stuck"}}warn{{end}}" id="deploy-state">{{.State}}</span> {{.Text}} <span class="mu">{{$.StatusAt}}</span></p>{{else}}<p class="sm mu" id="deploy-last">No update has run from this page yet.</p>{{end}}
+{{with .Waiting}}<p class="sm" id="deploy-waiting">{{if $.WaitingMemory}}Connect harness-memory was requested at {{.}} (Memory page); waiting for the box to start it.{{else}}Requested at {{.}}; waiting for the box to start it.{{end}}</p>{{end}}
+{{if .SetUp}}<form method="post" action="/settings/deploy"><button class="btn big d" id="deploy-go">Deploy main now</button></form>
+<p class="xs mu">Deploys the current protected main from Forgejo. The box backs up first and restores the previous version by itself if the health check fails. The outcome is shown here and sent as a notification.</p>
+{{if .Active}}<meta http-equiv="refresh" content="10">{{end}}{{else}}<p class="sm" id="deploy-unset">Updating from this page is not set up on this instance.</p>{{end}}
+</div></div></div>{{end}}

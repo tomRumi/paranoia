@@ -1,0 +1,27 @@
+/* chat screen (branch v1-b-deputy): only what app.css does not already have */
+.chip.chat-pass{color:var(--ok)}
+.chat-inline{display:inline}
+.chat-wait{align-self:flex-end;display:inline-flex;gap:6px;align-items:center}
+.chat-run{align-self:flex-start}
+.chat-sum{margin-top:6px;overflow-wrap:anywhere}
+.chat-ev{margin-top:4px;overflow-wrap:anywhere}
+.cl .cs{display:flex;flex-direction:column;gap:2px;margin:2px 0 10px 24px}
+.cl .cs-i{display:flex;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;font-size:13px;align-items:baseline}
+.cl .cs-i:hover{background:var(--hover)}.cl .cs-i.on{background:var(--selected)}
+.cl .cs-l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.cl .cs-i small{flex:none;color:var(--faint)}
+.cl .cs-new{margin-top:4px}
+.chat-live{max-height:none;overflow:visible;align-self:stretch;margin:2px 0 8px}
+.pics{align-self:flex-end;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:80%}
+.pics .pic img{display:block;width:72px;height:72px;object-fit:cover;border-radius:8px;box-shadow:0 0 0 1px var(--border2)}
+.comp .picked{display:flex;flex-wrap:wrap;gap:8px}
+.comp .picked .pk-t{position:relative}
+.comp .picked .pk-t img{display:block;width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:0 0 0 1px var(--border2)}
+.comp .picked .pk-t button{position:absolute;top:-6px;right:-6px;width:18px;height:18px;border-radius:50%;border:0;padding:0;background:var(--primary);color:var(--primary-fg);font-size:13px;line-height:18px}
+.chat-proposal{align-self:stretch;min-width:0;max-width:100%;margin:6px 0;padding:10px 12px;border-radius:8px;box-shadow:0 0 0 1px var(--border2);background:var(--hover)}
+.chat-proposal pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;min-width:0;max-width:100%;max-height:24rem;overflow:auto;margin:4px 0 8px}
+.chat-proposal details>summary{cursor:pointer}
+/* a research question or answer (slice 10): read like an agent's answer, set off by a rule on its left, its line breaks kept */
+.mr{display:flex;flex-direction:column;gap:6px;line-height:22px;overflow-wrap:anywhere;border-left:3px solid var(--border2);padding:2px 0 2px 12px}
+.form-control.screen-th{width:6rem}
+.mr.mr-sus{border-left-color:var(--bad)}.mr-why{overflow-wrap:anywhere}
+.mr p{white-space:pre-line}.mr p+p{margin-top:8px}.mr-h{line-height:18px}

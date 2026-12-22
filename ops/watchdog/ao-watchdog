@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# ao-watchdog (design 13.3 "watcher of the watcher", backlog I1.1): run every minute by ao_app's user timer ao-watchdog.timer, outside the app, so a dead app, a stalled engine or a
+# crash loop reaches the owner's phone without the app's help. Each run ends by writing its heartbeat file, "<unix seconds> <result>" (ok, sent: <titles>, problem already sent,
+# health check missed (n of m), or NOT SENT: <why>): the app raises watchdog.stale when it is older than 4 minutes or says NOT SENT (pkg/ops Watchdog), and Health shows it, so a
+# watchdog that stopped, or that cannot send, is itself an alert.
+#   - it GETs /healthz: two misses in a row (no answer, not HTTP 200, or ok false), or an engine loop older than 60 s, is a problem;
+#   - it reads `systemctl show ao.service -p NRestarts`: more than 3 restarts within 10 minutes is a crash loop (an app that dies and comes back answers /healthz between deaths).
+# Each problem is pushed ONCE through the broker's admin socket (POST /notify with title, text, priority: the broker resolves the ntfy server, the owner's topic and the token; this
+# script holds none of them), and "back" once when it has been clear for 2 checks in a row (hold-down: a flapping app is not "back" between flaps).
+# The limit, stated: when the broker is down as well, nothing can be sent; the script says so in the journal (journalctl --user -u ao-watchdog) and exits 1, and tries again next minute.
+# Addresses come from /etc/ao_app/app.env (the unit's EnvironmentFile, the app's own): AO_LISTEN (its 127.0.0.1 entry), AO_ADMIN_SOCK, AO_WATCHDOG_HEARTBEAT.
+set -uo pipefail
+STATE=${AO_WATCHDOG_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ao-watchdog}
+mkdir -p "$STATE"
+BEAT=${AO_WATCHDOG_HEARTBEAT:-$STATE/heartbeat}
+port=$(tr ',' '\n' <<<"${AO_LISTEN:-127.0.0.1:8310}" | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n1)
+URL=${AO_HEALTHZ_URL:-http://127.0.0.1:${port:-8310}/healthz}
+SOCK=${AO_ADMIN_SOCK:-/srv/ao_app/run/admin/broker.sock}
+STALE=${AO_WATCHDOG_STALE_S:-60}; MISSES=${AO_WATCHDOG_MISSES:-2}
+RESTARTS_MAX=${AO_WATCHDOG_RESTARTS:-3}; RESTARTS_WINDOW=${AO_WATCHDOG_RESTARTS_WINDOW_S:-600}
+HOLD=${AO_WATCHDOG_HOLD:-2}
+sent=""; unsent=""; note=""
+
+# dur: seconds in words, the same as pkg/ops dur (so the stall phrase is pkg/ops StallText word for word)
+dur() { local s=${1%.*}; if [ "$s" -ge 3600 ]; then echo "$((s / 3600)) h $(((s / 60) % 60)) min"; elif [ "$s" -ge 120 ]; then echo "$((s / 60)) min"; else echo "$s s"; fi; }
+
+send() { # title text priority
+  local out c
+  out=$(jq -nc --arg ti "$1" --arg x "$2" --argjson p "$3" '{title:$ti,text:$x,priority:$p}' |
+    curl -sS -m 30 --unix-socket "$SOCK" -X POST -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}' http://broker/notify 2>&1)
+  c=${out##*$'\n'}
+  if [ "$c" = 200 ]; then echo "ao-watchdog: sent to the phone: $2"; sent="${sent:+$sent, }$1"; return 0; fi
+  unsent="the broker did not take it (HTTP $c)"
+  echo "ao-watchdog: NOT SENT, the broker did not take it (HTTP $c: $(head -c 300 <<<"${out%$'\n'*}" | tr '\n' ' ')). With the broker down too, nothing can reach the phone. Problem: $2"
+  return 1
+}
+
+# episode name problem title back-text: a problem is sent once (state file <name>.sent), "back" once it has been clear for HOLD checks in a row (<name>.good counts them).
+# Returns 1 when a send failed.
+episode() {
+  local f="$STATE/$1.sent" g="$STATE/$1.good" k
+  if [ -n "$2" ]; then
+    rm -f "$g"
+    if [ -f "$f" ]; then echo "ao-watchdog: still a problem, already sent: $2"; note="problem already sent"; return 0; fi
+    send "$3" "$2" 5 && touch "$f"
+  elif [ -f "$f" ]; then
+    k=$(($(cat "$g" 2>/dev/null || echo 0) + 1))
+    if [ "$k" -lt "$HOLD" ]; then
+      echo "$k" >"$g"; echo "ao-watchdog: $1 clear for $k of $HOLD checks; \"back\" is sent after $HOLD"; note="clear for $k of $HOLD checks"; return 0
+    fi
+    send "Factory back" "$4" 2 && rm -f "$f" "$g"
+  fi
+}
+
+body=$(curl -s -m 10 -w '\n%{http_code}' "$URL" 2>/dev/null); code=${body##*$'\n'}; body=${body%$'\n'*}
+down=""; known=0
+if [ "$code" != 200 ] || ! jq -e '.ok == true' <<<"$body" >/dev/null 2>&1; then
+  n=$(($(cat "$STATE/misses" 2>/dev/null || echo 0) + 1)); echo $n >"$STATE/misses"
+  if [ "$n" -ge "$MISSES" ]; then
+    known=1; down="The factory app does not answer its health check ($n checks in a row, last answer: HTTP $code). Nothing in the app can alert you while it is down."
+  else
+    echo "ao-watchdog: health check missed ($n of $MISSES, HTTP $code)"; note="health check missed ($n of $MISSES)"; rm -f "$STATE/down.good"
+  fi
+else
+  known=1; echo 0 >"$STATE/misses"
+  age=$(jq -r '.engine.loop_age_s // empty' <<<"$body")
+  if [ -n "$age" ] && awk -v a="$age" -v s="$STALE" 'BEGIN{exit !(a>s)}'; then
+    down="The engine loop is stalled: its last tick was $(dur "$age") ago. The app answers; cards do not move."
+  fi
+fi
+
+# crash loop: the restart counter's growth within the window (one "epoch count" line per run)
+crash=""; now=${AO_WATCHDOG_NOW:-$(date +%s)}   # AO_WATCHDOG_NOW: the tests' clock (a window is not slept through)
+if r=$(systemctl show ao.service -p NRestarts --value 2>/dev/null) && [[ "$r" =~ ^[0-9]+$ ]]; then
+  { awk -v cut=$((now - RESTARTS_WINDOW)) '$1 > cut' "$STATE/restarts" 2>/dev/null; echo "$now $r"; } >"$STATE/restarts.new" && mv "$STATE/restarts.new" "$STATE/restarts"
+  grown=$((r - $(head -n1 "$STATE/restarts" | cut -d' ' -f2)))
+  if [ "$grown" -gt "$RESTARTS_MAX" ]; then
+    crash="The factory app is in a crash loop: it restarted $grown times in the last $(dur "$RESTARTS_WINDOW") (ao.service). It answers between crashes; see journalctl -u ao."
+  fi
+else
+  echo "ao-watchdog: the restart count of ao.service cannot be read; crash loops are not checked this run"
+fi
+
+rc=0
+[ "$known" = 1 ] && { episode down "$down" "Factory down" "The factory app answers its health check again and its engine ticks." || rc=1; }
+episode crash "$crash" "Factory crash loop" "The factory app has stopped restarting." || rc=1
+[ -z "$down$crash$note" ] && [ "$code" = 200 ] && echo "ao-watchdog: ok"
+# the heartbeat: this run's time and result, for the app (pkg/ops Watchdog) and Health
+if [ -n "$unsent" ]; then res="NOT SENT: $unsent"; elif [ -n "$sent" ]; then res="sent: $sent"; elif [ -n "$note" ]; then res="$note"; else res="ok"; fi
+mkdir -p "$(dirname "$BEAT")" && printf '%s %s\n' "$(date +%s)" "$res" >"$BEAT.new" && mv "$BEAT.new" "$BEAT"
+exit $rc

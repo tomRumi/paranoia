@@ -1,0 +1,13 @@
+# Stack `browser` (design v3 M4 §7): the runtime stack plus Node, the browser's MCP (Playwright MCP, exact version; it pins its playwright exactly) and headless Chromium (the
+# shell build), so a `playwright` slot is carried by the image (label ao.tools). Pinned: Node by digest (ops/pins.txt IMG_NODE), the packages by the runtime's Debian snapshot,
+# Playwright MCP by version; the browser build is fetched at BUILD time, never at wake. Its FROM names the runtime stack, which the release puts above this text.
+FROM runtime AS browser
+USER root
+COPY --from=docker.io/library/node@sha256:54f84b4cf8432b21aaffd5d3ce8d41e12cea0d10d33c09d2f3c9879d49d6b446 /usr/local /usr/local
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers npm_config_update_notifier=false
+RUN set -e; npm install -g --no-audit --no-fund @playwright/mcp@0.0.83 >/dev/null \
+ && node /usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium >/dev/null \
+ && rm -rf /var/lib/apt/lists/* /root/.npm /var/cache/apt && chmod -R a+rX /opt/pw-browsers
+LABEL ao.tools="playwright" ao.browser="true"
+USER 2001
+WORKDIR /work

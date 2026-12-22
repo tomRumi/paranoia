@@ -1,0 +1,19 @@
+# The test tool server of a test install (ops/install.sh --test-modules: the CI acceptance VM; production never has it): ci/fake/testmcp.py of the release, an MCP server over HTTP
+# on loopback that answers initialize, tools/list and tools/call with fixed tools, signed in with the bearer token "testtoken" (a public test value, not a secret). The acceptance
+# adds it on Integrations, Tool servers (ci/acceptance/first-run.js step 11), so a project's slot holds a server that answers readiness's tools/list.
+[Unit]
+Description=Paranoia test tool server (test install only)
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/paranoia/testmcp.py http 8314 127.0.0.1
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
