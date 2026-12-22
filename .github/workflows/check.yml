@@ -19,6 +19,7 @@ jobs:
       # plain git, as .forgejo/workflows/smoke.yml: no third-party action to trust
       - name: checkout
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"   # the runner makes the folder as another user than the container's
           git init -q .
           git fetch -q --depth 1 "${{ github.server_url }}/${{ github.repository }}.git" "${{ github.sha }}"
           git checkout -q FETCH_HEAD
