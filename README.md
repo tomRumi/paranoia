@@ -12,13 +12,19 @@ That sentence is the spine of the design. Each feature is judged by three questi
 widen useful freedom, does it make the fence system-enforced, and does it make what happened
 visible?
 
-## The problem
+## Why Paranoia exists
+Paranoia is for true autonomous agent orchestration with minimal human intervention at predefined stages. 
+It was purpose built for that reason. 
+The 3 focus areas are 
+- visibility: of what was done, what is in the queue, aka work to be done, and pending decisions as well as past decisions all at a glance.
+- security: true agent isolation, agents cannot fake tests, have real isolation environment.
+- productivity: paranoia self-learns through the concept of the Depury Owner agent, which sits outside of projects and has the responsibility and
+  the tools to monitor and manage Paranoia as an always on, active DevOps engineer.
 
-Paranoia is for one owner, or a small team, who wants several AI agents to do real work on real
-projects (software changes, website changes, operations) while they are away, and who needs to
-trust the result when they come back. It runs on one Linux host the owner controls.
+Paranoia tries to balance productivity and security.
 
-Setups built from existing agent tools kept failing in the same ways:
+It runs on one Linux host the owner controls.
+Gaps observed in other agent orchestration products:
 
 - **Gates were conventions.** When a gate is a sentence in a prompt, agents move their own cards,
   mark their own goals done and skip the reviewer.
@@ -26,11 +32,10 @@ Setups built from existing agent tools kept failing in the same ways:
 - **The real state was invisible.** It lived in logs and transcripts, not on the board.
 - **Glue grew without end.** Patches, watchdogs and dispatcher scripts piled up and broke on
   upgrades.
-- **Isolation was weak.** Agents ran as the same user that held the secrets.
-- **Lock-in.** Setups were hard-wired to one vendor's agent CLI.
+- **Isolation was weak.** Agents had access to secrets.
 
 Paranoia answers these with a workflow the system walks, a fresh container per agent run,
-credentials held outside the agents where possible, and a board that holds the state.
+credentials held outside the agents, and a board that holds the state.
 
 ## Core concepts
 
@@ -62,9 +67,10 @@ credentials held outside the agents where possible, and a board that holds the s
   write code; changes to Paranoia itself go out as cards. What it may change is grouped into
   classes, each behind an owner switch that is off by default.
 - **Researcher.** A read-only agent the deputy-owner asks when it needs the web. It has no tool
-  servers, and its only output is an answer, which is screened for instructions aimed at an AI
-  agent before the deputy-owner reads it. In a turn that has received research, the deputy-owner's
-  higher-impact writes wait for the owner's confirmation unless the owner allowed them.
+  servers, and its only output is an answer, which is security screened for instructions aimed at an AI
+  agent before the deputy-owner reads it to avoid prompt injection.
+  In a turn that has received research, the deputy-owner's higher-impact writes wait
+  for the owner's confirmation unless the owner allowed them.
 - **Chat.** The owner can chat with any agent and start a new session at any time.
 - **Memory (optional).** Paranoia works without a memory service. Connect harness-memory, a
   separate product, and agents keep notes per project and per agent and share the factory's facts.
@@ -134,7 +140,7 @@ purpose.
 - **Owner-only switches for anything risky.** What the deputy-owner may change, which agents may
   reach the open web, and other risky settings are switches only the owner sets in the GUI.
 - **GUI first.** Settings an admin may change live in the app, in versions, not in files on the
-  server.
+  server, to ensure visibility of what is being set.
 
 What it does not protect against: anyone with root on the host, the owner's own login, the model
 provider you choose, data an agent sends to a host its allow-list permits, a secret you put into a
@@ -210,7 +216,7 @@ More:
 The code is Go (`cmd/`, `pkg/`) with server-rendered pages (`web/`), SQL migrations, harness glue
 (`harness/`), shipped connectors and seeds (`connectors/`, `seed/`), install and deploy scripts
 (`ops/`) and the test machinery (`ci/`). It builds offline from `vendor/`. The binary, database
-schema and Go module still carry the earlier name, Agent Orchestrator (`ao`).
+schema and Go module are named Agent Orchestrator (`ao`).
 
 ## Licence
 
