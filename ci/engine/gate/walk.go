@@ -294,6 +294,8 @@ func (k *Walker) command(a Action) string {
 	}
 	who, role, decider := k.who(a.B)
 	pos := m.position(mc)
+	pos.Deciding = mc.decision
+	pos.Restoring = w.Int(`SELECT count(*) FROM ao.cards WHERE id=$1 AND restore_key IS NOT NULL`, id) > 0 // the connector's answer ends it, at a moment the model does not follow
 	var cell rules.Cell
 	var cmd contract.Command
 	switch a.Kind {
@@ -329,8 +331,12 @@ func (k *Walker) command(a Action) string {
 		if a.C%4 == 1 {
 			node = "n99"
 		}
-		cell = rules.Cell{Pos: pos, Kind: "rerun", Role: role, Decider: decider, SeesNode: node}
-		cmd = contract.Command{Kind: "rerun", Card: id, Node: node}
+		reason := ""
+		if a.C%4 != 2 {
+			reason = "walk"
+		}
+		cell = rules.Cell{Pos: pos, Kind: "rerun", Role: role, Decider: decider, SeesNode: node, Reason: reason}
+		cmd = contract.Command{Kind: "rerun", Card: id, Node: node, Reason: reason}
 	case "decide":
 		item := w.Int(`SELECT coalesce((SELECT id FROM ao.inbox_items WHERE card_id=$1 AND kind='decision' AND status='open' ORDER BY id DESC LIMIT 1),0)`, id)
 		opts := map[string][]string{"rounds": {"continue", "stop"}, "publish": {"mark done", "publish again"}, "livecheck": {"restore", "keep"}}[mc.decisionKind]

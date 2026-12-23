@@ -18,10 +18,14 @@ It was purpose built for that reason.
 The 3 focus areas are 
 - visibility: of what was done, what is in the queue, aka work to be done, and pending decisions as well as past decisions all at a glance.
 - security: true agent isolation, agents cannot fake tests, have real isolation environment.
-- productivity: paranoia self-learns through the concept of the Depury Owner agent, which sits outside of projects and has the responsibility and
+- productivity: paranoia self-learns through the concept of the Deputy Owner agent, which sits outside of projects and has the responsibility and
   the tools to monitor and manage Paranoia as an always on, active DevOps engineer.
 
 Paranoia tries to balance productivity and security.
+
+It is built for security-minded technical people who know the basics of DevOps: you are at home
+with a Linux server, SSH, git, containers and CI, and you want to know what an agent can reach and
+where your secrets are. It is not a hosted service, and it does not hide the server from you.
 
 It runs on one Linux host the owner controls.
 Gaps observed in other agent orchestration products:
@@ -36,6 +40,18 @@ Gaps observed in other agent orchestration products:
 
 Paranoia answers these with a workflow the system walks, a fresh container per agent run,
 credentials held outside the agents, and a board that holds the state.
+
+## How it compares
+
+| | Paranoia | Other tools |
+|---|---|---|
+| **Who enforces a gate** | The system. Only the engine or the owner moves a card past a gate, the evidence is checked first, and an agent that worked on a card cannot approve it | Microsoft Conductor and Archon have approval steps in a workflow. Paperclip enforces review stages where a task has them; they are optional per task. Hermes has a review column and can require green CI for a pull request, and a card may skip the review. Bernstein can ask for approval before an agent starts and checks before a merge; some checks pass when they are not configured. OpenProject enforces who may move a card, and does not run agents. In Multica, Agent Kanban, Baton and Code Conductor the agent is told the rule. Claude Squad, Emdash and Vibe Kanban leave the decision to the person watching, with approval of single tool calls |
+| **What separates the agents** | A new container for every run, with its own network and a list of hosts it may reach. Tool credentials, API keys and code host tokens stay outside it | A git worktree under the user's own account in Agent Orchestrator, Baton, Claude Squad, Code Conductor, Emdash and Vibe Kanban. Containers or sandboxes can be chosen in Archon, Bernstein, Microsoft Conductor, Nimbalyst and Paperclip |
+| **After a crash or restart** | The card's position, its waits and its approvals are in the database, and the work goes on. A publish is not repeated blindly | Microsoft Conductor and Archon resume a workflow. Agent Orchestrator and Emdash keep their session state. Symphony rebuilds from the issue tracker and loses what was running or due for a retry. Vibe Kanban loses approvals that were waiting. Baton starts from an empty state |
+| **What a run was given** | Every run records the version of each instruction, workflow, environment, image and model, and its page shows what the agent received | Microsoft Conductor keeps a manifest per run, Bernstein a journal, and Archon the model and session of each step |
+| **One place for all of it** | The board, a workflow designer with enforced gates, the agents' instructions and models, approvals and runs are in one web GUI | Hermes, Multica and Paperclip have a board and their agents in one GUI, without a workflow graph whose gates the system enforces. Microsoft Conductor and Archon have the workflow and no board |
+
+<sub>As found in December 2026, in the code or documentation of each tool. Hermes, Multica, OpenProject and Paperclip were also used on a real task in October 2026. These tools change quickly; corrections are welcome.</sub>
 
 ## Core concepts
 
@@ -83,10 +99,15 @@ moves on; the deputy-owner watches across projects and proposes changes.
 ## A container per card per agent
 
 Each time an agent is woken, Paranoia starts a fresh rootless container for it, on its own
-internal network, with a read-only root file system and no added privileges. The agent's
-workspace (its files and its harness session) is kept per card and per agent, so a retry or a
-send-back continues where that agent stopped. The container itself is thrown away after each
-run.
+internal network, with a read-only root file system and no added privileges. The container is
+thrown away after the run. What the agent knows is not.
+
+**The context stays until the card is Done.** Each agent has a workspace of its own on each card:
+its files and its conversation. When the reviewer sends the work back, when you answer a question
+or when a run is repeated, the same agent wakes in the same conversation, with a note of what
+changed since. It does not have to read the project again to remember what it built and why. Each
+agent keeps its own: the reviewer remembers its review, not the engineer's thoughts. When the card
+is Done, its workspaces are cleared away.
 
 Why this shape:
 
@@ -94,8 +115,8 @@ Why this shape:
   was not given. Its only ways out are a socket to Paranoia's broker and an egress proxy that
   checks the run's own allow-list. A global never list (for example, your production site) is
   checked before any allow.
-- **A clean slate per wake.** Nothing from an earlier run lingers except the agent's own workspace
-  for that card.
+- **Memory without leftovers.** The conversation and the files carry over; processes, temporary
+  files and network access do not.
 - **Attribution.** Each run is one agent on one card, so its tool calls, network requests, results
   and evidence belong to that run and are shown on its page.
 - **No shared state between agents or cards.** Agents do not share a workspace. Work passes
@@ -148,6 +169,24 @@ container, or prompt injections a classifier does not recognise. The run log, in
 commands a reviewer ran, is written inside the agent's own container, so an agent that sets out to
 forge its log could. Gate decisions, tool-server calls and network requests are recorded outside
 it, by the app, the broker and the proxy. It runs on one host with no high availability.
+
+## Why it is built this way
+
+| Choice | The problem it solves | Considered instead |
+|---|---|---|
+| A fresh container per run, a workspace that stays | Isolation without forgetting | One long-running container; a new session every time; a git worktree |
+| The card's position is a row in Postgres, moved by a small engine | Lost wake-ups, and a board that does not show the truth | DBOS, Temporal, Hatchet |
+| Gates in the engine, evidence checked in the database | Agents that skip the reviewer | Rules in the prompt; a model as the judge |
+| Go, in a few static binaries | One person installs, updates and trusts it all | Python with FastAPI |
+| Pages from the server, with htmx | A GUI for every setting, without a second application | React with a build chain |
+| Rootless Podman | Starting agents must not be a way to become root | Docker |
+| A proxy with a list per run | A misled agent sending data anywhere | A password per run; reloading the proxy |
+| OpenBao behind a separate broker | Agents that run as the user who holds the secrets | Infisical; environment files |
+| Forgejo as the code host in the box, GitHub if you prefer | Protected branches and checks before agents may write code, without an outside account | GitLab; Gitea |
+| Vendor harnesses, unchanged, behind a contract | Being tied to one vendor | Our own agent loop; OpenCode; LiteLLM |
+
+The reasons, the trials behind them and what each choice costs are in
+[`docs/design-decisions.md`](docs/design-decisions.md).
 
 ## Harnesses
 
@@ -205,6 +244,9 @@ More:
 - [`docs/install.md`](docs/install.md): install, upgrade, rollback and restore.
 - [`docs/integrations.md`](docs/integrations.md): model providers, code hosts, credentials, tool
   servers and skill sources.
+- [`docs/how-it-works.md`](docs/how-it-works.md): what Paranoia does, mechanism by mechanism, and what it does
+  not do.
+- [`docs/design-decisions.md`](docs/design-decisions.md): what was chosen, what else was considered, and why.
 - [`docs/architecture.md`](docs/architecture.md): the parts, where secrets stay, ways in and out, what
   happens when a card starts.
 - [`docs/environment.md`](docs/environment.md): what a project's runs get.

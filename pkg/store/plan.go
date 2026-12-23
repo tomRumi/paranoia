@@ -213,7 +213,7 @@ func RecordHarnessReceived(ctx context.Context, q Execer, run int64, raw []byte,
 	if err != nil {
 		return fmt.Errorf("record what run %d's harness received: %w", run, err)
 	}
-	if _, err := q.Exec(ctx, `UPDATE ao.runs SET received=coalesce(received,'{}'::jsonb) || jsonb_build_object('harness', $2::jsonb) WHERE id=$1`, run, string(b)); err != nil {
+	if _, err := q.Exec(ctx, `UPDATE ao.runs SET received=coalesce(received,'{}'::jsonb) || jsonb_build_object('harness', $2::jsonb) WHERE id=$1 AND log_deleted_at IS NULL`, run, string(b)); err != nil {
 		return fmt.Errorf("record what run %d's harness received: %w", run, err)
 	}
 	return nil

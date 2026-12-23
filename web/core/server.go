@@ -56,6 +56,7 @@ type Server struct {
 	css         map[string][]byte       // screen stylesheets, set by Stylesheet
 	badges      []badgeDef              // board card badges, set by AddBadges
 	sheets      []string
+	pane        *PaneDef // set by AddPane
 }
 
 // New builds a server.
@@ -366,6 +367,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, u *User) {
 		s.DB.Exec(r.Context(), `UPDATE ao.auth_sessions SET revoked_at = now() WHERE token_sha256 = $1 AND revoked_at IS NULL`, TokenSum(c.Value))
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	for _, name := range []string{PaneCookie, PaneAtCookie} {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1})
+	}
 	s.audit(r, u.ID, "auth.logout", "logout")
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }

@@ -50,7 +50,7 @@ func (s *Providers) call(ctx context.Context, name, verb string, in map[string]a
 	return json.Unmarshal(out, into)
 }
 
-// AddModels adds the ticked models (from ReadModels, or typed) to the provider, enabled, each with the limits given; one already there gets the new limits. One history row.
+// AddModels adds the ticked models (from ReadModels, or typed) to the provider, enabled (one switched off stays off), each with the limits given; one already there gets the new limits. One history row.
 func (s *Providers) AddModels(ctx context.Context, by int64, name string, ms []integrations.ModelSpec) error {
 	if len(ms) == 0 {
 		return contract.Refuse(422, "Tick at least one model.")
@@ -68,7 +68,9 @@ func (s *Providers) AddModels(ctx context.Context, by int64, name string, ms []i
 			return err
 		}
 		for _, m := range ms {
-			if err := r.Providers().PutModel(ctx, p.ID, integrations.Model{ID: m.ID, ContextTokens: m.ContextTokens, MaxOutputTokens: m.MaxOutputTokens, Vision: m.Vision, Enabled: true}); err != nil {
+			// a model the owner switched off stays off: adding it again only refreshes its limits
+			off := slices.ContainsFunc(p.Models, func(x integrations.Model) bool { return x.ID == m.ID && !x.Enabled })
+			if err := r.Providers().PutModel(ctx, p.ID, integrations.Model{ID: m.ID, ContextTokens: m.ContextTokens, MaxOutputTokens: m.MaxOutputTokens, Vision: m.Vision, Enabled: !off}); err != nil {
 				return err
 			}
 		}

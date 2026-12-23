@@ -13,7 +13,7 @@ import (
 const TrashKeep = 14 * 24 * time.Hour
 
 // SweepWorkspaces moves the workspaces (<runDir>/ws-<card uid>-<agent>, one per agent per card) of the cards whose environments are over (Done; a subtask also needs its parent Done: cmd/ao endedCards) to <runDir>/trash/<date>/, and wipes what has been in trash longer than
-// TrashKeep. The workspaces of a card stay where they are until it is Done: a send-back round, an answer and a Re-run all continue in them. A run's own directory (config, outbox: the transcript)
+// TrashKeep. The caches of a Done card's workspaces (cachePaths) are deleted at once, before the move, also in a workspace that stays and in one already in trash. The workspaces of a card stay where they are until it is Done: a send-back round, an answer and a Re-run all continue in them. A run's own directory (config, outbox: the transcript)
 // is not a workspace and is not touched. untaken names the workspaces (by directory name) whose last rw run has no record that its work was taken back into the project's repository: such a
 // workspace may hold the only copy of a commit, so it stays and is reported. One workspace that cannot be moved is reported and the sweep goes on; the error returned joins them. dry only
 // reports. It returns one line per action.
@@ -29,6 +29,14 @@ func SweepWorkspaces(runDir string, doneUIDs []string, untaken map[string]bool, 
 		for _, e := range ents {
 			if !e.IsDir() || !strings.HasPrefix(e.Name(), pre) {
 				continue
+			}
+			line, err := dropCaches(runDir, e.Name(), dry) // a cache is not work: it goes although the workspace may stay, and a failed delete does not stop the move
+			if line != "" {
+				acts = append(acts, line)
+			}
+			if err != nil {
+				acts = append(acts, err.Error())
+				errs = append(errs, err)
 			}
 			if untaken[e.Name()] {
 				acts = append(acts, fmt.Sprintf("workspace %s of a Done card STAYS: its work is not taken back into the project's repository", e.Name()))
@@ -47,18 +55,45 @@ func SweepWorkspaces(runDir string, doneUIDs []string, untaken map[string]bool, 
 	days, _ := os.ReadDir(filepath.Join(runDir, "trash"))
 	for _, d := range days {
 		t, err := time.Parse("2006-01-02", d.Name())
-		if err != nil || now.Sub(t) < TrashKeep {
+		if err != nil {
+			continue
+		}
+		if now.Sub(t) < TrashKeep {
+			ents, _ := os.ReadDir(filepath.Join(runDir, "trash", d.Name()))
+			for _, e := range ents { // workspaces that went to trash with their caches
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), "ws-") {
+					continue
+				}
+				line, err := dropCaches(filepath.Join(runDir, "trash", d.Name()), e.Name(), dry)
+				if line != "" {
+					acts = append(acts, "in trash: "+line)
+				}
+				if err != nil {
+					acts = append(acts, err.Error())
+					errs = append(errs, err)
+				}
+			}
 			continue
 		}
 		acts = append(acts, fmt.Sprintf("trash of %s wiped (older than %d days)", d.Name(), int(TrashKeep.Hours()/24)))
 		if !dry {
-			if err := os.RemoveAll(filepath.Join(runDir, "trash", d.Name())); err != nil {
+			if err := wipe(filepath.Join(runDir, "trash"), d.Name()); err != nil {
 				acts = append(acts, fmt.Sprintf("trash of %s could not be wiped: %v", d.Name(), err))
 				errs = append(errs, err)
 			}
 		}
 	}
 	return acts, errors.Join(errs...)
+}
+
+// wipe deletes one day of trash, read-only directories included.
+func wipe(trash, day string) error {
+	root, err := os.OpenRoot(trash)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return removeAll(root, day)
 }
 
 // toTrash moves a workspace to trash/<date>/. A name that is already there (an earlier sweep of the same day, a card that came back and finished again) never replaces what is in trash: the

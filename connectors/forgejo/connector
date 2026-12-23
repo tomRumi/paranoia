@@ -14,6 +14,8 @@ config: forgejo_url (the instance's address, http(s)://host[:port], no path), re
   health       the repository answers with the token, the token may write to it, the base branch exists
   branch_open  card/<card> from the base branch, unless it exists
   mr_open      the open merge request (pull request) of card/<card> into base, else a new one; title and body carry the card key
+  ci_log       input sha: the failed job of that commit and the end of its log: {check, url, log}. Forgejo's API gives no job log, so it is the newest comment of the Actions user on the
+               request that begins "<!-- ci-log sha=<sha> job=<name> -->", which the failing job posts itself; without one the log is empty.
   ci_status    the CI of the request's head commit. Where the base branch's protection requires checks, those: each context "<workflow> / <job> (<event>)" is read from the commit's
                combined status (what the protection itself checks) and counts only when the status is the Actions runner's (no creator) and its link is a run of this very commit;
                a status anyone posted is no proof that CI ran (R20 b). A head counts every required context; the base branch's head only the push ones (a pull_request
@@ -41,7 +43,7 @@ The code host verbs (design v3 M3 §5.1): the module registered as a code host, 
 """
 import fnmatch, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
-VERBS = ["manifest", "health", "branch_open", "mr_open", "ci_status", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create"]
+VERBS = ["manifest", "health", "branch_open", "mr_open", "ci_status", "ci_log", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create"]
 HOST_CONFIG = {
     "url_key": "forgejo_url", "repo_key": "repo", "token_env": "FORGEJO_TOKEN", "title": "Forgejo", "browse_path": "/{repo}/src/branch/{branch}/{path}",
     "token_help": "A token of the bot account with the scopes write:repository, read:user and write:user (Forgejo: the bot's Settings, Applications, Generate new token; Forgejo "
@@ -51,7 +53,9 @@ HOST_CONFIG = {
 HOOK_EVENTS = ["push", "pull_request", "action_run_success", "action_run_failure", "action_run_recover"]  # what pkg/connector/forgejo Parse reads
 CONFIG_KEYS = ["forgejo_url", "repo", "base"]
 DEFAULTS = {"base": "main"}
-GREEN, RED = {"success"}, {"failure", "cancelled", "skipped"}  # models/actions/status.go: unknown, waiting, running and blocked are not done
+GREEN, RED, CANCELLED = {"success"}, {"failure"}, {"cancelled", "skipped"}  # models/actions/status.go: unknown, waiting, running and blocked are not done
+MERGED_FIELD = "merged"
+LOG_RE = re.compile(r"<!-- ci-log sha=([0-9a-f]{40}) job=([A-Za-z0-9 ._-]{1,100}) -->\n")  # the comment a failing job posts on the request (.forgejo/workflows)
 URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 CARD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
@@ -184,6 +188,30 @@ def merged_head(cfg, number):
     return next((r["object"]["sha"] for r in refs or [] if r.get("ref") == "refs/pull/%d/head" % number), "")
 
 
+def spent(cfg, branch, pr):
+    """True when the merged request's branch has moved on from the head it was merged at: the request is used up."""
+    st, b = api(cfg, "GET", "/branches/" + q(branch), soft=True)
+    tip = ((b or {}).get("commit") or {}).get("id") if st == 200 else None
+    head = merged_head(cfg, pr["number"]) if tip else ""
+    return bool(head) and tip != head
+
+
+def ci_log(cfg, req):
+    """The failed job of a commit and the end of its log. Forgejo's API gives no job log, so the failing job posts it as a comment on the request, with the job's own token;
+    only a comment of the Actions user is believed."""
+    _, br = branch_of(req)
+    sha, pr = str(req.get("sha") or ""), find_pr(cfg, br)
+    failed = [r for r in ci_of(cfg, pr)["runs"] if r["state"] == "failure"]
+    check, url, log = (failed[0]["workflow"], failed[0]["url"], "") if failed else ("CI", pr["html_url"] if pr else "", "")
+    if pr is not None:
+        st, got = api(cfg, "GET", "/issues/%d/comments" % pr["number"])
+        for c in need(st, got, (200,), "reading the comments of the merge request") or []:  # oldest first: the newest wins
+            m = LOG_RE.match((c.get("body") or "").replace("\r", ""))
+            if m and m.group(1) == sha and (c.get("user") or {}).get("login") == "forgejo-actions":
+                check, log = "%s / %s" % (check, m.group(2)), tail(c["body"].replace("\r", "")[m.end():])
+    return {"check": check, "url": url, "log": log}
+
+
 def drop_branch(cfg, branch, number, head):
     """Delete a merged request's head branch that a merge left behind (a merge by the owner in Forgejo): only while the branch still ends at the merged head (commits pushed after the merge are
     new work; head comes from merged_head), and best effort. An unreadable merged head keeps the branch. True when the branch is gone."""
@@ -221,6 +249,26 @@ def workflow_files(cfg, sha):
     return files
 
 
+def overall(states):
+    """A commit's state from its checks': a failure is one whatever else runs, then anything unfinished, then a cancelled or skipped check."""
+    return next((s for s in ("failure", "pending", "cancelled") if s in states), "success")
+
+
+def tail(text):
+    """The end of a job's log: its last 100 lines, at most 8000 characters."""
+    return "\n".join(text.replace("\r", "").rstrip("\n").split("\n")[-100:])[-8000:]
+
+
+def ci_status(cfg, br):
+    """The CI of the card's request, and "merged": it is merged and its branch holds nothing newer."""
+    pr = find_pr(cfg, br)
+    if pr is None or not pr.get(MERGED_FIELD):
+        return ci_of(cfg, pr)
+    if spent(cfg, br, pr):
+        return ci_of(cfg, None)
+    return dict(ci_of(cfg, pr), merged=True)
+
+
 def ci_of(cfg, pr, base=False):
     """ci_status of a merge request's head commit (base: the base branch's own head): the base branch's required checks where it has any, else the Actions runs."""
     if pr is None:
@@ -252,7 +300,7 @@ def ci_of(cfg, pr, base=False):
             problems.append("%s has not run yet" % w)
         for r in mine:
             s = r.get("status", "")
-            state = "success" if s in GREEN else "failure" if s in RED else "pending"
+            state = "success" if s in GREEN else "failure" if s in RED else "cancelled" if s in CANCELLED else "pending"
             out.append({"workflow": w, "state": state, "url": r.get("html_url", ""), "status": s, "event": r.get("event", ""), "created": r.get("created", "")})
             if state != "success":
                 problems.append("%s (%s) is %s: %s" % (w, r.get("event", ""), s, r.get("html_url", "")))
@@ -264,7 +312,7 @@ def ci_of(cfg, pr, base=False):
         return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [],
                 "detail": "No checks are required for this repository, so it was merged without waiting."}
     states = {r["state"] for r in out}
-    state = "failure" if "failure" in states else "pending" if "pending" in states else "success"
+    state = overall(states)
     detail = "; ".join(problems) or "every check passed"
     return {"state": state, "sha": sha, "url": pr["html_url"], "runs": out, "detail": detail}
 
@@ -303,13 +351,15 @@ def protected_ci(cfg, pr, sha, checks, runs, base):
                 problems.append("%s has a status that is not from a CI run of this commit" % ctx)
                 continue
             state = STATUS_STATE.get(s.get("status", ""), "pending")
+            if state == "failure" and run.get("status", "") in CANCELLED:  # Forgejo posts a cancelled job as a failed status
+                state = "cancelled"
             out.append({"workflow": ctx, "state": state, "url": run.get("html_url", ""), "status": s.get("status", ""), "event": ev, "created": run.get("created", "")})
             if state != "success":
                 problems.append("%s is %s: %s" % (ctx, s.get("status", ""), run.get("html_url", "")))
     if not out:  # a base branch that requires only pull_request checks has none to wait for on its own head
         return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [], "detail": "No push checks are required on the base branch."}
     states = {r["state"] for r in out}
-    return {"state": "failure" if "failure" in states else "pending" if "pending" in states else "success", "sha": sha, "url": pr["html_url"], "runs": out,
+    return {"state": overall(states), "sha": sha, "url": pr["html_url"], "runs": out,
             "detail": "; ".join(problems) or "every required check passed"}
 
 
@@ -367,6 +417,8 @@ def branch_open(cfg, req):
 def mr_open(cfg, req):
     card, br = branch_of(req)
     pr, created = find_pr(cfg, br), False
+    if pr is not None and pr.get(MERGED_FIELD) and spent(cfg, br, pr):  # work pushed after the merge: it gets a request of its own
+        pr = None
     if pr is None:
         title = str(req.get("title") or "").strip()
         body = {"head": br, "base": conf(cfg, "base"), "title": title if card in title else ("%s: %s" % (card, title) if title else "Card %s" % card),
@@ -404,6 +456,9 @@ def merge(cfg, req):
         gone = api(cfg, "GET", "/branches/" + q(br), soft=True)[0] == 404
         return {"result": "merged", "url": pr["html_url"], "sha": now, "ci": ci, "detail": "fast-forwarded %s to %s" % (conf(cfg, "base"), now[:12]) + (" " + ci["detail"] if ci["state"] == "none" else "") + branch_note(br, gone),
                 "branch_deleted": gone}
+    moved = base_moved(cfg, pr, ci, msg)  # git is asked first: a host that answers 500 at a moved base has not refused anything about the card
+    if moved:
+        return moved
     if "protected files" in msg:
         return {"result": "needs_owner", "url": pr["html_url"], "ci": ci,
                 "detail": "the request changes a protected (fence) path, so only the owner can merge it, in Forgejo: %s (Forgejo: %s)" % (pr["html_url"], msg)}
@@ -414,15 +469,21 @@ def merge(cfg, req):
     return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "Forgejo refused the merge (HTTP %d): %s" % (st, msg)}
 
 
+def base_moved(cfg, pr, ci, msg):
+    """The answer for a refused merge whose head lacks commits of the base while having its own to merge, else None."""
+    base, head = conf(cfg, "base"), ci["sha"]
+    if commits_between(cfg, head, base) == 0 or commits_between(cfg, base, head) == 0:
+        return None
+    return {"result": "base_moved", "url": pr["html_url"], "ci": ci, "detail": "not merged: %s has moved since this branch was made. (Forgejo: %s)" % (base, msg)}
+
+
 def not_yet_mergeable(cfg, pr, ci, msg):
     """Forgejo answers a merge 405 "Please try again later" for a request whose mergeability is not Mergeable: still being computed after it was opened or pushed to (routers/api/v1/repo/pull.go,
-    ErrNotMergeableState), but also one that cannot be merged. The merge is fast-forward-only, so git tells which: a head that adds nothing to the base has nothing to merge; a base that has
-    commits the head lacks has moved (the branch must be brought up to date); otherwise the base is inside the head, nothing can conflict, and Forgejo is only still checking (pending: the card asks again)."""
+    ErrNotMergeableState), but also one that cannot be merged. The merge is fast-forward-only and merge() has ruled a moved base out, so git tells the rest: a head that adds nothing to the base
+    has nothing to merge; otherwise the base is inside the head, nothing can conflict, and Forgejo is only still checking (pending: the card asks again)."""
     n, base, head = pr["number"], conf(cfg, "base"), ci["sha"]
     if commits_between(cfg, base, head) == 0:
         return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "Forgejo cannot merge pull request %d: the branch has nothing to merge into %s." % (n, base)}
-    if commits_between(cfg, head, base) > 0:
-        return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "Forgejo cannot merge pull request %d: %s has moved since this branch was made; bring the branch up to date, then Re-run. (Forgejo: %s)" % (n, base, msg)}
     return {"result": "pending", "url": pr["html_url"], "ci": ci, "detail": "Forgejo is still checking whether pull request %d can be merged." % n}
 
 
@@ -560,7 +621,9 @@ def main():
     elif verb == "mr_open":
         out = mr_open(cfg, req)
     elif verb == "ci_status":
-        out = ci_of(cfg, find_pr(cfg, branch_of(req)[1]))
+        out = ci_status(cfg, branch_of(req)[1])
+    elif verb == "ci_log":
+        out = ci_log(cfg, req)
     elif verb == "ci_runs":
         out = ci_runs(cfg, req)
     elif verb == "merge":

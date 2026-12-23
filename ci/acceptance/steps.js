@@ -444,9 +444,9 @@ async function cardToDone(c, on) {
     const st = await stage();
     if (seen[seen.length - 1] !== st) seen.push(st);
     // a card that waits at an owner gate shows the gate box with Approve (card.html #gate-approve, "Waiting for you"): the owner presses it, as the Inbox's decide link would lead to; each gate is recorded
-    if (st !== 'done' && st !== 'blocked' && !moved && Date.now() <= until && (await page.locator('#gate-approve').count()) > 0) {
-      const name = ((await page.locator('.gate-b:has(#gate-approve) .b').first().innerText().catch(() => '')) || 'a gate').replace(/\s+/g, ' ').trim();
-      const [g] = await Promise.all([page.waitForResponse(r => /\/cards\/[^/]+\/gate$/.test(r.url()) && r.request().method() === 'POST', { timeout: 15000 }).catch(() => null), page.locator('#gate-approve').first().click()]);
+    if (st !== 'done' && st !== 'blocked' && !moved && Date.now() <= until && (await page.locator('[id^="gate-approve"]').count()) > 0) {
+      const name = ((await page.locator('.gate-b:has([id^="gate-approve"]) .b').first().innerText().catch(() => '')) || 'a gate').replace(/\s+/g, ' ').trim();
+      const [g] = await Promise.all([page.waitForResponse(r => /\/cards\/[^/]+\/gate$/.test(r.url()) && r.request().method() === 'POST', { timeout: 15000 }).catch(() => null), page.locator('[id^="gate-approve"]').first().click()]);
       if (!(g && g.status() < 400)) { moved = g ? `approving "${name}" was refused (HTTP ${g.status()}): ` + await refusal(g) : `approving "${name}" got no answer from the app`; break; }   // a gate counts as approved only when the POST was answered ok
       gates.push(name);
       await sleep(2000);

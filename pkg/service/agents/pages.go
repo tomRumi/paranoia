@@ -33,6 +33,18 @@ func (s *Service) Choose(ctx context.Context, provider, keep string, follow bool
 	return c, err
 }
 
+// ChatEnv names the environment chat sessions run in; empty when it cannot be told, and the page then leaves the line out.
+func (s *Service) ChatEnv(ctx context.Context) string {
+	name, _ := s.UoW.Read().Agents().ChatEnv(ctx)
+	return name
+}
+
+// TokenInContainer says whether a run of the provider holds the real sign-in in its container (integrations.TokenInContainer); false for a provider that is gone.
+func (s *Service) TokenInContainer(ctx context.Context, providerID int64) (bool, error) {
+	p, ok, err := s.UoW.Read().Agents().ProviderByID(ctx, providerID)
+	return ok && integrations.TokenInContainer(integrations.AuthKind(p.Auth)), err
+}
+
 // Models is the models a provider gives an agent: the one list the form offers and a save accepts.
 func (s *Service) Models(ctx context.Context, provider string) ([]string, error) {
 	return s.UoW.Read().Agents().EnabledModels(ctx, provider)

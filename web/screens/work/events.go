@@ -17,11 +17,33 @@ func sseWrite(wr http.ResponseWriter, id string, data string) {
 	if id != "" {
 		fmt.Fprintf(wr, "id: %s\n", id)
 	}
-	for _, l := range strings.Split(data, "\n") {
+	for _, l := range strings.Split(strings.ReplaceAll(data, "\r", ""), "\n") {
 		fmt.Fprintf(wr, "data: %s\n", l)
 	}
 	fmt.Fprint(wr, "\n")
 	wr.(http.Flusher).Flush()
+}
+
+// changes is a stream's step for one drawn block: sent when its fingerprint moves, not on the first look (the page was rendered with that state).
+func changes(wr http.ResponseWriter, fingerprint func() (string, error), draw func() (template.HTML, error)) func() bool {
+	last := ""
+	return func() bool {
+		fp, err := fingerprint()
+		if err != nil || fp == last {
+			return err == nil
+		}
+		first := last == ""
+		last = fp
+		if first {
+			return true
+		}
+		h, err := draw()
+		if err != nil {
+			return false
+		}
+		sseWrite(wr, "", string(h))
+		return true
+	}
 }
 
 // events is the live channel. Four kinds, all authenticated, all unnamed events (the htmx 4 swap rule):
@@ -29,6 +51,7 @@ func sseWrite(wr http.ResponseWriter, id string, data string) {
 //	?board=<slug>      the whole column set whenever any card of the project changed (state events: a new connection starts with the current state, nothing can be lost)
 //	?card=<KEY>&since  one activity row per history row after the last id the client saw (Last-Event-ID wins over since): a reconnect replays what it missed, once
 //	?cardpanel=<KEY>   the card's side panel whenever it changed, or the fingerprint of a SlotCardSide section did
+//	?waits=<KEY>       the panes at the top of the card page, only when what waits changed (typed words are not wiped by other changes)
 //	?inbox=1           the inbox rows whenever they changed
 func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	if _, ok := wr.(http.Flusher); !ok {
@@ -79,7 +102,7 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 				return false
 			}
 			vm.OOB = true // the pills and the strip live outside #board: they ride along as out-of-band swaps, so a decision that appears or goes is shown without a reload
-			payload := oneLine(w.render("cols", vm.Cols) + w.render("pills", vm) + w.render("strip", vm))
+			payload := string(w.render("cols", vm.Cols) + w.render("pills", vm) + w.render("strip", vm))
 			if naive.On("plant_sse_lie") { // soak plant: the stream tells the browser that a running card does not run
 				payload = strings.Replace(payload, `class="live"`, `class="idle"`, 1)
 			}
@@ -105,12 +128,12 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 				lastID = a.ID
 				if shown != nil && shown.repeats(a) { // the same system row again: the row on the page grows its count (swapped by its id) instead of a twin being added
 					shown.N, shown.Last, shown.OOB = shown.N+1, a.Last, true
-					sseWrite(wr, strconv.FormatInt(a.ID, 10), oneLine(w.render("activity_row", shown)))
+					sseWrite(wr, strconv.FormatInt(a.ID, 10), string(w.render("activity_row", shown)))
 					continue
 				}
 				a.N = 1
 				shown = &a
-				sseWrite(wr, strconv.FormatInt(a.ID, 10), oneLine(w.render("activity_row", a)))
+				sseWrite(wr, strconv.FormatInt(a.ID, 10), string(w.render("activity_row", a)))
 			}
 			return true
 		}
@@ -120,48 +143,47 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 		if !ok {
 			return
 		}
-		step = func() bool {
+		step = changes(wr, func() (string, error) {
 			var fp string
-			if err := w.DB.QueryRow(ctx, `SELECT md5(c.state||c.state_detail||coalesce(c.engine_node,'')||c.attempts||c.rounds::text||c.priority||c.stage_key||c.placement_seq||(SELECT coalesce(string_agg(r.id||r.status, ','),'') FROM ao.runs r WHERE r.card_id=c.id)||(SELECT count(*) FROM ao.decisions d WHERE d.card_id=c.id)) FROM ao.cards c WHERE c.id=$1`, id).Scan(&fp); err != nil {
-				return false
+			err := w.DB.QueryRow(ctx, `SELECT md5(c.state||c.state_detail||coalesce(c.engine_node,'')||c.attempts||c.rounds::text||c.priority||c.stage_key||c.placement_seq||(SELECT coalesce(string_agg(r.id||r.status, ','),'') FROM ao.runs r WHERE r.card_id=c.id)||(SELECT count(*) FROM ao.decisions d WHERE d.card_id=c.id)) FROM ao.cards c WHERE c.id=$1`, id).Scan(&fp)
+			if err != nil {
+				return "", err
 			}
-			fp += w.Core.Fingerprints(ctx, core.SlotCardSide, key) // other screens' side sections redraw when their own data changes
-			if fp == last {
-				return true
-			}
-			first := last == ""
-			last = fp
-			if first { // the page was rendered with this state: send only changes
-				return true
-			}
+			return fp + w.Core.Fingerprints(ctx, core.SlotCardSide, key), nil // other screens' side sections redraw when their own data changes
+		}, func() (template.HTML, error) {
 			cp, err := w.cardData(r, u, key)
 			if err != nil {
-				return false
+				return "", err
 			}
-			sseWrite(wr, "", oneLine(w.render("card_panel", cp)))
-			return true
+			return w.render("card_panel", cp), nil
+		})
+	case q.Get("waits") != "":
+		key := q.Get("waits")
+		id, _, ok := w.cardRef(r, key)
+		if !ok {
+			return
 		}
+		step = changes(wr, func() (fp string, err error) {
+			err = w.DB.QueryRow(ctx, `SELECT md5(coalesce(string_agg(i.id||':'||(`+ownerOpen+`)::text, ',' ORDER BY i.id),'')) FROM ao.inbox_items i WHERE i.card_id=$1 AND i.status='open' AND i.kind IN ('approval','decision','question')`, id).Scan(&fp)
+			return fp, err
+		}, func() (template.HTML, error) {
+			cp, err := w.cardData(r, u, key)
+			if err != nil {
+				return "", err
+			}
+			return w.render("card_waits", cp), nil
+		})
 	case q.Get("inbox") != "":
-		step = func() bool {
-			var fp string
-			if err := w.DB.QueryRow(ctx, `SELECT md5(coalesce(string_agg(id||status||unread::text, ',' ORDER BY id),'')) FROM ao.inbox_items WHERE kind<>'notice'`).Scan(&fp); err != nil {
-				return false
-			}
-			if fp == last {
-				return true
-			}
-			first := last == ""
-			last = fp
-			if first {
-				return true
-			}
+		step = changes(wr, func() (fp string, err error) {
+			err = w.DB.QueryRow(ctx, `SELECT md5(coalesce(string_agg(id||status||unread::text, ',' ORDER BY id),'')) FROM ao.inbox_items WHERE kind<>'notice'`).Scan(&fp)
+			return fp, err
+		}, func() (template.HTML, error) {
 			vm, err := w.inboxData(r, q.Get("f"), "")
 			if err != nil {
-				return false
+				return "", err
 			}
-			sseWrite(wr, "", oneLine(w.render("inbox_rows", vm)))
-			return true
-		}
+			return w.render("inbox_rows", vm), nil
+		})
 	default:
 		http.Error(wr, "unknown channel", 400)
 		return
@@ -182,8 +204,4 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 			}
 		}
 	}
-}
-
-func oneLine(h template.HTML) string {
-	return strings.NewReplacer("\r", "", "\n", " ").Replace(string(h))
 }

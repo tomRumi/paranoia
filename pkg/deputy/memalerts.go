@@ -14,7 +14,7 @@ type MemAlerts struct {
 	list []Alert
 }
 
-func (m *MemAlerts) Raise(_ context.Context, key, text, cause string) error {
+func (m *MemAlerts) Raise(_ context.Context, _ int64, key, text, cause string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, a := range m.list {

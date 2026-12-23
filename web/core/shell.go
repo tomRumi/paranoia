@@ -156,9 +156,10 @@ type shellData struct {
 	Paused     bool // the Pause switch is on: a banner on every page says so, with the Resume button for the owner
 	CanResume  bool
 	Here       string
-	Sheets     []string // the screens' own stylesheets (Stylesheet)
-	NavOn      string   // the sidebar item the path is in (navOn)
-	Tabs       []Tab    // the sub-nav of the section the path is in (ProjectTabs)
+	Sheets     []string  // the screens' own stylesheets (Stylesheet)
+	NavOn      string    // the sidebar item the path is in (navOn)
+	Tabs       []Tab     // the sub-nav of the section the path is in (ProjectTabs)
+	Pane       *paneData // the side pane; nil where this page has none
 }
 
 // Render writes a full page inside the shell (sidebar, header, phone bar).
@@ -179,7 +180,7 @@ func (s *Server) Render(w http.ResponseWriter, r *http.Request, u *User, status 
 		s.DB.QueryRow(r.Context(), `SELECT kind='system' FROM ao.projects WHERE slug=$1`, slug).Scan(&system)
 	}
 	tabs := ProjectTabs(r.URL.Path, system)
-	d := shellData{Page: p, NavOn: navOn(r.URL.Path), User: u.Login, InboxCount: inbox, Paused: paused, CanResume: u.CanDecide(), Here: r.URL.Path, Nav: s.navFor(u, inbox, decide), Sheets: s.sheets, Tabs: tabs}
+	d := shellData{Page: p, NavOn: navOn(r.URL.Path), User: u.Login, InboxCount: inbox, Paused: paused, CanResume: u.CanDecide(), Here: r.URL.Path, Nav: s.navFor(u, inbox, decide), Sheets: s.sheets, Tabs: tabs, Pane: s.paneFor(r, u, p.Title)}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)

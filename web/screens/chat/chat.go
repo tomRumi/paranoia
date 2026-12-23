@@ -18,6 +18,7 @@ import (
 
 	"agent_orchestrator/pkg/chat"
 	"agent_orchestrator/pkg/deputy"
+	dagents "agent_orchestrator/pkg/domain/agents"
 	schsvc "agent_orchestrator/pkg/service/schedules"
 	stsvc "agent_orchestrator/pkg/service/settings"
 	"agent_orchestrator/pkg/store"
@@ -63,11 +64,12 @@ func Register(e core.Env, d Deps) *C {
 	m.HandleFunc("GET /chat/{agent}", a(true, c.page))
 	m.HandleFunc("GET /chat/{agent}/{chat}", a(true, c.page))
 	m.HandleFunc("GET /chat/{agent}/{chat}/thread", a(false, c.thread))
-	m.HandleFunc("POST /chat/{agent}/new", a(false, c.newSession))
+	c.registerSessions(m, a)
 	m.HandleFunc("POST /chat/{agent}/{chat}", a(false, c.send))
 	m.HandleFunc("POST /chat/{agent}/{chat}/end-research", a(false, c.endResearch))
 	m.HandleFunc("POST /chat/{agent}/{chat}/proposals/{id}/do", a(false, c.proposalDo))
 	m.HandleFunc("POST /chat/{agent}/{chat}/proposals/{id}/drop", a(false, c.proposalDrop))
+	m.HandleFunc("GET /chat-pane", a(false, c.pane))
 	m.HandleFunc("POST /deputy/check/{key}", a(false, c.checkNow))
 	m.HandleFunc("POST /deputy/check-all", a(false, c.checkAll))
 	m.HandleFunc("GET /settings/deputy", a(true, c.settings))
@@ -81,6 +83,7 @@ func Register(e core.Env, d Deps) *C {
 	m.HandleFunc("POST /settings/deputy/schedules/{id}/switch", a(false, c.scheduleSwitch))
 	m.HandleFunc("POST /settings/deputy/schedules/{id}/remove", a(false, c.scheduleRemove))
 	e.Core.Live("chat", "/chat")
+	e.Core.AddPane(core.PaneDef{Label: "Deputy-owner", Path: "/chat/" + deputy.Agent, Allowed: (*core.User).CanDecide, Draw: c.drawPane})
 	e.Core.Stylesheet("chat", css)
 	e.Core.AddSection(core.SectionDef{Slot: core.SlotCardSide, Order: 30, Name: "Deputy-owner check", Draw: c.drawCheck, Fingerprint: c.checkPrint})
 	e.Core.AddBadges("deputy-check", c.badges)
@@ -89,8 +92,8 @@ func Register(e core.Env, d Deps) *C {
 
 // Templates are the screen's templates (tests render them without a database).
 func Templates() *template.Template {
-	t := template.New("").Funcs(core.Funcs()).Funcs(template.FuncMap{"sformRow": sformRow, "sformNew": sformNew})
-	for _, text := range []string{tplText, schedTplText, screenTplText, afterTplText, proposalTplText, researchTplText, runs.LineTpl} { // the last: the run page's own line template
+	t := template.New("").Funcs(core.Funcs()).Funcs(template.FuncMap{"sformRow": sformRow, "sformNew": sformNew, "row": row})
+	for _, text := range []string{tplText, threadTplText, schedTplText, screenTplText, afterTplText, proposalTplText, researchTplText, sessionTplText, runs.LineTpl} { // the last: the run page's own line template
 		t = template.Must(t.Parse(text))
 	}
 	return t
@@ -118,7 +121,7 @@ func (c *C) known(ctx context.Context, agent string) bool {
 	return err == nil && slices.Contains(as, agent)
 }
 
-// target is the agent and the chat a request names: chat 0 is the newest session. It writes the refusal itself and returns false when the request has no such agent, or the chat is
+// target is the agent and the chat a request names: chat 0 is a new session, not stored yet. It writes the refusal itself and returns false when the request has no such agent, or the chat is
 // not the user's with this agent.
 func (c *C) target(w http.ResponseWriter, r *http.Request, u *core.User) (agent string, chatID int64, ok bool) {
 	agent = r.PathValue("agent")
@@ -155,34 +158,6 @@ type PickVM struct {
 // PickAgent is one agent of the picker.
 type PickAgent struct{ Name, Recent string }
 
-// ThreadVM is the /chat/{agent} page and its htmx fragment.
-type ThreadVM struct {
-	Agent, Model, Env, Key string
-	ChatID                 int64
-	Agents                 []AgentVM   // the left column: every agent one can chat with
-	Sessions               []SessionVM // the open agent's sessions, newest first
-	Msgs                   []MsgVM
-	Pending                bool
-	Error                  string
-	Awaiting               int
-	CanCheckAll            bool
-	Proposals              []ProposalVM // held writes of an attended run, waiting for Do it or Drop
-	CanEndResearch         bool         // the chat holds a research workspace the owner may end
-}
-
-// AgentVM is one agent of the left column; On is the open one.
-type AgentVM struct {
-	Name string
-	On   bool
-}
-
-// SessionVM is one session of the open agent.
-type SessionVM struct {
-	ID          int64
-	Label, Date string
-	On          bool
-}
-
 // liveMax bounds what a turn at work draws; liveKinds are the lines worth a thread: the agent's words, its tool calls and its errors (the run page has the rest).
 const liveMax = 50
 
@@ -215,17 +190,22 @@ func (c *C) index(w http.ResponseWriter, r *http.Request, u *core.User) {
 	c.Core.Render(w, r, u, 200, core.Page{Title: "Chat", Crumbs: []core.Crumb{{Label: "Chat"}}, Body: c.render("pick", vm)})
 }
 
-// threadVM is the page of one session of the agent (chatID 0: the newest, made when there is none), with the left column.
-func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int64) (ThreadVM, error) {
-	vm := ThreadVM{Agent: agent, Key: newKey(), CanCheckAll: u.CanDecide(), ChatID: chatID}
-	// every chat runs in the system project's environment (pkg/chat Runner.Env), so that is the one named here
-	c.DB.QueryRow(ctx, `SELECT av.model||' on '||pr.name, coalesce((SELECT e.name FROM ao.envs e JOIN ao.projects p ON p.id=e.project_id WHERE p.kind='system'),'')
-		FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id JOIN ao.providers pr ON pr.id=av.provider_id WHERE a.name=$1`, agent).Scan(&vm.Model, &vm.Env)
+// threadVM is the thread of one session of the agent, with the list of sessions. chatID 0 is a new session, or with newest the newest one still open, if there is one. x starts the ids: "" on
+// the Chat page, "pane-" beside a page.
+func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int64, newest bool, x string) (ThreadVM, error) {
+	vm := ThreadVM{Agent: agent, Key: newKey(), CanCheckAll: u.CanDecide(), ChatID: chatID, X: x}
+	var model, family string
+	var offered []string
+	c.DB.QueryRow(ctx, `SELECT av.model, coalesce(av.model_family,''), `+store.OfferedModelsSQL+`
+		FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id JOIN ao.providers pr ON pr.id=av.provider_id WHERE a.name=$1`, agent).Scan(&model, &family, &offered)
+	if model != "" {
+		vm.Model = dagents.ModelLabel(model, family, offered)
+	}
 	if keys, err := c.Checks.Awaiting(ctx, false); err == nil {
 		vm.Awaiting = len(keys)
 	}
-	if vm.ChatID == 0 {
-		id, err := c.Chats.Open(ctx, agent, u.ID)
+	if vm.ChatID == 0 && newest {
+		id, err := c.Chats.Newest(ctx, agent, u.ID)
 		if err != nil {
 			return vm, err
 		}
@@ -234,7 +214,16 @@ func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int
 	if err := c.sidebar(ctx, u, &vm); err != nil {
 		return vm, err
 	}
-	ms, err := c.Chats.Messages(ctx, vm.ChatID)
+	if vm.ChatID == 0 {
+		return vm, nil
+	}
+	// the pane is drawn with every page, so it draws the end of the thread only; the Chat page draws all of it
+	last := 0
+	if x != "" {
+		last = paneMessages
+	}
+	ms, earlier, err := c.Chats.Last(ctx, vm.ChatID, last)
+	vm.Earlier = earlier
 	if err != nil {
 		return vm, err
 	}
@@ -248,7 +237,7 @@ func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int
 	}
 	vm.Proposals = c.proposalsVM(ctx, vm.ChatID)
 	vm.CanEndResearch = c.Research != nil && u.CanDecide() && c.Research.Live(ctx, vm.ChatID)
-	return vm, nil
+	return vm, c.markStop(ctx, &vm)
 }
 
 // sidebar fills the left column: the agents, and the open agent's sessions.
@@ -260,10 +249,25 @@ func (c *C) sidebar(ctx context.Context, u *core.User, vm *ThreadVM) error {
 	for _, a := range agents {
 		vm.Agents = append(vm.Agents, AgentVM{a, a == vm.Agent})
 	}
-	ss, err := c.Chats.Sessions(ctx, vm.Agent, u.ID, u.MoveRole())
-	for _, s := range ss {
-		vm.Sessions = append(vm.Sessions, SessionVM{s.ID, s.Label, s.At.UTC().Format("2006-01-02"), s.ID == vm.ChatID})
+	l, err := c.sessions(ctx, u, vm.Agent, vm.ChatID)
+	vm.List = l
+	return err
+}
+
+// markStop puts Stop beside the last message still waiting; with none waiting, a research still running gets its own line. A schedule's session has no Stop.
+func (c *C) markStop(ctx context.Context, vm *ThreadVM) error {
+	s := vm.List.Shown()
+	if s == nil || s.Schedule {
+		return nil
 	}
+	for i := len(vm.Msgs) - 1; i >= 0; i-- {
+		if vm.Msgs[i].Pending {
+			vm.Msgs[i].Stop = true
+			return nil
+		}
+	}
+	busy, err := c.Chats.Busy(ctx, vm.ChatID)
+	vm.Busy, vm.Pending = busy, vm.Pending || busy
 	return err
 }
 
@@ -272,9 +276,12 @@ func (c *C) page(w http.ResponseWriter, r *http.Request, u *core.User) {
 	if !ok {
 		return
 	}
-	vm, err := c.threadVM(r.Context(), u, agent, chatID)
+	vm, err := c.threadVM(r.Context(), u, agent, chatID, true, "")
 	if err != nil {
 		vm.Error = err.Error()
+	}
+	if agent == deputy.Agent && vm.ChatID != 0 {
+		remember(w, r, vm.ChatID) // the pane shows the session opened last, here or there
 	}
 	c.Core.Render(w, r, u, 200, Page(c.tpl, vm))
 }
@@ -293,7 +300,7 @@ func (c *C) thread(w http.ResponseWriter, r *http.Request, u *core.User) {
 	if !ok {
 		return
 	}
-	vm, err := c.threadVM(r.Context(), u, agent, chatID)
+	vm, err := c.threadVM(r.Context(), u, agent, chatID, false, prefix(r))
 	if err != nil {
 		vm.Error = err.Error()
 	}
@@ -303,34 +310,11 @@ func (c *C) thread(w http.ResponseWriter, r *http.Request, u *core.User) {
 
 // send stores the message once per send key and answers with the thread (and a fresh key for the next message).
 func (c *C) send(w http.ResponseWriter, r *http.Request, u *core.User) {
-	agent, chatID, ok := c.target(w, r, u)
+	agent, chatID, ok := c.one(w, r, u)
 	if !ok {
 		return
 	}
-	serr := c.post(w, r, u.ID, chatID)
-	vm, err := c.threadVM(r.Context(), u, agent, chatID)
-	if err != nil {
-		vm.Error = err.Error()
-	}
-	if serr != nil {
-		vm.Error = serr.Error()
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(c.render("thread", vm)))
-}
-
-// newSession starts another session with the agent and opens it.
-func (c *C) newSession(w http.ResponseWriter, r *http.Request, u *core.User) {
-	agent, _, ok := c.target(w, r, u)
-	if !ok {
-		return
-	}
-	id, err := c.Chats.New(r.Context(), agent, u.ID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, "/chat/"+agent+"/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+	c.writeThread(w, r, u, agent, chatID, c.post(w, r, u, chatID), threadDid{send: true})
 }
 
 // CheckVM is the card's "Deputy-owner check" block.
@@ -558,13 +542,8 @@ func (c *C) settings(w http.ResponseWriter, r *http.Request, u *core.User) {
 const tplText = `
 {{define "pick"}}<div class="p-3 p-md-4 mx-auto w-100" style="max-width:40rem"><div class="d-flex align-items-center gap-2 mb-3"><h1 class="h4 m-0">Who would you like to talk to?</h1>{{help "Pick an agent to chat with. Each agent keeps its own sessions; start a new one any time."}}</div><div class="list-group" id="agent-grid">{{range .Agents}}<a class="list-group-item list-group-item-action d-flex align-items-center gap-3" href="/chat/{{.Name}}" data-agent="{{.Name}}">{{av .Name "l"}}<div class="min-w-0"><div class="fw-semibold">{{.Name}}</div><div class="small text-body-secondary text-truncate">{{.Recent}}</div></div></a>{{end}}</div></div>{{end}}
 
-{{define "actions"}}{{if .Awaiting}}<span class="badge rounded-pill bg-body-secondary text-body border fw-normal chip" id="await-n" title="Cards that reached Done and have no deputy-owner check yet">{{.Awaiting}} card{{if ne .Awaiting 1}}s{{end}} await deputy check</span>{{if .CanCheckAll}}<form method="post" action="/deputy/check-all" class="chat-inline"><button class="btn btn-sm btn-outline-secondary" id="check-all">Check all</button></form>{{end}}{{end}}<a class="btn btn-sm btn-outline-secondary hm" href="/agents/{{.Agent}}/config">Agent details</a>{{end}}
+{{define "actions"}}<button type="button" class="btn btn-sm btn-outline-secondary d-md-none" id="sessions-open" data-bs-toggle="offcanvas" data-bs-target="#chat-side" aria-controls="chat-side">Sessions</button>{{if .Awaiting}}<span class="badge rounded-pill bg-body-secondary text-body border fw-normal chip" id="await-n" title="Cards that reached Done and have no deputy-owner check yet">{{.Awaiting}} card{{if ne .Awaiting 1}}s{{end}} await deputy check</span>{{if .CanCheckAll}}<form method="post" action="/deputy/check-all" class="chat-inline"><button class="btn btn-sm btn-outline-secondary" id="check-all">Check all</button></form>{{end}}{{end}}<a class="btn btn-sm btn-outline-secondary hm" href="/agents/{{.Agent}}/config">Agent details</a>{{end}}
 
-{{define "thread_page"}}<div class="chatwrap"><div class="cl" aria-label="Chats">{{range .Agents}}{{if .On}}<a class="cr on" href="/chat/{{.Name}}/{{$.ChatID}}">{{av .Name "m"}}<div class="grow" style="min-width:0"><div class="b sm">{{.Name}}</div><small>{{$.Model}}</small></div></a><div class="cs" id="sessions">{{range $.Sessions}}<a class="cs-i{{if .On}} on{{end}}" href="/chat/{{$.Agent}}/{{.ID}}"><span class="cs-l">{{.Label}}</span><small>{{.Date}}</small></a>{{end}}<form method="post" action="/chat/{{.Name}}/new" class="cs-new"><button class="btn btn-sm btn-outline-secondary" id="new-session">New session</button></form></div>{{else}}<a class="cr" href="/chat/{{.Name}}">{{av .Name "m"}}<div class="grow" style="min-width:0"><div class="b sm">{{.Name}}</div></div></a>{{end}}{{end}}</div>{{template "thread" .}}</div>{{end}}
-
-{{define "thread"}}<div class="thread" id="thread"><div class="msgs" id="msgs">{{template "msgs" .}}</div><div class="rc composer"><form class="comp" id="chat-form" hx-post="/chat/{{.Agent}}/{{.ChatID}}" hx-encoding="multipart/form-data" hx-target="#thread" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="key" value="{{.Key}}"><textarea name="text" id="chat-input" rows="2" placeholder="Message {{.Agent}}" aria-label="Message" data-enter="1"></textarea><div class="picked" id="chat-picked" aria-live="polite"></div><div class="cf"><span class="xs mu hm">{{.Model}}{{if .Env}}, {{.Env}}{{end}}</span><span class="grow"></span><label class="ic" title="Attach pictures: choose files, or paste a screenshot" aria-label="Attach pictures">{{ic "clip"}}<input type="file" name="file" id="attach-file" class="fileinp" multiple accept="image/png,image/jpeg,image/webp,image/gif" data-pick="#chat-picked"></label><button class="send" aria-label="Send">{{ic "up"}}</button></div></form></div></div>{{end}}
-
-{{define "msgs"}}<div class="rc msgl" id="msgl"{{if .Pending}} hx-get="/chat/{{.Agent}}/{{.ChatID}}/thread" hx-trigger="every 2s" hx-target="#msgs" hx-swap="innerHTML"{{end}}>{{if .Error}}<div class="sm"><span class="badge spill warn">{{.Error}}</span></div>{{end}}{{if not .Msgs}}<div class="empty">No messages yet. Ask {{.Agent}} anything.</div>{{end}}{{range .Msgs}}{{if eq .Role "user"}}{{if .Body}}<div class="mu-b">{{.Body}}</div>{{end}}{{if .Pics}}<div class="pics">{{range .Pics}}<a class="pic" href="{{.Href}}" target="_blank" rel="noopener"><img src="{{.Href}}" alt="{{.Name}}" loading="lazy"></a>{{end}}</div>{{end}}{{if .Pending}}<div class="xs mu chat-wait">{{st "running" 12}} {{$.Agent}} is working on it{{if .RunID}} · <a class="link" href="/runs/{{.RunID}}">run R-{{.RunID}}</a>{{end}}</div>{{if .Lines}}<div class="logb chat-live" id="chat-live">{{range .Lines}}{{template "log_line" .}}{{end}}</div>{{end}}{{end}}{{else if eq .Role "agent"}}<div class="ma">{{range .Paras}}<p>{{.}}</p>{{end}}{{if .RunID}}<a class="xs link chat-run" href="/runs/{{.RunID}}">Run R-{{.RunID}}: log and tool calls</a>{{end}}</div>{{else if .Research}}{{template "research_line" .}}{{else}}<div class="sm"><span class="badge spill warn">{{.Body}}</span>{{if .RunID}} <a class="xs link" href="/runs/{{.RunID}}">Run R-{{.RunID}}</a>{{end}}</div>{{end}}{{end}}{{template "proposals" .}}{{template "research_end" .}}</div>{{end}}
 
 {{define "check"}}<div class="sec" id="deputy-check"><h3>Deputy-owner check</h3>{{if .Verdict}}<div class="row"><span class="badge spill {{.Pill}}" id="check-verdict" data-verdict="{{.Verdict}}">{{.VerdictText}}</span>{{if .Recorded}}<span class="xs mu">{{.Recorded}}{{if gt .Attempt 1}} · attempt {{.Attempt}}{{end}}{{if .FromChat}} · from chat{{end}}</span>{{end}}</div>{{if .Summary}}<div class="sm chat-sum">{{.Summary}}</div>{{end}}{{if .EvidenceLines}}<div class="xs mu chat-ev">{{range $i, $l := .EvidenceLines}}{{if $i}}<br>{{end}}{{$l}}{{end}}</div>{{end}}{{else if .Claim}}<div class="sm" id="check-pending">{{st "running" 12}} The deputy-owner recorded pass: pending, not a verdict yet. It is stored as pass once the proxy log shows the check run's request to the site.</div>{{else if .RunID}}<div class="sm">{{if or (eq .RunStatus "starting") (eq .RunStatus "running")}}{{st "running" 12}} The deputy-owner is checking.{{else}}No verdict yet; the check run ended {{.RunStatus}}.{{end}}</div>{{else if .Off}}<div class="sm mu" id="check-env-off">{{.Off}}.</div>{{else if and .Started .Unattended}}<div class="sm mu" id="check-queued">Queued: it starts when a check slot is free (at most two run at once).</div>{{else if .Started}}<div class="sm mu" id="check-queued">Queued; unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so it waits for Check now.</div>{{else if .Unattended}}<div class="sm mu">The deputy-owner checks this card shortly, or when the owner asks (Check all) if it was done before the checks were installed.</div>{{else}}<div class="sm mu" id="check-off">Unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so this card waits for Check now.</div>{{end}}{{if .RunID}}<a class="xs link" href="/runs/{{.RunID}}">Run R-{{.RunID}}: what it opened and read</a>{{end}}{{if and .CanAct .Done (not .Off) (ne .Verdict "pass") (or (not .Started) .Verdict (and (not .RunID) (not .Unattended)))}}<form method="post" action="/deputy/check/{{.Key}}"><button class="btn btn-sm btn-outline-secondary" id="check-now">{{if .Verdict}}Check again{{else}}Check now{{end}}</button></form>{{end}}</div>{{end}}
 

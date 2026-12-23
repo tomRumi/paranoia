@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"agent_orchestrator/pkg/contract"
@@ -24,9 +25,11 @@ const (
 	KindToolServer  = "tool_server"
 	KindSkillSource = "skill_source"
 	KindSetting     = "setting"
-	KindCard        = "card"   // Name is the card key (PARA-3); the policy finds its project
-	KindDeploy      = "deploy" // Update Paranoia
+	KindCard        = "card"      // Name is the card key (PARA-3); the policy finds its project
+	KindDeploy      = "deploy"    // Update Paranoia
+	KindMove        = "card_move" // Name is the card key; any card but the system project's, where it may go is the workflow's
 	KindCodeHost    = "code_host"
+	KindSkill       = "skill" // Name is a local skill's
 )
 
 // Target is what an action's input aims at: a kind, a name, and the slug of the project it belongs to ("" for a global one). An environment is named by its project, or by its name (the
@@ -88,6 +91,12 @@ func PolicyOf(s Services) Policy {
 		switch t.Kind {
 		case KindCard:
 			return keepsCard(ctx, s, t.Name)
+		case KindMove:
+			project, err := s.Moves.CardProject(ctx, t.Name)
+			if err != nil {
+				return err
+			}
+			return keepsSystemProject(ctx, s, Target{Kind: KindProject, Project: project})
 		case KindAgent:
 			if t.Name == DeputyAgent {
 				return keep("the agent " + DeputyAgent)
@@ -105,6 +114,8 @@ func PolicyOf(s Services) Policy {
 			}
 		case KindProvider, KindSkillSource:
 			return keepsWhatDeputyRunsWith(ctx, s, t)
+		case KindSkill:
+			return keepsDeputysSkills(ctx, s, t.Name)
 		case KindToolServer:
 			if t.Owned {
 				return keep("a seeded tool server, one an agent owns or one for every run")
@@ -162,6 +173,41 @@ func keepsWhatDeputyRunsWith(ctx context.Context, s Services, t Target) error {
 	return nil
 }
 
+// keepsDeputysSkills keeps the local skills the deputy-owner is given: its own list's, the system project environment's, and, while the source local gives every run all its
+// skills, every local one (a new one too). It fails closed: a read that fails for any reason but "missing" refuses.
+func keepsDeputysSkills(ctx context.Context, s Services, name string) error {
+	given := "the skill " + name + ", which the deputy-owner is given,"
+	v, _, err := s.Agents.Agent(ctx, DeputyAgent)
+	if err != nil && !isMissing(err) {
+		return err
+	}
+	// a list names a local skill as "x" or as "local/x" (ParseSkillName)
+	listed := func(list []string) bool {
+		return slices.ContainsFunc(list, func(l string) bool {
+			source, skill, err := integrations.ParseSkillName(l)
+			return err == nil && source == integrations.LocalSource && skill == name
+		})
+	}
+	if listed(v.Skills) {
+		return keep(given)
+	}
+	env, err := s.Environments.Find(ctx, envsvc.Ref{System: true})
+	if err != nil {
+		return err
+	}
+	if listed(env.Skills) {
+		return keep(given)
+	}
+	local, err := s.SkillSources.Get(ctx, integrations.LocalSource)
+	if err != nil {
+		return err
+	}
+	if local.Source.AllSkills {
+		return contract.Refuse(403, `refused: the skill source local has "Every run gets all its skills" on, so every local skill is one the deputy-owner is given, and it does not change what it runs on. The owner turns that off at /integrations/skills, or saves the skill at /integrations/skills/local.`)
+	}
+	return nil
+}
+
 // keepsSystemProject is the one rule for the system project: a target in it is refused, whatever its kind (its goals are the deputy-owner's own role text). The project is the target's, or
 // for a workflow the one that owns it; the system project is found by its kind, never by a name. An environment is judged by its own lookup, which carries the project's kind.
 func keepsSystemProject(ctx context.Context, s Services, t Target) error {
@@ -197,8 +243,8 @@ func isMissing(err error) bool {
 	return errors.As(err, &ref) && ref.Code == 404
 }
 
-// keepsCard judges a card a triage aims at: it must be waiting in a Backlog, and that project must not be the system project. A card in a stage, running or blocked is the workflow's, and
-// the decisions on it (a gate, a move into a stage) are not the deputy-owner's.
+// keepsCard judges a card a triage aims at: it must be waiting in a Backlog, and that project must not be the system project. A card in a stage, running or blocked is the workflow's: it is
+// moved (moves.go), not edited.
 func keepsCard(ctx context.Context, s Services, key string) error {
 	project, err := s.Cards.BacklogProject(ctx, key)
 	if err != nil {

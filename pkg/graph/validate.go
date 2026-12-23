@@ -76,7 +76,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 	}
 	hasConnector := false
 	for _, n := range g.Nodes {
-		if n.Type == Connector {
+		if n.Type == Connector && n.Cfg.Action == "publish" {
 			hasConnector = true
 		}
 	}
@@ -163,7 +163,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 				bad(Finding{Node: n.ID}, "%s: an rw step on the target needs restore_point because the graph has a connector", n.ID)
 			}
 		case Connector:
-			if c.Action != "publish" {
+			if c.Action != "publish" && c.Action != "checks" {
 				bad(Finding{Node: n.ID}, "%s: connector action %q is not known", n.ID, c.Action)
 			}
 		}

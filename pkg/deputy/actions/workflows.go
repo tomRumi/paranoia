@@ -10,7 +10,7 @@ import (
 )
 
 func workflowActions(s Services) []Action {
-	return append(workflowReads(s), workflowSaves(s)...)
+	return append(workflowReads(s), widenedSaves(s, workflowSaves(s))...)
 }
 
 func workflowReads(s Services) []Action {
@@ -44,8 +44,9 @@ func workflowReads(s Services) []Action {
 
 func workflowSaves(s Services) []Action {
 	const c = "workflows"
+	const held = " A change that gives the deputy-owner a new move, or takes a gate from the owner, waits for the owner's Do it."
 	return []Action{
-		act(c+"_save", c, "workflows.Save", "Save a workflow's graph as its next version. The graph replaces the whole graph: what it leaves out is gone from the new version (read it first with workflows_get and edit that). base is the version id the graph was read at (0 for a new workflow); a save over a newer version is refused.",
+		act(c+"_save", c, "workflows.Save", "Save a workflow's graph as its next version. The graph replaces the whole graph: what it leaves out is gone from the new version (read it first with workflows_get and edit that). base is the version id the graph was read at (0 for a new workflow); a save over a newer version is refused."+held,
 			`{"type":"object","properties":{"slug":{"type":"string"},"base":{"type":"integer"},"note":{"type":"string"},"graph":{"type":"object","description":"the workflow graph: schema, implicit, nodes, edges, moves"}},"required":["slug","graph"]}`,
 			func(in struct {
 				Slug  string
@@ -62,7 +63,7 @@ func workflowSaves(s Services) []Action {
 					return Done{Summary: fmt.Sprintf("saved workflow %s as version %d", in.Slug, v), Path: "/workflows/" + in.Slug}, err
 				}
 			}),
-		act(c+"_save_moves", c, "workflows.SaveMoves", "Set which move targets a role may use in a workflow (the roles' move table), as its next version. ticked replaces the role's whole list: a target left out is cleared (the current list is in the graph's moves, workflows_get).",
+		act(c+"_save_moves", c, "workflows.SaveMoves", "Set which move targets a role may use in a workflow (the roles' move table), as its next version. ticked replaces the role's whole list: a target left out is cleared (the current list is in the graph's moves, workflows_get)."+held,
 			`{"type":"object","properties":{"slug":{"type":"string"},"base":{"type":"integer"},"role":{"type":"string"},"ticked":{"type":"array","items":{"type":"string"}}},"required":["slug","base","role","ticked"]}`,
 			func(in struct {
 				Slug   string
@@ -75,7 +76,7 @@ func workflowSaves(s Services) []Action {
 					return Done{Summary: fmt.Sprintf("saved the moves of %s in workflow %s as version %d", in.Role, in.Slug, v), Path: "/workflows/" + in.Slug}, err
 				}
 			}),
-		act(c+"_restore", c, "workflows.Restore", "Restore an earlier version of a workflow as its next version (n is the version number to copy; the current graph is replaced by it).",
+		act(c+"_restore", c, "workflows.Restore", "Restore an earlier version of a workflow as its next version (n is the version number to copy; the current graph is replaced by it)."+held,
 			`{"type":"object","properties":{"slug":{"type":"string"},"base":{"type":"integer"},"n":{"type":"integer"}},"required":["slug","base","n"]}`,
 			func(in struct {
 				Slug string
@@ -87,7 +88,7 @@ func workflowSaves(s Services) []Action {
 					return Done{Summary: fmt.Sprintf("restored version %d of workflow %s as version %d", in.N, in.Slug, v), Path: "/workflows/" + in.Slug}, err
 				}
 			}),
-		act(c+"_update_from_template", c, "workflows.UpdateFromTemplate", "Bring a project's workflow to a newer version of its template (pick names the template version to take); the project's graph is replaced by the template's.",
+		act(c+"_update_from_template", c, "workflows.UpdateFromTemplate", "Bring a project's workflow to a newer version of its template (pick names the template version to take); the project's graph is replaced by the template's."+held,
 			`{"type":"object","properties":{"project":{"type":"string"},"pick":{"type":"string"},"base":{"type":"integer"},"template_base":{"type":"integer"}},"required":["project","pick","base","template_base"]}`,
 			func(in struct {
 				Project, Pick string

@@ -55,6 +55,7 @@ func (a *agent) Inspect(context.Context, string) (contract.ContainerState, error
 	}
 	return contract.ContainerState{Exists: true, Status: "exited"}, nil
 }
+func (a *agent) Stop(context.Context, string, time.Duration) error           { return nil }
 func (a *agent) Remove(context.Context, string) error                        { return nil }
 func (a *agent) Inventory(context.Context) ([]contract.ContainerInfo, error) { return nil, nil }
 
@@ -828,5 +829,25 @@ func TestAFilesCheckPassesWhenACardRunAfterThePublishRecordedNoChange(t *testing
 	f.exec(t, `INSERT INTO ao.evidence(card_id, run_id, kind, title, body, created_by, created_at) SELECT card_id, id, 'branch_diff', 'changed files', 'The card''s branch card/X changes no file against main.', (SELECT id FROM ao.actors WHERE name='system'), now()+interval '2 seconds' FROM ao.runs WHERE run_key='live:41'`)
 	if v, sum := f.passFor(t); v != "pass" {
 		t.Fatalf("a published change followed by a Live-check run's empty record: %s %q", v, sum)
+	}
+}
+
+func TestAChecksHistoryRowHoldsItsWholeSummary(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	key := f.key()
+	summary := strings.Repeat("the number is old; ", 40) + "END-check"
+	f.agent.onStart = func(sp contract.WakeSpec) {
+		if _, err := f.tools.Call(ctx, f.runOf(sp.RunKey), "record_check", `{"card":"`+key+`","verdict":"fail","summary":"`+summary+`","evidence":"GET / 200"}`); err != nil {
+			t.Error(err)
+		}
+		f.submit(sp, "fail")
+	}
+	f.checks.Tick(ctx)
+	f.checks.Wait()
+	var n int
+	f.pool.QueryRow(ctx, `SELECT count(*) FROM ao.history WHERE action LIKE 'deputy.%' AND summary LIKE '%END-check'`).Scan(&n)
+	if n != 1 {
+		t.Errorf("the check's history row does not hold the whole summary")
 	}
 }

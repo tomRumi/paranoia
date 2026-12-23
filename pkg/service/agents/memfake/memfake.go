@@ -256,15 +256,20 @@ func (a agentRepo) Create(_ context.Context, name, summary, role string) (int64,
 	return 1_000_000 + a.st.made, nil // ids of created agents do not meet the ones AddAgent gives
 }
 
-func (a agentRepo) List(context.Context) ([]agents.Summary, error) {
+func (a agentRepo) List(ctx context.Context) ([]agents.Summary, error) {
 	var out []agents.Summary
 	for n, vs := range a.st.agents {
 		if v := vs[len(vs)-1]; !a.st.archived[n] {
-			out = append(out, agents.Summary{Name: n, RoleSummary: a.st.summary[n], MoveRole: a.st.role[n], Provider: v.Provider, Model: v.Model, Harness: v.Harness, Version: v.Version})
+			out = append(out, agents.Summary{Name: n, RoleSummary: a.st.summary[n], MoveRole: a.st.role[n], Provider: v.Provider, Model: v.Model, Harness: v.Harness, Version: v.Version, ModelFamily: v.ModelFamily, Label: v.Model, TokenExposed: v.AcceptTokenExposure && a.tokenInContainer(ctx, v.ProviderID)})
 		}
 	}
 	slices.SortFunc(out, func(x, y agents.Summary) int { return strings.Compare(x.Name, y.Name) })
 	return out, nil
+}
+
+func (a agentRepo) tokenInContainer(ctx context.Context, providerID int64) bool {
+	p, ok, _ := a.ProviderByID(ctx, providerID)
+	return ok && integrations.TokenInContainer(integrations.AuthKind(p.Auth))
 }
 
 func (a agentRepo) MoveRoleOf(_ context.Context, name string) (string, error) {
@@ -314,6 +319,8 @@ func (a agentRepo) EnabledProviders(context.Context) ([]agents.Provider, error) 
 	slices.SortFunc(out, func(x, y agents.Provider) int { return strings.Compare(x.Name, y.Name) })
 	return out, nil
 }
+
+func (a agentRepo) ChatEnv(context.Context) (string, error) { return "", nil }
 
 func (a agentRepo) EnabledModels(_ context.Context, provider string) ([]string, error) {
 	out := slices.Clone(a.st.models[provider])

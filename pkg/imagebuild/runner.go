@@ -270,10 +270,11 @@ func (r *Runner) Reconcile(ctx context.Context) {
 	}
 	rows.Close()
 	for _, b := range rs {
-		raw, err := os.ReadFile(filepath.Join(r.dir(b.id), "status"))
 		if !r.unitEnded(ctx, b.id) {
 			continue // only a unit that ran and ended is ended: running, starting, stopping, not started yet, an unknown answer or no answer all mean "look again later"
 		}
+		// the status is the unit's last write (unitArgs), so it is final only once the unit has ended: read it after that answer, never before (a build that ends between the two would look killed)
+		raw, err := os.ReadFile(filepath.Join(r.dir(b.id), "status"))
 		r.cleanup(ctx, b.id)
 		switch code := strings.TrimSpace(string(raw)); {
 		case err != nil: // the unit ended (it ran: its row was committed after systemd-run) and wrote no status: a time limit, a kill, a SIGTERM, a reboot

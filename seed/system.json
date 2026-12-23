@@ -1,4 +1,5 @@
 {
+ "goals": "Keep this installation of the app working and its work honest.\n- A finding becomes a card in the Backlog of the project it belongs to.\n- A Done card is checked against its acceptance criteria.\n- The deputy-owner proposes; the owner decides.",
  "system_env": "deputy-ops",
  "envs": [
   {
@@ -64,6 +65,7 @@
     "tools": {
      "list_cards": "read",
      "get_card": "read",
+     "get_change": "read",
      "get_health": "read",
      "get_ci": "read",
      "read_journal": "read",

@@ -60,7 +60,7 @@ func (c *C) decide(w http.ResponseWriter, r *http.Request, u *core.User, do func
 		return
 	}
 	derr := do(r.Context(), id, chatID)
-	vm, err := c.threadVM(r.Context(), u, agent, chatID)
+	vm, err := c.threadVM(r.Context(), u, agent, chatID, false, prefix(r))
 	if err != nil {
 		vm.Error = err.Error()
 	}
@@ -72,5 +72,5 @@ func (c *C) decide(w http.ResponseWriter, r *http.Request, u *core.User, do func
 }
 
 const proposalTplText = `
-{{define "proposals"}}{{range .Proposals}}<div class="sm chat-proposal" id="proposal-{{.ID}}" data-proposal="{{.ID}}"><div class="xs mu">Proposed by {{$.Agent}}, waiting for you: {{.Where}}</div><details class="chat-prop-args" open><summary class="xs mu">What Do it would do, in full</summary><pre class="small mb-1">{{.Line}}</pre></details><form class="chat-inline" hx-post="/chat/{{$.Agent}}/{{$.ChatID}}/proposals/{{.ID}}/do" hx-target="#msgs" hx-swap="innerHTML"><button class="btn btn-sm btn-primary" id="proposal-do-{{.ID}}">Do it</button></form> <form class="chat-inline" hx-post="/chat/{{$.Agent}}/{{$.ChatID}}/proposals/{{.ID}}/drop" hx-target="#msgs" hx-swap="innerHTML"><button class="btn btn-sm btn-outline-secondary" id="proposal-drop-{{.ID}}">Drop</button></form></div>{{end}}{{end}}
+{{define "proposals"}}{{range .Proposals}}<div class="sm chat-proposal" id="{{$.X}}proposal-{{.ID}}" data-proposal="{{.ID}}"><div class="xs mu">Proposed by {{$.Agent}}, waiting for you: {{.Where}}</div><details class="chat-prop-args" open><summary class="xs mu">What Do it would do, in full</summary><pre class="small mb-1">{{.Line}}</pre></details><form class="chat-inline" hx-post="/chat/{{$.Agent}}/{{$.ChatID}}/proposals/{{.ID}}/do" hx-target="#{{$.X}}msgs" hx-swap="innerHTML"><button class="btn btn-sm btn-primary" id="{{$.X}}proposal-do-{{.ID}}">Do it</button></form> <form class="chat-inline" hx-post="/chat/{{$.Agent}}/{{$.ChatID}}/proposals/{{.ID}}/drop" hx-target="#{{$.X}}msgs" hx-swap="innerHTML"><button class="btn btn-sm btn-outline-secondary" id="{{$.X}}proposal-drop-{{.ID}}">Drop</button></form></div>{{end}}{{end}}
 `

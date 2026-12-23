@@ -6,16 +6,11 @@ package setup
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
 
-	"agent_orchestrator/pkg/contract"
 	domain "agent_orchestrator/pkg/domain/integrations"
 	svc "agent_orchestrator/pkg/service/integrations"
-	"agent_orchestrator/pkg/skills"
+	"agent_orchestrator/pkg/store"
 	"agent_orchestrator/web/core"
 )
 
@@ -25,19 +20,6 @@ const noSkillsStore = "This instance has no skills store (AO_SKILLS_DIR is not s
 func skillCrumbs(name string) []core.Crumb {
 	local := svc.SkillSourceHref(domain.LocalSource)
 	return []core.Crumb{{Label: "Resources"}, {Label: "Skills", Href: "/integrations/skills"}, {Label: domain.LocalSource, Href: local}, {Label: name}}
-}
-
-// skillText is the skill's SKILL.md on main's head ("" and false when main does not hold it).
-func (s *S) skillText(ctx context.Context, name string) (string, bool, error) {
-	dir, _, err := s.Skills.Mount(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	if _, _, err := skills.Describe(dir, name); err != nil {
-		return "", false, nil
-	}
-	b, err := os.ReadFile(filepath.Join(dir, name, "SKILL.md"))
-	return string(b), err == nil, err
 }
 
 // skillVersions numbers the commits that changed the skill from the oldest (version 1) on, newest first, in the rows the versions box draws.
@@ -63,7 +45,7 @@ func (s *S) showSkill(w http.ResponseWriter, r *http.Request, u *core.User, stat
 		http.Error(w, noSkillsStore, http.StatusNotFound)
 		return
 	}
-	text, found, err := s.skillText(r.Context(), name)
+	text, found, err := s.Skills.Text(r.Context(), name)
 	if err != nil {
 		http.Error(w, "the skills repository cannot be read: "+err.Error(), 503)
 		return
@@ -94,28 +76,7 @@ func (s *S) skillSave(w http.ResponseWriter, r *http.Request, u *core.User) {
 }
 
 func (s *S) saveSkill(ctx context.Context, name string, u *core.User, text string) (int, error) {
-	text = strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")) + "\n"
-	if strings.TrimSpace(text) == "" {
-		return 0, contract.Refuse(422, "A skill's SKILL.md cannot be empty: a run told about the skill would find nothing to read.")
-	}
-	old, found, err := s.skillText(ctx, name)
-	if err != nil {
-		return 0, err
-	}
-	if !found {
-		return 0, contract.Refuse(404, "There is no skill %q on the skills repository's main.", name)
-	}
-	if strings.TrimSpace(old) == strings.TrimSpace(text) {
-		ver, _ := s.skillVersions(ctx, name)
-		return 0, contract.Refuse(422, "Nothing changed: this is version %d.", ver)
-	}
-	commit, err := s.Skills.Save(ctx, name, text, u.Login)
-	if err != nil {
-		return 0, err
-	}
-	ver, _ := s.skillVersions(ctx, name)
-	if _, err := s.DB.Exec(ctx, `INSERT INTO ao.history(actor_id,kind,action,summary) VALUES ($1,'config','skill.saved',$2)`, u.ID, fmt.Sprintf("skill %s saved (version %d, commit %s)", name, ver, commit[:min(12, len(commit))])); err != nil {
-		return 0, err
-	}
-	return ver, nil
+	local := &svc.LocalSkills{UoW: store.UnitOfWork{DB: s.DB}, Store: s.Skills}
+	saved, err := local.Save(ctx, u.ID, u.Login, name, text, svc.SkillEdit)
+	return saved.Version, err
 }

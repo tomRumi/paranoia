@@ -27,6 +27,7 @@ type WorkflowsAPI interface {
 	Restore(ctx context.Context, by contract.ActorID, slug string, base int64, n int) (int, error)
 	UpdateFromTemplate(ctx context.Context, by contract.ActorID, project, pick string, base, tbase int64) (int, string, error)
 	New(ctx context.Context, by contract.ActorID, slug, name, from string) (string, error)
+	VersionGraph(ctx context.Context, slug string, n int) (*graph.Graph, error)
 }
 
 // AgentsAPI is the part of the Agents service the registry may call.
@@ -86,10 +87,18 @@ type ToolServersAPI interface {
 
 // SkillSourcesAPI is the part of the SkillSources service the registry may call.
 type SkillSourcesAPI interface {
+	List(ctx context.Context) ([]svc.SourceListing, error)
+	Get(ctx context.Context, name string) (svc.SourceListing, error) // the policy reads local's switch
+	Skill(ctx context.Context, source, name string) (integrations.Skill, string, error)
 	Add(ctx context.Context, by int64, name, url, ref, cred string) (svc.SourceAdded, error)
 	Fetch(ctx context.Context, name string) (integrations.Check, error)
 	Probe(ctx context.Context, name string) (integrations.Check, error)
 	Remove(ctx context.Context, by int64, name string) error
+}
+
+// LocalSkillsAPI is the part of the LocalSkills service the registry may call: the save of the Skills page.
+type LocalSkillsAPI interface {
+	Save(ctx context.Context, by int64, who, name, text string, write svc.SkillWrite) (svc.SavedSkill, error)
 }
 
 // CardsAPI is the part of the board's card writes the triage actions may call (store.Cards): the same writes the card page and the board make. BacklogProject is read by the policy only
@@ -99,6 +108,19 @@ type CardsAPI interface {
 	EditBacklog(ctx context.Context, key, title, body string, by contract.ActorID) error
 	SetPriorityBacklog(ctx context.Context, key, prio string, by contract.ActorID) error
 	SetList(ctx context.Context, key, list string, by contract.ActorID, role string) error
+	AddBacklogCriteria(ctx context.Context, key string, texts []string, by contract.ActorID) ([]string, error)
+	EditBacklogCriterion(ctx context.Context, key, id, text string, by contract.ActorID) error
+	DeleteBacklogCriterion(ctx context.Context, key, id string, by contract.ActorID) error
+}
+
+// MovesAPI is the engine's move and re-run as the deputy-owner sends them (pkg/deputy/moves): the engine holds each to the workflow's "Who may move what" table. CardProject is read by
+// the policy only.
+type MovesAPI interface {
+	CardProject(ctx context.Context, key string) (string, error)
+	Move(ctx context.Context, by contract.ActorID, key, stage, reason string) (string, error)
+	Block(ctx context.Context, by contract.ActorID, key, reason string) (string, error)
+	Unblock(ctx context.Context, by contract.ActorID, key, reason string) (string, error)
+	Rerun(ctx context.Context, by contract.ActorID, key, reason string) (string, error)
 }
 
 // NewProject is the New project dialog's input.
@@ -158,7 +180,9 @@ type Services struct {
 	Providers    ProvidersAPI
 	ToolServers  ToolServersAPI
 	SkillSources SkillSourcesAPI
+	Skills       LocalSkillsAPI
 	Cards        CardsAPI
+	Moves        MovesAPI
 	Provision    ProvisionAPI
 	CodeHosts    CodeHostsAPI
 	Images       ImagesAPI

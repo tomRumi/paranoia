@@ -5,6 +5,7 @@
 // Checks (each a finding, never a throw):
 //   overflow  the shared measure of ci/pw/t_overflow.js at 1440x900 and 390x844: the page or main pane scrolls sideways, an element's content runs past its box, text is crushed
 //             (a word broken inside, one word a line), a control is cut off in a sideways strip
+//   readable  the shared measure of ci/pw/readable.js at both widths, light and dark: text under 13 px, or too faint against what it sits on
 //   console   console.error messages and uncaught page errors since the last check (with the URL they happened on)
 //   links     every same-origin a[href], link[href], img[src] and script[src] of the page, each URL fetched once per run (HEAD, then GET when HEAD is refused) with the page's
 //             cookies: a status of 400 or more is broken. Event streams (/stream, /events) and /logout are not fetched.
@@ -23,6 +24,7 @@ const SKIP_LINK = /\/(stream|events|logout)(\?|$)/;
 // The measuring is the shared measure of ci/pw/t_overflow.js (one set of rules and exemptions: the sideways strips, the workflow canvas, text that does not wrap...). It runs in
 // the page and returns [{el, px, kind, text}]; at most MAX_FOUND are kept per width and per page, the rest are counted.
 const overflowIn = require('../../pw/t_overflow.js').measure;
+const readable = require('../../pw/readable.js');
 const MAX_FOUND = 8;
 const capped = os => os.length > MAX_FOUND ? [...os.slice(0, MAX_FOUND), { el: `${os.length - MAX_FOUND} more`, px: 0, kind: 'not listed', text: '' }] : os;
 
@@ -39,6 +41,7 @@ function stateIn() {
 // finding lists what is wrong on one audited page, in words
 const finding = rec => [
   ...Object.entries(rec.overflow).flatMap(([w, os]) => os.map(o => `${w}px: ${o.el} ${o.kind}${o.px ? ` by ${o.px}px` : ''}${o.text ? ` (${o.text})` : ''}`)),
+  ...Object.entries(rec.readable || {}).flatMap(([at, fs]) => fs.map(f => `${at}: ${readable.fmt(f)}`)),
   ...rec.console.map(e => `console: ${e.text} (on ${new URL(e.url).pathname})`),
   ...rec.broken.map(b => `broken link: ${b.url} (${b.status})`),
 ];
@@ -94,7 +97,7 @@ function attach(page, { outDir, prefix = 'ux', base = 'light', measure = overflo
     }
     done.add(key); states.set(urlPath, seen + 1);
     const vp = page.viewportSize() || { width: WIDTHS[0][0], height: WIDTHS[0][1] };
-    const rec = { n: ++n, path: urlPath, state: hash, query: u.search, label, title: await page.title().catch(() => ''), overflow: {}, console: [], broken: [], shots: [] };
+    const rec = { n: ++n, path: urlPath, state: hash, query: u.search, label, title: await page.title().catch(() => ''), overflow: {}, readable: {}, console: [], broken: [], shots: [] };
     const slug = (urlPath.replace(/^\/|\/$/g, '').replace(/[^a-z0-9]+/gi, '-') || 'home').slice(0, 60);
     try {
       for (const [w, h] of WIDTHS) {
@@ -103,6 +106,7 @@ function attach(page, { outDir, prefix = 'ux', base = 'light', measure = overflo
           await page.emulateMedia({ colorScheme: scheme });
           await page.waitForTimeout(150);
           if (scheme === SCHEMES[0]) rec.overflow[w] = capped(await page.evaluate(measure));
+          rec.readable[`${w}px ${scheme}`] = (await page.evaluate(readable.measure, readable.RULES)).slice(0, MAX_FOUND);
           const hgt = Math.min(MAX_H, await page.evaluate(() => document.documentElement.scrollHeight));
           const shot = `${prefix}-${String(rec.n).padStart(2, '0')}-${slug}-${w}-${scheme}.png`;
           await page.screenshot({ path: path.join(outDir, shot), fullPage: true, clip: { x: 0, y: 0, width: w, height: Math.max(hgt, h) } });

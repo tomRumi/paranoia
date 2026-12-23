@@ -20,7 +20,7 @@ const CodeEvidenceKind = "evidence_kind"
 // CodeGoals: the project has no goals written; a run needs them (pkg/ready project_goals_empty), a settings save does not. Fixed in the project's settings, field goals.
 const CodeGoals = "goals"
 
-// GoalsGapText is the one sentence of a project having no goals written: the turn-on, the project and plan pages (pkg/wfbind GoalsGap) and the readiness of a run (pkg/ready) all say it.
+// GoalsGapText is the one sentence of a project having no goals written: the turn-on, the project and plan pages (pkg/wfbind GoalsGap) and the readiness of a project's run (pkg/ready) all say it; a run with no project names the system project's page instead.
 const GoalsGapText = "The project has no goals written, so no run starts. Agents work for the goals: write them under Goals in the project's settings."
 
 // SplitRetired splits findings into those a version that is already stored must not have (every one but Retired) and the retired ones. A restore (pkg/seed Import of an export) writes the owner's versions as they

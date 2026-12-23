@@ -60,7 +60,7 @@ func (c CredentialClass) Words() string {
 	case ClassTool:
 		return "Paranoia adds it to calls to a tool or code host. Agents never see it."
 	case ClassProviderKey:
-		return "Handed to the agent's container when a run starts. The agent can read it."
+		return "A model provider's sign-in. An API key stays with Paranoia's broker and the agent's container gets a placeholder. A subscription token is handed to the container, where the agent can read it."
 	case ClassFile:
 		return "A file at /run/secrets/NAME in every run of the project. The agent and its tools can read it."
 	case ClassManaged:

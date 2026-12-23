@@ -11,6 +11,7 @@ type Node struct {
 	Retries                  int
 	On                       string // condition
 	Values                   []string
+	Action                   string // connector
 }
 
 // Edge is an edge as the model reads it.
@@ -24,7 +25,7 @@ type Edge struct {
 func (g *Graph) N(id string) (Node, bool) {
 	for _, n := range g.Nodes {
 		if n.ID == id {
-			return Node{ID: n.ID, Type: n.Type, Key: n.Cfg.Key, Kind: n.Cfg.Kind, Name: n.Cfg.Name, Gate: n.Cfg.Gate, Approver: n.Cfg.Approver, Agent: n.Cfg.Agent, Mode: n.Cfg.Mode, Consumes: n.Cfg.Consumes, WIP: n.Cfg.WIP, Retries: n.Cfg.Retries}, true
+			return Node{ID: n.ID, Type: n.Type, Key: n.Cfg.Key, Kind: n.Cfg.Kind, Name: n.Cfg.Name, Gate: n.Cfg.Gate, Approver: n.Cfg.Approver, Agent: n.Cfg.Agent, Mode: n.Cfg.Mode, Consumes: n.Cfg.Consumes, WIP: n.Cfg.WIP, Retries: n.Cfg.Retries, Action: n.Cfg.Action}, true
 		}
 	}
 	return Node{}, false

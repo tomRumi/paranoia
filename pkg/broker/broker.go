@@ -34,6 +34,8 @@ type Broker struct {
 	Log    *log.Logger
 	// Poll is the safety poll of the live runs (design 2.3: NOTIFY and every 5 s). Zero: 5 s.
 	Poll time.Duration
+	// CallLimit bounds one call to a tool server. Zero: from the Limits page (callLimit); a test sets a short one.
+	CallLimit time.Duration
 	// UpstreamTLS is the TLS configuration of the connections to target servers (nil: the system's roots). Tests give it the certificate of their own server.
 	UpstreamTLS *tls.Config
 	// ModelPrivateOK lets the model route (modelproxy.go) dial a private or loopback address and use plain http: a test's own provider. Production leaves it false: https only, and a
@@ -261,9 +263,11 @@ func (b *Broker) Served() []string {
 // --- tool_calls: intent first
 
 // logSent writes the row BEFORE the call is forwarded, so a broker that dies in the middle leaves a row that says `sent` (and becomes `unknown` at the next start).
+// A run whose session was deleted gets no row, so its call is not made.
 func (lr *liveRun) logSent(ctx context.Context, q Querier, server, tool, class string, args json.RawMessage) (int64, error) {
 	var id int64
-	err := q.QueryRow(ctx, `INSERT INTO ao.tool_calls(run_id, server, tool, class, allowed, status, args_redacted) VALUES ($1,$2,$3,$4,true,'sent',$5) RETURNING id`,
+	err := q.QueryRow(ctx, `INSERT INTO ao.tool_calls(run_id, server, tool, class, allowed, status, args_redacted)
+		SELECT id,$2::text,$3::text,$4::text,true,'sent',$5::jsonb FROM ao.runs WHERE id=$1 AND log_deleted_at IS NULL FOR SHARE RETURNING id`,
 		lr.grant.RunID, server, tool, class, lr.redactedJSON(args)).Scan(&id)
 	return id, err
 }
@@ -274,7 +278,8 @@ func (lr *liveRun) logRefused(server, tool, why string) {
 	if len(tool) > 200 {
 		tool = tool[:200]
 	}
-	_, err := lr.b.Pool.Exec(ctx, `INSERT INTO ao.tool_calls(run_id, server, tool, class, allowed, status, refusal) VALUES ($1,$2,$3,'-',false,'refused',$4)`, lr.grant.RunID, server, tool, why)
+	_, err := lr.b.Pool.Exec(ctx, `INSERT INTO ao.tool_calls(run_id, server, tool, class, allowed, status, refusal)
+		SELECT id,$2::text,$3::text,'-',false,'refused',$4::text FROM ao.runs WHERE id=$1 AND log_deleted_at IS NULL FOR SHARE`, lr.grant.RunID, server, tool, why)
 	if err != nil {
 		lr.b.logf("run %s: cannot log a refusal: %v", lr.grant.RunKey, err)
 	}

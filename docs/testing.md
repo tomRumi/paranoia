@@ -166,6 +166,20 @@ account and is started by a person only), `M1.3` (deploy, read-only look at the 
 Known from the run notes: EG short about 5 min. Adversarial suite 11-15 min under load, about 20 min idle. 100,000-step walk 37-62 min; a 10,000-step walk 10-19 min under load. Full mutation about 2 h (17:53 to 19:50).
 All plants about 30 min. Soak 4 h 03 min including the drain. Flake: 50 runs of the adversarial suite take about 10 h; the other suites far less. Not measured: checks.sh, run-all, breakfix.sh, the box halves.
 
+## Versions, and what each one needs
+
+The number says how much changed, and how much changed says what has to be tested (the owner's rule, 2026-12-23). A module is a feature of `ci/features.yaml`.
+
+| Version | What changed | Tests | A freshly installed machine | Publishing |
+|---|---|---|---|---|
+| 2.2.**x** | one module, which can be checked by itself | the gates of the change: that module's suites and what builds on it | not needed | goes out when the tests are green; nobody is asked |
+| 2.**x**.0 | several modules, or a changed way of working | the full gate run | only when something that installs or migrates changed (`migrations/`, `seed/`, `images/`, `harness/`, `connectors/`, `ops/install*` and the like); then with the owner journeys | goes out when the tests are green; the owner is told, not asked |
+| **x**.0.0 | new features, a new way of using Paranoia | the full gate run | always, with the owner journeys and a page check without findings | the owner says yes |
+
+- The third number goes up by itself with every merge to main (`ops/version.sh`). The first two stand in `VERSION`; the pull request that needs a new one changes it. `ci/gates/version-fits.sh` asks for it, and says whether a freshly installed machine is needed.
+- A change of one module that installs or migrates needs the fresh machine too. The number does not decide that, the files do.
+- **Never left out, whatever the number:** the scan of the public copy for secrets and private values (`ops/public-copy.sh`). A push to a public place cannot be taken back.
+
 ## 5. What this does and does not prove
 
 - Proved with an independent reviewer: engine crash safety, gates and moves against stated rules, no false report on board, card page, Inbox, stream and `/healthz` under 4 h of mixed faults, 10 of 10 planted defects caught.

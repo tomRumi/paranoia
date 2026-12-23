@@ -33,6 +33,11 @@ type sourceVM struct {
 
 type sourceFormVM struct{ Name, URL, Ref, Cred string }
 
+type skillFormVM struct{ Name, Text string }
+
+// newSkillText is what the New skill box starts with: the front matter a run's skill list is read from.
+const newSkillText = "---\ndescription: \n---\n\n"
+
 func skillHref(source, name string) string {
 	if source == domain.LocalSource {
 		return "/skills/" + name // the editor of the local skills (the Skills page)
@@ -121,6 +126,9 @@ func (s *S) showSource(w http.ResponseWriter, r *http.Request, u *core.User, sta
 	}
 	v := sourceOf(l, u.CanDecide())
 	data["S"], data["Title"], data["CanEdit"] = v, name, u.CanDecide()
+	if _, typed := data["New"]; !typed {
+		data["New"] = skillFormVM{Text: newSkillText}
+	}
 	// A failed fetch is said once. Right after the press (?done=fetched) it is the banner, the outcome of that press, not covered by a "Fetched." bar; the row then points to it.
 	// On any other visit it is the row's own words ("Last fetch"), with the fix links and Details, and no banner.
 	if r.Method == http.MethodGet && r.URL.Query().Get("done") == "fetched" && v.Fetch.Checked && !v.Fetch.OK {
@@ -181,6 +189,27 @@ func (s *S) sourceAdd(w http.ResponseWriter, r *http.Request, u *core.User) {
 		return
 	}
 	http.Redirect(w, r, svc.SkillSourceHref(f.Name)+"?done=added", http.StatusSeeOther)
+}
+
+// skillNew is the New skill form of the local source: a name and the SKILL.md, saved as the editor saves one.
+func (s *S) skillNew(w http.ResponseWriter, r *http.Request, u *core.User) {
+	if !s.owner(w, r, u, "add a skill") {
+		return
+	}
+	if err := parse(w, r, 1); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	f := skillFormVM{Name: strings.TrimSpace(r.PostForm.Get("name")), Text: value(r, "text")}
+	if _, err := s.LocalSkills.Save(r.Context(), u.ID, u.Login, f.Name, f.Text, svc.SkillNew); err != nil {
+		msg := err.Error()
+		if svc.Code(err) >= 500 && svc.Code(err) != 503 {
+			msg = "The skill was not saved: " + msg
+		}
+		s.showSource(w, r, u, svc.Code(err), domain.LocalSource, map[string]any{"Refusal": msg, "New": f})
+		return
+	}
+	http.Redirect(w, r, skillHref(domain.LocalSource, f.Name)+"?saved=1", http.StatusSeeOther)
 }
 
 func (s *S) sourceFetch(w http.ResponseWriter, r *http.Request, u *core.User) {

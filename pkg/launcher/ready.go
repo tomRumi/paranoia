@@ -12,6 +12,7 @@ import (
 
 	"agent_orchestrator/pkg/agentfs"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/ready"
 )
 
@@ -65,10 +66,10 @@ func readReport(file, out string, notStarted bool) (ready.Report, error) {
 	b, err := readReady(file)
 	if err != nil {
 		if notStarted {
-			return ready.Report{}, fmt.Errorf("the ready container could not be started: %s", firstLine(out))
+			return ready.Report{}, fmt.Errorf("the ready container could not be started: %s", cut.Keep(strings.Join(strings.Fields(out), " ")))
 		}
 		r := ready.Report{}
-		r.Add(ready.Problem{Code: "harness_no_answer", Class: ready.Configuration, Text: "The harness's ready check ended without an answer (" + firstLine(out) + "). The harness does not follow the contract."})
+		r.Add(ready.Problem{Code: "harness_no_answer", Class: ready.Configuration, Text: "The harness's ready check ended without an answer (" + cut.Keep(strings.Join(strings.Fields(out), " ")) + "). The harness does not follow the contract."})
 		return r, nil
 	}
 	var r ready.Report
@@ -84,15 +85,4 @@ func readReport(file, out string, notStarted bool) (ready.Report, error) {
 		r.Ready = false
 	}
 	return r, nil
-}
-
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if len(s) > 160 {
-		s = s[:160]
-	}
-	return s
 }

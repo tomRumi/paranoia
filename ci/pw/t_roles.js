@@ -28,8 +28,8 @@ for(const action of ['approve','send_back']){
 await op.goto(B+'/card/'+key);
 L.ok('the card is still waiting at its gate after the member\'s attempts',gate&&(await op.locator('form[action$="/gate"]').count())>0);
 // F12: the owner sends the work back until the project's cap (1 round in this run) is passed: the Inbox gets ONE question with buttons, a member cannot answer it, the owner can
-const sendBack=async()=>{for(let i=0;i<60;i++){await op.goto(B+'/card/'+key);if(await op.locator('#gate-back').count())break;await L.sleep(1000)}
-  await op.click('#gate-back');await op.fill('#sb-reason','not yet');await op.click('#sb-send');await L.sleep(800)};
+const sendBack=async()=>{for(let i=0;i<60;i++){await op.goto(B+'/card/'+key);if(await op.locator('[id^=gate-back-]').count())break;await L.sleep(1000)}
+  await op.fill('#owner-waits .pane textarea','not yet');await op.click('[id^=gate-back-]');await L.sleep(800)};
 await sendBack();await sendBack();
 let q=false;for(let i=0;i<40&&!q;i++){await op.goto(B+'/inbox');q=(await op.locator(`.ili:has-text("${key}")`).count())>0&&/needs a person/.test(await op.textContent('#inbox-list'));if(!q)await L.sleep(1000)}
 L.ok('F12: past the cap the Inbox has the question "the spec needs a person" (a decision item)',q);
@@ -39,9 +39,9 @@ L.ok('F12: and no failure notice beside it for the same card',(await op.locator(
 await mp.goto(B+'/inbox');await mp.click(`.ili:has-text("${key}")`);await mp.waitForSelector('#not-owner');
 L.ok('member: the question shows no buttons, only that the owner answers it',(await mp.locator('#decide-continue').count())===0&&/Only the owner/.test(await mp.textContent('#not-owner')));
 await op.click('#decide-continue');await L.sleep(1500);
-let back=false;for(let i=0;i<60&&!back;i++){await op.goto(B+'/card/'+key);back=(await op.locator('#gate-approve').count())>0;if(!back)await L.sleep(1000)}
+let back=false;for(let i=0;i<60&&!back;i++){await op.goto(B+'/card/'+key);back=(await op.locator('[id^=gate-approve-]').count())>0;if(!back)await L.sleep(1000)}
 L.ok('F12: continue sent the work back and the card is at its gate again, the question is gone',back&&(await op.goto(B+'/inbox').then(()=>op.locator('#decide-continue').count()))===0);
 // the owner still passes
-await op.goto(B+'/card/'+key);await op.click('#gate-approve');await L.sleep(1500);
+await op.goto(B+'/card/'+key);await op.click('[id^=gate-approve-]');await L.sleep(1500);
 L.ok('owner: Approve still works',(await op.locator('form[action$="/gate"]').count())===0||/Done|done|QA/.test(await op.textContent('body')));
 await L.done(b)})().catch(e=>{console.log('FAIL  script error: '+e.message);process.exit(1)});

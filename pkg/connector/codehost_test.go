@@ -370,11 +370,8 @@ func TestTheCodeHostAnswersAndHostConfigAreHeldToTheContract(t *testing.T) {
 // A code host at an address that does not answer is answered, not failed: ok false with class "unreachable" (the check's answer, as the providers give it), so the page does not
 // blame Paranoia's own helper for a wrong address.
 func TestHostCheckAtAnAddressThatDoesNotAnswerIsClassedUnreachable(t *testing.T) {
-	h := newStubHost(t)
-	dead := h.srv.URL
-	h.srv.Close()
 	r := installExe(t, forgejoExe, "forgejo")
-	out, err := r.Run(context.Background(), "forgejo", CodeHostWork, "host_check", nil, map[string]any{"forgejo_url": dead}, map[string]string{"FORGEJO_TOKEN": "tok-full"})
+	out, err := r.Run(context.Background(), "forgejo", CodeHostWork, "host_check", nil, map[string]any{"forgejo_url": "http://127.0.0.1:1"}, map[string]string{"FORGEJO_TOKEN": "tok-full"})
 	if err != nil {
 		t.Fatalf("a dead address must be answered, not a failed exit: %v", err)
 	}

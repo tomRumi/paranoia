@@ -12,13 +12,14 @@ files are the source of truth.
 | golang.org/x/crypto (0.58.0) | yes | BSD-3 | argon2id passwords; ssh and ssh/knownhosts (the broker's SSH tool) |
 | golang.org/x/oauth2 (0.35.0) | yes | BSD-3 | the broker's OAuth refresh-token sign-in; also brought by the MCP SDK |
 | github.com/modelcontextprotocol/go-sdk (1.8.0) | yes | Apache-2.0 (some MIT) | MCP gateway, factory tools, the deputy-owner's tool server |
+| github.com/yuin/goldmark (1.8.8) | yes | MIT | Markdown of cards, scopes and decisions as HTML (`pkg/richtext`) |
 | google/jsonschema-go, segmentio/encoding and asm, yosida95/uritemplate | no | MIT, BSD-3 | the MCP SDK |
 | golang.org/x/sync, x/sys, x/text, x/time | no | BSD-3 | pgx, crypto, the MCP SDK |
 
-15 modules in all. Binaries: `ao`, `ao-broker`, `aclhelper`, `sockfwd`.
+16 modules in all. Binaries: `ao`, `ao-broker`, `aclhelper`, `sockfwd`.
 
 ## Toolchain (pinned in `ops/pins.txt`, sha256 checked)
-Go 1.26.10 tarball.
+Go 1.26.12 tarball.
 
 ## Images by digest (`ops/pins.txt`)
 quay.io/podman/stable (Apache-2.0; the builder of project images, pkg/imagebuild), postgres 18, alpine 3, debian stable-slim (agent environment base), python 3.12-slim (test fakes only),
@@ -38,5 +39,5 @@ the UI tests (npm tarball, sha512 pinned, unpacked by `ci/services.sh`, no `npm 
 the harness contract (`docs/install.md`).
 
 ## Host services (installed by `ops/install.sh`, pinned in `ops/pins.txt`)
-PostgreSQL 18 (Ubuntu package), rootless podman, OpenBao 2.7.2, ntfy, the memory service hms (built from its own repository at `HMS_COMMIT`), and optionally Forgejo with its runner,
+PostgreSQL 18 (Ubuntu package), rootless podman, OpenBao 2.7.4, ntfy, the memory service hms (built from its own repository at `HMS_COMMIT`), and optionally Forgejo with its runner,
 Tailscale and Ollama (an embedding model for the memory service).

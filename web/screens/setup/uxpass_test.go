@@ -50,7 +50,7 @@ func TestEachPageHasOneName(t *testing.T) {
 	for _, c := range []struct{ path, h1, crumbs string }{
 		{"/setup", "Setup", "Setup"},
 		{"/agents", "Agents", "Agents"},
-		{"/agents/engineer/config", "engineer", "Agents engineer Config"},
+		{"/agents/engineer/config", "engineer", "Agents engineer Settings"},
 		{"/agents/engineer/instructions", "engineer", "Agents engineer Instructions"},
 		{"/projects/" + s.firstProject() + "/settings", "", "Projects " + s.firstProject() + " Settings"},
 	} {

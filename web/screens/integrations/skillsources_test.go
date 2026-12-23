@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	domain "agent_orchestrator/pkg/domain/integrations"
+	"agent_orchestrator/pkg/skills"
 )
 
 var (
@@ -180,5 +181,50 @@ func TestSkillSourcesRefusalsFetchAndRemove(t *testing.T) {
 	}
 	if lp := s.get(t, boss, "/integrations/skills/local"); !strings.Contains(lp, `href="/projects/demo/settings"`) || strings.Contains(lp, "team/review") {
 		t.Fatalf("the local skill sw-dev is still listed by project demo, and the removed source's skill is not:\n%s", lp)
+	}
+}
+
+// New skill on the local source's page saves it as a commit in the owner's name, a run's mount has it, and a refusal keeps what was typed; a member and another site may not.
+func TestANewSkillOnTheLocalSourcesPage(t *testing.T) {
+	s := newSite(t)
+	boss, guest := s.login(t, "boss"), s.login(t, "guest")
+	const path = "/integrations/skills/new"
+	if _, err := s.local.Seed(context.Background(), t.TempDir()); err != nil { // an install's repository is made by its first seed
+		t.Fatal(err)
+	}
+	if page := s.get(t, boss, "/integrations/skills/local"); !strings.Contains(page, `action="`+path+`"`) {
+		t.Fatalf("no New skill form:\n%s", page)
+	}
+	if page := s.get(t, guest, "/integrations/skills/local"); strings.Contains(page, `action="`+path+`"`) {
+		t.Fatal("a member is shown the form")
+	}
+	form := url.Values{"name": {"shop-rules"}, "text": {"---\r\ndescription: How the shop is tested\r\n---\r\nbody\r\n"}}
+	if code, _, _ := s.send(t, guest, "POST", path, form, true); code != 403 {
+		t.Errorf("a member: %d", code)
+	}
+	if code, _, _ := s.send(t, boss, "POST", path, form, false); code != 403 {
+		t.Errorf("from another site: %d", code)
+	}
+	if code, body, loc := s.send(t, boss, "POST", path, form, true); code != 303 || loc != "/skills/shop-rules?saved=1" {
+		t.Fatalf("save: %d %s\n%s", code, loc, body)
+	}
+	dir, _, err := s.local.Mount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, d, err := skills.Describe(dir, "shop-rules"); err != nil || d != "How the shop is tested" {
+		t.Fatalf("a run's /skills: %q %v", d, err)
+	}
+	if v, err := s.local.Versions(context.Background(), "shop-rules"); err != nil || len(v) != 1 || v[0].Who != "boss" {
+		t.Fatalf("the commit: %+v %v", v, err)
+	}
+	if code, body, _ := s.send(t, boss, "POST", path, url.Values{"name": {"undescribed"}, "text": {"---\r\ndescription: \r\n---\r\ntyped words"}}, true); code != 422 || !strings.Contains(body, "has no description") || !strings.Contains(body, "typed words\n</textarea>") && !strings.Contains(body, "typed words</textarea>") {
+		t.Errorf("no description: %d\n%s", code, body)
+	}
+	for name, want := range map[string]string{"shop-rules": "already", "Bad Name": "not a name"} {
+		code, body, _ := s.send(t, boss, "POST", path, url.Values{"name": {name}, "text": {"typed words"}}, true)
+		if code != 422 || !strings.Contains(body, want) || !strings.Contains(body, "typed words</textarea>") {
+			t.Errorf("%s: %d\n%s", name, code, body)
+		}
 	}
 }

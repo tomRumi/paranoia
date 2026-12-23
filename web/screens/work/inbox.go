@@ -1,7 +1,6 @@
 package work
 
 import (
-	"encoding/json"
 	"html/template"
 	"io"
 	"net/http"
@@ -31,11 +30,11 @@ type inboxRow struct {
 type inboxItem struct {
 	ID                                          int64
 	Title, Who, When, Body, Card, Project, Kind string
-	Done, CanRerun, SendBack, CanDecide, Grade  bool // Grade: the approval is the wait in front of Done for the acceptance criteria (graded on the card page)
+	Done, CanRerun, CanDecide, Grade            bool // Grade: the approval is the wait in front of Done for the acceptance criteria (graded on the card page)
 	Cmd, Refusal                                string
-	ImageNote                                   string   // a failure on a missing program: a Re-run on the same image meets the same gap ("" once the image changed)
-	FixHref, FixText                            string   // a failure notice: the page that fixes what it reports (the card's recorded fix, else the default every stop shares)
-	Options                                     []string // the buttons of a question (kind decision)
+	ImageNote                                   string  // a failure on a missing program: a Re-run on the same image meets the same gap ("" once the image changed)
+	FixHref, FixText                            string  // a failure notice: the page that fixes what it reports (the card's recorded fix, else the default every stop shares)
+	Pane                                        *paneVM // an open gate, question or decision
 }
 
 type inboxPills struct {
@@ -155,17 +154,12 @@ func (w *W) inboxItemData(r *http.Request, u *core.User, id string) (*inboxItem,
 	var status string
 	var at time.Time
 	var cardID *int64
-	var node *string
-	var opts []byte
-	err := w.DB.QueryRow(r.Context(), `SELECT i.id, i.kind, i.title, i.body, i.status, i.created_at, a.name, i.card_id, i.gate_node_id, i.options,
+	err := w.DB.QueryRow(r.Context(), `SELECT i.id, i.kind, i.title, i.body, i.status, i.created_at, a.name, i.card_id,
 		coalesce((SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=i.card_id),''),
 		coalesce((SELECT p.slug FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=i.card_id),'')
-		FROM ao.inbox_items i JOIN ao.actors a ON a.id=i.from_actor WHERE i.id=$1::bigint`, id).Scan(&it.ID, &it.Kind, &it.Title, &it.Body, &status, &at, &it.Who, &cardID, &node, &opts, &it.Card, &it.Project)
+		FROM ao.inbox_items i JOIN ao.actors a ON a.id=i.from_actor WHERE i.id=$1::bigint`, id).Scan(&it.ID, &it.Kind, &it.Title, &it.Body, &status, &at, &it.Who, &cardID, &it.Card, &it.Project)
 	if err != nil {
 		return nil, err
-	}
-	if it.Kind == "decision" || it.Kind == "question" {
-		json.Unmarshal(opts, &it.Options)
 	}
 	it.When = agoWords(at)
 	it.CanDecide = u.CanDecide()
@@ -182,6 +176,11 @@ func (w *W) inboxItemData(r *http.Request, u *core.User, id string) (*inboxItem,
 			if blockfix.IsImageRecipe(it.FixHref) {
 				it.ImageNote = blockfix.SameImageNote(store.ImageChangedSinceCardRun(r.Context(), w.DB, *cardID))
 			}
+		}
+	}
+	if !it.Done && !it.Grade {
+		if it.Pane, err = w.pane(r, u, it.ID); err != nil {
+			return nil, err
 		}
 	}
 	return &it, nil
@@ -221,7 +220,6 @@ func (w *W) inboxPage(wr http.ResponseWriter, r *http.Request, u *core.User) {
 			http.Error(wr, err.Error(), 500)
 			return
 		}
-		it.SendBack = r.URL.Query().Get("sendback") == "1"
 		vm.Item = it
 		w.DB.Exec(r.Context(), `UPDATE ao.inbox_items SET unread=false WHERE id=$1::bigint AND unread`, id)
 	}
@@ -276,55 +274,44 @@ func (w *W) nextInbox(wr http.ResponseWriter, r *http.Request) {
 
 func (w *W) inboxGate(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	id := r.PathValue("id")
-	cardID, _, node, place, ok := w.inboxTarget(r, id)
+	cardID, key, node, place, ok := w.inboxTarget(r, id)
 	if !ok {
 		notFound(wr)
 		return
 	}
 	r.ParseForm()
-	act := r.PostForm.Get("action")
-	if act != "approve" && act != "send_back" {
+	cmd := contract.Command{Kind: r.PostForm.Get("action"), Card: cardID, Node: node, Placement: place, Round: -1, Item: int64(atoi(id))}
+	cmdID := paneAnswer(r, &cmd)
+	if cmd.Kind != "approve" && cmd.Kind != "send_back" {
 		http.Error(wr, "bad action", 400)
 		return
 	}
-	_, err := w.apply(r, u, contract.Command{Kind: act, Card: cardID, Node: node, Placement: place, Round: -1, Item: int64(atoi(id)), Reason: strings.TrimSpace(r.PostForm.Get("reason"))}, r.PostForm.Get("cmd"))
-	if err != nil {
-		w.inboxFail(wr, r, u, id, err)
-		return
-	}
-	w.nextInbox(wr, r)
+	_, err := w.apply(r, u, cmd, cmdID)
+	w.answered(wr, r, u, id, key, err)
 }
 
-// inboxDecide answers a waiting Decision, the engine's or an agent's, with one of its options, or with words when it offers none.
+// inboxDecide answers a waiting Decision, the engine's or an agent's: one of its options with a note, or words of the owner's own where that is allowed.
 func (w *W) inboxDecide(wr http.ResponseWriter, r *http.Request, u *core.User) {
-	id := r.PathValue("id")
-	cardID, _, _, _, ok := w.inboxTarget(r, id)
-	if !ok {
-		notFound(wr)
-		return
-	}
-	r.ParseForm()
-	if _, err := w.apply(r, u, contract.Command{Kind: "decide", Card: cardID, Item: int64(atoi(id)), Option: r.PostForm.Get("option")}, r.PostForm.Get("cmd")); err != nil {
-		w.inboxFail(wr, r, u, id, err)
-		return
-	}
-	w.nextInbox(wr, r)
+	w.inboxReply(wr, r, u, "decide")
 }
 
-// inboxAnswer answers an agent's question (ask_owner): one of its options, or words.
+// inboxAnswer answers an agent's question (ask_owner): one of its options with a note, or words.
 func (w *W) inboxAnswer(wr http.ResponseWriter, r *http.Request, u *core.User) {
+	w.inboxReply(wr, r, u, "answer")
+}
+
+func (w *W) inboxReply(wr http.ResponseWriter, r *http.Request, u *core.User, kind string) {
 	id := r.PathValue("id")
-	cardID, _, _, _, ok := w.inboxTarget(r, id)
+	cardID, key, _, _, ok := w.inboxTarget(r, id)
 	if !ok {
 		notFound(wr)
 		return
 	}
 	r.ParseForm()
-	if _, err := w.apply(r, u, contract.Command{Kind: "answer", Card: cardID, Item: int64(atoi(id)), Option: strings.TrimSpace(r.PostForm.Get("option")), Reason: strings.TrimSpace(r.PostForm.Get("reason"))}, r.PostForm.Get("cmd")); err != nil {
-		w.inboxFail(wr, r, u, id, err)
-		return
-	}
-	w.nextInbox(wr, r)
+	cmd := contract.Command{Kind: kind, Card: cardID, Item: int64(atoi(id))}
+	cmdID := paneAnswer(r, &cmd)
+	_, err := w.apply(r, u, cmd, cmdID)
+	w.answered(wr, r, u, id, key, err)
 }
 
 func (w *W) inboxRerun(wr http.ResponseWriter, r *http.Request, u *core.User) {

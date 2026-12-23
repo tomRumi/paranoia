@@ -14,6 +14,7 @@ config: api_url (the REST API: https://api.github.com, or https://<server>/api/v
   health       the repository answers with the token, the token may push to it (permissions.push), the base branch exists
   branch_open  card/<card> from the base branch's commit (git refs), unless it exists
   mr_open      the open pull request of card/<card> into base, else a new one; title and body carry the card key
+  ci_log       input sha: the failed job of that commit and the end of its log: {check, url, log}. The log is GET /actions/jobs/{id}/logs, fetched from the address it redirects to, without the token.
   ci_status    the CI of the request's head commit. Where the base branch's protection requires checks, those: each is a check run of GitHub Actions' own app (GET /commits/{sha}/check-runs,
                app github-actions) whose name is the required context; its event is the event of the Actions run of the same check suite. A head counts every required check; the base
                branch's head only those that ran on push. A required check with no run is pending, a red one a failure. A status or a check run another app posts is no proof that CI
@@ -37,7 +38,7 @@ No webhook verb: GitHub's deliveries have no listener in Paranoia yet, so a proj
 """
 import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
-VERBS = ["manifest", "health", "branch_open", "mr_open", "ci_status", "ci_runs", "merge", "repo_delete", "host_check", "repo_list"]
+VERBS = ["manifest", "health", "branch_open", "mr_open", "ci_status", "ci_log", "ci_runs", "merge", "repo_delete", "host_check", "repo_list"]
 CONFIG_KEYS = ["api_url", "web_url", "repo", "base"]
 DEFAULTS = {"api_url": "https://api.github.com", "web_url": "https://github.com", "base": "main"}
 HOST_CONFIG = {
@@ -49,7 +50,8 @@ HOST_CONFIG = {
 }
 # GitHub's refusals of a merge that waits for a person's review (branch protection: required approving reviews, code owners' review, changes requested), in its words
 REVIEW_REFUSALS = ("approving review", "code owner", "review is required", "changes requested")
-GREEN = {"success"}  # a completed run with any other conclusion (failure, cancelled, skipped, timed_out, action_required, neutral, stale, startup_failure) is red
+GREEN, CANCELLED = {"success"}, {"cancelled", "skipped"}  # a completed run with any other conclusion (failure, timed_out, action_required, neutral, stale, startup_failure) is red
+MERGED_FIELD = "merged_at"
 API_URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*/?$")
 WEB_URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -188,6 +190,47 @@ def drop_branch(cfg, branch, number, head):
     return st in (204, 404, 422)  # 422: the reference does not exist (deleted meanwhile)
 
 
+def spent(cfg, branch, pr):
+    """True when the merged request's branch has moved on from the head it was merged at: the request is used up."""
+    tip = head_sha(cfg, branch)
+    return tip is not None and tip != pr["head"]["sha"]
+
+
+def download_tail(url):
+    """The end of a log at the signed address GitHub redirects to; the token is not sent there."""
+    if not re.match(r"^https?://", url):
+        return ""
+    left, kept = 30 if DEADLINE is None else max(DEADLINE - time.time() - 3, 1), b""
+    try:
+        with OPENER.open(urllib.request.Request(url, headers={"User-Agent": "paranoia-connector"}), timeout=left) as r:
+            for chunk in iter(lambda: r.read(65536), b""):
+                kept = (kept + chunk)[-32000:]
+    except (urllib.error.URLError, OSError):
+        return ""
+    return tail(kept.decode("utf-8", "replace"))
+
+
+def ci_log(cfg, req):
+    """The failed job of a commit and the end of its log (the Actions runs of the commit, their jobs, the job's log)."""
+    _, br = branch_of(req)
+    sha, pr = str(req.get("sha") or ""), find_pr(cfg, br)
+    failed = [r for r in ci_of(cfg, pr)["runs"] if r["state"] == "failure"]
+    check, url, log = (failed[0]["workflow"], failed[0]["url"], "") if failed else ("CI", pr["html_url"] if pr else "", "")
+    st, got, _ = api(cfg, "GET", "/actions/runs?head_sha=%s&per_page=100" % q(sha))
+    for run in need(st, got, (200,), "listing the CI runs of %s" % sha[:12]).get("workflow_runs") or []:
+        if run.get("conclusion") not in ("failure", "timed_out", "startup_failure"):
+            continue
+        st, jobs, _ = api(cfg, "GET", "/actions/runs/%d/jobs?per_page=100" % run["id"])
+        job = next((j for j in need(st, jobs, (200,), "listing the jobs of a run").get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")), None)
+        if job is None:
+            continue
+        st, _, hdr = api(cfg, "GET", "/actions/jobs/%d/logs" % job["id"], soft=True)
+        if st == 302:
+            log = download_tail(hdr.get("Location") or "")
+        return {"check": "%s / %s" % (workflow_of(run), job.get("name", "")), "url": job.get("html_url", "") or url, "log": log}
+    return {"check": check, "url": url, "log": log}
+
+
 def branch_note(br, gone):
     return " Branch %s %s." % (br, "deleted" if gone else "kept (deleting it is best effort)")
 
@@ -214,6 +257,26 @@ def workflow_files(cfg, sha):
     st, got, _ = api(cfg, "GET", "/contents/.github/workflows?ref=%s" % q(sha))
     got = need(st, got, (200, 404), "listing .github/workflows at %s" % sha[:12])
     return [f.get("name", "") for f in got if isinstance(f, dict) and f.get("type") == "file" and str(f.get("name", "")).endswith((".yml", ".yaml"))] if st == 200 and isinstance(got, list) else []
+
+
+def overall(states):
+    """A commit's state from its checks': a failure is one whatever else runs, then anything unfinished, then a cancelled or skipped check."""
+    return next((s for s in ("failure", "pending", "cancelled") if s in states), "success")
+
+
+def tail(text):
+    """The end of a job's log: its last 100 lines, at most 8000 characters."""
+    return "\n".join(text.replace("\r", "").rstrip("\n").split("\n")[-100:])[-8000:]
+
+
+def ci_status(cfg, br):
+    """The CI of the card's request, and "merged": it is merged and its branch holds nothing newer."""
+    pr = find_pr(cfg, br)
+    if pr is None or not pr.get(MERGED_FIELD):
+        return ci_of(cfg, pr)
+    if spent(cfg, br, pr):
+        return ci_of(cfg, None)
+    return dict(ci_of(cfg, pr), merged=True)
 
 
 def ci_of(cfg, pr, base=False):
@@ -247,7 +310,7 @@ def ci_of(cfg, pr, base=False):
             problems.append("%s has not run yet" % w)
         for r in mine:
             s, c = r.get("status", ""), r.get("conclusion") or ""
-            state = "pending" if s != "completed" else "success" if c in GREEN else "failure"
+            state = "pending" if s != "completed" else "success" if c in GREEN else "cancelled" if c in CANCELLED else "failure"
             out.append({"workflow": w, "state": state, "url": r.get("html_url", ""), "status": c or s, "event": r.get("event", ""), "created": r.get("run_started_at") or r.get("created_at") or ""})
             if state != "success":
                 problems.append("%s (%s) is %s: %s" % (w, r.get("event", ""), c or s, r.get("html_url", "")))
@@ -259,7 +322,7 @@ def ci_of(cfg, pr, base=False):
         return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [],
                 "detail": "No checks are required for this repository, so it was merged without waiting."}
     states = {r["state"] for r in out}
-    state = "failure" if "failure" in states else "pending" if "pending" in states else "success"
+    state = overall(states)
     detail = "; ".join(problems) or "every check passed"
     return {"state": state, "sha": sha, "url": pr["html_url"], "runs": out, "detail": detail}
 
@@ -283,14 +346,14 @@ def protected_ci(cfg, pr, sha, checks, runs, base):
         ev = event.get((cr.get("check_suite") or {}).get("id"), "")
         if base and ev != "push":
             continue
-        state = "pending" if s != "completed" else "success" if concl in GREEN else "failure"
+        state = "pending" if s != "completed" else "success" if concl in GREEN else "cancelled" if concl in CANCELLED else "failure"
         out.append({"workflow": c, "state": state, "url": cr.get("html_url", ""), "status": concl or s, "event": ev, "created": cr.get("started_at") or ""})
         if state != "success":
             problems.append("%s is %s: %s" % (c, concl or s, cr.get("html_url", "")))
     if not out and base:  # nothing required ran on push: nothing to wait for on the base branch's own head (as the Forgejo connector)
         return {"state": "none", "sha": sha, "url": pr["html_url"], "runs": [], "detail": "No push checks are required on the base branch."}
     states = {r["state"] for r in out}
-    return {"state": "failure" if "failure" in states else "pending" if "pending" in states else "success", "sha": sha, "url": pr["html_url"], "runs": out,
+    return {"state": overall(states), "sha": sha, "url": pr["html_url"], "runs": out,
             "detail": "; ".join(problems) or "every required check passed"}
 
 
@@ -350,6 +413,8 @@ def branch_open(cfg, req):
 def mr_open(cfg, req):
     card, br = branch_of(req)
     pr, created = find_pr(cfg, br), False
+    if pr is not None and pr.get(MERGED_FIELD) and spent(cfg, br, pr):  # work pushed after the merge: it gets a request of its own
+        pr = None
     if pr is None:
         title = str(req.get("title") or "").strip()
         body = {"head": br, "base": conf(cfg, "base"), "title": title if card in title else ("%s: %s" % (card, title) if title else "Card %s" % card),
@@ -395,6 +460,10 @@ def merge(cfg, req):
     if any(w in low for w in REVIEW_REFUSALS):
         return {"result": "needs_owner", "url": pr["html_url"], "ci": ci,
                 "detail": "GitHub merges the request only after a person's review (its branch protection), so the owner reviews and merges it, on GitHub: %s (GitHub: %s)" % (pr["html_url"], msg)}
+    st2, got2, _ = api(cfg, "GET", "/compare/%s...%s" % (q(conf(cfg, "base")), ci["sha"]))  # git is asked before anything is called refused
+    diff = need(st2, got2, (200,), "comparing the base branch with the head")
+    if diff.get("behind_by", 0) > 0 and diff.get("ahead_by", 0) > 0:
+        return {"result": "base_moved", "url": pr["html_url"], "ci": ci, "detail": "not merged: %s has moved since this branch was made. (GitHub: %s)" % (conf(cfg, "base"), msg)}
     if "status check" in low:
         return {"result": "ci_not_green", "url": pr["html_url"], "ci": ci, "detail": "GitHub's required status checks are not met: %s" % msg}
     return {"result": "refused", "url": pr["html_url"], "ci": ci, "detail": "GitHub refused the merge (HTTP %d): %s" % (st, msg)}
@@ -498,7 +567,9 @@ def main():
     elif verb == "mr_open":
         out = mr_open(cfg, req)
     elif verb == "ci_status":
-        out = ci_of(cfg, find_pr(cfg, branch_of(req)[1]))
+        out = ci_status(cfg, branch_of(req)[1])
+    elif verb == "ci_log":
+        out = ci_log(cfg, req)
     elif verb == "ci_runs":
         out = ci_runs(cfg, req)
     elif verb == "merge":

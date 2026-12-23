@@ -103,7 +103,8 @@ func TestHostMemoryCauseHasAHysteresisBand(t *testing.T) {
 func TestHostOOMBaselineThenOneHour(t *testing.T) {
 	now, kills := t0, 3
 	c := HostMemory{Meminfo: func() ([]byte, error) { return meminfo(8000000, 4000000), nil },
-		Vmstat: func() ([]byte, error) { return []byte("nr_free 1\noom_kill " + strconv.Itoa(kills) + "\n"), nil }, Now: func() time.Time { return now }}.Cause()
+		Vmstat:  func() ([]byte, error) { return []byte("nr_free 1\noom_kill " + strconv.Itoa(kills) + "\n"), nil },
+		Journal: func(context.Context, []string) ([]byte, error) { return nil, errors.New("no journal") }, Now: func() time.Time { return now }}.Cause()
 	if m := sig(t, c); m["host.oom"].Key != "" { // the first reading is a baseline: no verdict
 		t.Fatalf("the baseline gave a verdict: %+v", m["host.oom"])
 	}

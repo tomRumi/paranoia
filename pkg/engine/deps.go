@@ -37,6 +37,13 @@ type Connector interface {
 	Call(ctx context.Context, project, verb string, in any) ([]byte, error)
 }
 
+// Branches brings main into the card's branch of a project whose repository is on the code host, before its CI is read (pkg/gitsync). head is "" when the branch holds nothing
+// beyond main; base is the commit of main the update
+// merged in, "" when the branch had all of main already. An error with ConflictFiles() names the files; one with Diverged() needs a person.
+type Branches interface {
+	Update(ctx context.Context, project, cardKey string) (head, base string, err error)
+}
+
 // Evidence checks a gate's required evidence (design 4.4) and returns what is missing, in words. approver is the run the reviewer's own entries are judged by: the approver's review
 // run, or the run an agent gate consumes; 0 while there is none (those entries are not judged yet). Everything else is judged by the card's current placement.
 type Evidence interface {
@@ -62,6 +69,7 @@ type Readiness interface {
 type Deps struct {
 	Launcher  Launcher
 	Connector Connector // may be nil
+	Branches  Branches  // may be nil: no project keeps its work in git, so there is no CI to wait for before a review
 	Evidence  Evidence
 	Notify    Notify
 	Redact    store.Redactor // may be nil (an instance without a broker): takes the run's own secrets out of what the harness says it received

@@ -95,6 +95,13 @@ live=0; for i in $(seq 1 25); do sleep 1; n=$(wc -l < $R/outbox/events.jsonl 2>/
 [ $live = 1 ] && pass "events.jsonl had $n lines while the container was still running" || fail "no events while running (lines ${n:-0}, running $st)"
 podman stop -t 20 aoci-run-hl1 >/dev/null 2>&1; code=$(podman inspect aoci-run-hl1 --format '{{.State.ExitCode}}' 2>/dev/null); podman rm -f -v aoci-run-hl1 >/dev/null 2>&1
 [ "$code" = 143 ] && pass "SIGTERM -> exit 143" || fail "SIGTERM -> exit '$code'"
+echo "== $H: a tool call of 90 seconds returns its answer (each CLI cuts a call at 60 s unless its MCP file says more: role.json tool_timeout_seconds)"
+squid_allow provider mcphost; export MCPTOK_TESTMCP=testtoken
+R=$(mkrun hw1); role_json $R $H $WIRE $MODEL $BASE '{"tool_timeout_seconds":200,"mcp":[{"name":"testmcp","url":"http://mcphost:8080/mcp","bearer_env":"MCPTOK_TESTMCP"}]}'
+inbox_msg $R PRF-1 "Use the MCP tools."; fake_ctl site ok '[{"name":"echo","args":{"text":"wait:90"}}]'; t0=$SECONDS
+wake hw1 rw $DIR --secret $KEYVAR --secret MCPTOK_TESTMCP -- /opt/harness/run start /inbox/msg.json; took=$((SECONDS-t0))
+[ $RC = 0 ] && [ $took -ge 90 ] && grep -q 'echo: wait:90' $FK/rec.jsonl && pass "a tool that answers after 90 s: its answer reaches the model (${took}s)" || fail "slow tool: exit $RC after ${took}s: $(grep -o 'timed out[^\\"]*' $FK/rec.jsonl | head -n 1)"
+squid_allow provider
 echo "== $H: native skills (ci/harness-contract/skills.sh, design v3 M4 §6.2; PROVE_ALWAYS_OUT receives the always-present set)"
 sklog=$RUNS/skills-$H.log; bash "$(dirname "$0")/skills.sh" $H > $sklog 2>&1; rc=$?; sed 's/^/   /' $sklog
 [ $rc = 0 ] && grep -qx 'ITEM RESULT: ALL PASS' < <(tail -n 1 $sklog) && pass "skills are delivered natively and only the delivered ones are listed" || fail "the skills proof failed (exit $rc)"

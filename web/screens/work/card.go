@@ -111,9 +111,11 @@ type actVM struct {
 
 // waitVM is an open Inbox item of the card that waits on the owner, with the agent's whole question or verdict.
 type waitVM struct {
+	Key         string // the request: the wrapper's id, so the live redraw keeps the box of each request
 	Href, Verb  string // the button, set only for a person who may decide and only once it waits on the owner (else "")
 	Lead        string // what the line says before the title: who it waits on, or that the agent is still working
 	Title, Body string
+	Pane        *paneVM // the pane of a wait that can be answered now
 }
 
 // longText is the length from which an activity text is folded behind its first line.
@@ -196,36 +198,36 @@ func (c *cardPage) AgentBlocked() bool {
 }
 
 type cardPage struct {
-	Key, Title, Body, Scope, Slug, Workflow, Agent, StateDetail, Cmd, StageIcon, BlockedText, SendBack string
-	StepHTML                                                                                           template.HTML // StepLine with the pull request address in it as a link (linkPull)
-	ImageNote                                                                                          string        // a block on a missing program: the warning that a Re-run on the same image meets the same gap; "" once the image changed
-	FailHref, FixHref, FixText                                                                         string        // the open failure item of a Blocked card; the page that fixes the block, when its finding named one
-	Criteria                                                                                           []critVM
-	Deleted                                                                                            []verVM // criteria deleted from the table, each by its last version
-	Placement, Attempts                                                                                int
-	Running, Blocked, Editing                                                                          bool
-	CanRestore, RestoreOpen                                                                            bool
-	Restore                                                                                            []restoreVM
-	StageOptions, Prios                                                                                []opt
-	Gates                                                                                              []gateVM
-	StepLine                                                                                           string
-	Waits                                                                                              []waitVM
-	Stepper                                                                                            []stepVM
-	Runs                                                                                               []runVM
-	OKRuns, BadRuns                                                                                    int
-	Env                                                                                                *envVM
-	Files                                                                                              []fileVM
-	From                                                                                               *linkVM
-	Links                                                                                              []linkVM
-	Activity                                                                                           []actVM
-	LastHist                                                                                           int64
-	Refusal, Okmsg                                                                                     string
-	AskReason                                                                                          bool
-	Side, Main                                                                                         template.HTML // other screens' sections (core.SlotCardSide, core.SlotCardMain)
-	InStage, Flow                                                                                      string        // time in the current stage, and placed → Done (stagetime.go)
-	Stays                                                                                              []stayVM      // time in each stage the card went through, in the order it first got there
-	state, stage, node                                                                                 string
-	cardID                                                                                             int64
+	Key, Title, Body, Scope, Slug, Workflow, Agent, StateDetail, Cmd, StageIcon, BlockedText string
+	StepHTML                                                                                 template.HTML // StepLine with the pull request address in it as a link (linkPull)
+	ImageNote                                                                                string        // a block on a missing program: the warning that a Re-run on the same image meets the same gap; "" once the image changed
+	FailHref, FixHref, FixText                                                               string        // the open failure item of a Blocked card; the page that fixes the block, when its finding named one
+	Criteria                                                                                 []critVM
+	Deleted                                                                                  []verVM // criteria deleted from the table, each by its last version
+	Placement, Attempts                                                                      int
+	Running, Blocked, Editing                                                                bool
+	CanRestore, RestoreOpen                                                                  bool
+	Restore                                                                                  []restoreVM
+	StageOptions, Prios                                                                      []opt
+	Gates                                                                                    []gateVM
+	StepLine                                                                                 string
+	Waits                                                                                    []waitVM
+	Stepper                                                                                  []stepVM
+	Runs                                                                                     []runVM
+	OKRuns, BadRuns                                                                          int
+	Env                                                                                      *envVM
+	Files                                                                                    []fileVM
+	From                                                                                     *linkVM
+	Links                                                                                    []linkVM
+	Activity                                                                                 []actVM
+	LastHist                                                                                 int64
+	Refusal, Okmsg                                                                           string
+	AskReason                                                                                bool
+	Side, Main                                                                               template.HTML // other screens' sections (core.SlotCardSide, core.SlotCardMain)
+	InStage, Flow                                                                            string        // time in the current stage, and placed → Done (stagetime.go)
+	Stays                                                                                    []stayVM      // time in each stage the card went through, in the order it first got there
+	state, stage, node                                                                       string
+	cardID                                                                                   int64
 	// Start (journey 4): a card in the Backlog that its viewer may move has a Start button, which moves it to StartTo (named StartName), the first working stage
 	CanStart           bool
 	StartTo, StartName string
@@ -368,16 +370,6 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	if err := w.stageTimes(ctx, cp, g, time.Now()); err != nil {
 		return nil, err
 	}
-	for _, o := range w.cardWaits(r, cardID) {
-		wv := waitVM{Title: o.Title, Body: o.Body, Lead: "Asked, still working: "}
-		switch {
-		case o.Ready && u.CanDecide():
-			wv.Href, wv.Verb, wv.Lead = o.href(), o.verb(), "Waiting on you: "
-		case o.Ready:
-			wv.Lead = "Waiting on the owner: "
-		}
-		cp.Waits = append(cp.Waits, wv)
-	}
 	cp.Running, cp.Blocked = state == "running" || (naive.On("plant_card_lie") && state == "blocked"), state == "blocked" // soak plant: the card page shows a blocked card as working
 	if cp.Blocked {
 		cp.BlockedText = cp.StateDetail
@@ -431,6 +423,7 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 		gv.Evidence = gateEvidence(&n, projectKind)
 		cp.Gates = append(cp.Gates, gv)
 	}
+	cp.Waits = w.cardPanes(r, u, cp)
 	// runs and environment
 	rows, err := w.DB.Query(ctx, `SELECT r.id, a.name, coalesce(r.node_id,''), pr.name, r.status, coalesce(m.notes_written,0), coalesce(m.recall_status,'') FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id JOIN ao.providers pr ON pr.id=r.provider_id LEFT JOIN ao.run_memory m ON m.run_id=r.id WHERE r.card_id=$1 ORDER BY r.id DESC LIMIT 12`, cardID)
 	if err != nil {
@@ -566,7 +559,6 @@ func (w *W) showCard(wr http.ResponseWriter, r *http.Request, u *core.User, cp *
 	}
 	cp.Refusal, cp.Okmsg = refusal, ok
 	q := r.URL.Query()
-	cp.SendBack = q.Get("sendback")
 	cp.RestoreOpen = cp.CanRestore && q.Get("restore") == "1"
 	cp.Editing = q.Get("edit") == "1"
 	cp.Main = w.Core.Sections(r.Context(), core.SlotCardMain, u, cp.Key)
@@ -628,16 +620,17 @@ func (w *W) cardGate(wr http.ResponseWriter, r *http.Request, u *core.User) {
 		return
 	}
 	r.ParseForm()
-	act := r.PostForm.Get("action")
-	if act != "approve" && act != "send_back" {
-		http.Error(wr, "bad action", 400)
-		return
-	}
 	round := -1
 	if v := r.PostForm.Get("round"); v != "" {
 		round = atoi(v)
 	}
-	_, err := w.apply(r, u, contract.Command{Kind: act, Card: id, Node: r.PostForm.Get("node"), Placement: atoi(r.PostForm.Get("placement")), Round: round, Visit: atoi(r.PostForm.Get("visit")), Item: int64(atoi(r.PostForm.Get("item"))), Reason: strings.TrimSpace(r.PostForm.Get("reason"))}, r.PostForm.Get("cmd"))
+	cmd := contract.Command{Kind: r.PostForm.Get("action"), Card: id, Node: r.PostForm.Get("node"), Placement: atoi(r.PostForm.Get("placement")), Round: round, Visit: atoi(r.PostForm.Get("visit")), Item: int64(atoi(r.PostForm.Get("item")))}
+	cmdID := paneAnswer(r, &cmd)
+	if cmd.Kind != "approve" && cmd.Kind != "send_back" {
+		http.Error(wr, "bad action", 400)
+		return
+	}
+	_, err := w.apply(r, u, cmd, cmdID)
 	w.afterAction(wr, r, u, key, err, "")
 }
 

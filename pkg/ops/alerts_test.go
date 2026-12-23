@@ -51,8 +51,8 @@ func q(t *testing.T, db *pgxpool.Pool, sql string, a ...any) string {
 func TestOneOpenPerKeyThenANewEpisode(t *testing.T) {
 	db := newDB(t, "")
 	s, ctx := Store{DB: db}, context.Background()
-	must(t, s.Raise(ctx, "ready.disk", "The disk is 85% full.", "readiness"))
-	must(t, s.Raise(ctx, "ready.disk", "The disk is 88% full.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.disk", "The disk is 85% full.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.disk", "The disk is 88% full.", "readiness"))
 	if n := q(t, db, `SELECT count(*) FROM ao.alerts`); n != "1" {
 		t.Fatalf("an open key raised twice made %s rows", n)
 	}
@@ -61,7 +61,7 @@ func TestOneOpenPerKeyThenANewEpisode(t *testing.T) {
 	}
 	must(t, s.Resolve(ctx, "ready.disk"))
 	must(t, s.Resolve(ctx, "ready.disk")) // nothing open: no-op
-	must(t, s.Raise(ctx, "ready.disk", "The disk is 91% full.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.disk", "The disk is 91% full.", "readiness"))
 	if got := q(t, db, `SELECT string_agg(episode::text||':'||(resolved_at IS NULL)::text, ',' ORDER BY id) FROM ao.alerts`); got != "1:false,2:true" {
 		t.Fatalf("episodes = %s, want 1 resolved then 2 open", got)
 	}
@@ -79,7 +79,7 @@ func TestOneOpenPerKeyThenANewEpisode(t *testing.T) {
 func TestAckIsLogged(t *testing.T) {
 	db := newDB(t, "")
 	s, ctx := Store{DB: db}, context.Background()
-	must(t, s.Raise(ctx, "ci.red", "The last CI run is red.", "ci"))
+	must(t, s.Raise(ctx, 0, "ci.red", "The last CI run is red.", "ci"))
 	l, _ := s.List(ctx)
 	must(t, s.Ack(ctx, l[0].ID, "owner"))
 	must(t, s.Ack(ctx, l[0].ID, "owner"))
@@ -104,7 +104,7 @@ func TestConcurrentRaiseIsOneEpisode(t *testing.T) {
 		errs := make(chan error, 20)
 		for i := 0; i < 20; i++ {
 			wg.Add(1)
-			go func() { defer wg.Done(); errs <- s.Raise(ctx, "ready.vault", "The vault is sealed.", "readiness") }()
+			go func() { defer wg.Done(); errs <- s.Raise(ctx, 0, "ready.vault", "The vault is sealed.", "readiness") }()
 		}
 		wg.Wait()
 		close(errs)
@@ -129,7 +129,7 @@ func TestConcurrentRaiseIsOneEpisode(t *testing.T) {
 func TestResolveByHandIsLogged(t *testing.T) {
 	db := newDB(t, "")
 	s, ctx := Store{DB: db}, context.Background()
-	must(t, s.Raise(ctx, "deputy.check:DEMO-3", "The deputy check failed.", "deputy"))
+	must(t, s.Raise(ctx, 0, "deputy.check:DEMO-3", "The deputy check failed.", "deputy"))
 	l, _ := s.List(ctx)
 	if err := s.ResolveByHand(ctx, l[0].ID, "owner", ""); err == nil {
 		t.Errorf("a resolve by hand without why was taken")
@@ -188,14 +188,14 @@ func TestSecondEpisodeAfterResolveIsPushed(t *testing.T) {
 	s, ctx := Store{DB: db}, context.Background()
 	f := &fakeSender{}
 	n := &Notifier{DB: db, Send: f}
-	must(t, s.Raise(ctx, "engine.loop", "The engine has not ticked for 75 s.", "engine"))
+	must(t, s.Raise(ctx, 0, "engine.loop", "The engine has not ticked for 75 s.", "engine"))
 	must(t, n.Once(ctx))
 	must(t, n.Once(ctx))
 	if f.count() != 1 {
 		t.Fatalf("pushes after one episode: %v", f.sent)
 	}
 	must(t, s.Resolve(ctx, "engine.loop"))
-	must(t, s.Raise(ctx, "engine.loop", "The engine has not ticked for 90 s.", "engine"))
+	must(t, s.Raise(ctx, 0, "engine.loop", "The engine has not ticked for 90 s.", "engine"))
 	must(t, n.Once(ctx))
 	if f.count() != 2 || f.sent[1] != "Factory alert: engine|The engine has not ticked for 90 s." {
 		t.Fatalf("the second episode was not pushed: %v", f.sent)
@@ -214,7 +214,7 @@ func TestPushRetriesWithBackoffThatSurvivesARestart(t *testing.T) {
 	now := time.Now().Add(time.Minute) // the notifiers' clock (ahead of the database's, so a row raised a moment ago is due): the backoff is passed by moving it, not by sleeping or by how long a call takes on a loaded box
 	clock := func() time.Time { return now }
 	n := &Notifier{DB: db, Send: f, Backoff: 300 * time.Millisecond, Now: clock}
-	must(t, s.Raise(ctx, "ready.vault", "The vault is sealed.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.vault", "The vault is sealed.", "readiness"))
 	must(t, n.Once(ctx))                                                                         // fails
 	must(t, n.Once(ctx))                                                                         // inside the backoff: not tried
 	must(t, (&Notifier{DB: db, Send: f, Backoff: 300 * time.Millisecond, Now: clock}).Once(ctx)) // restarted: still inside the backoff
@@ -236,14 +236,14 @@ func TestPushRetriesWithBackoffThatSurvivesARestart(t *testing.T) {
 	}
 	// a permanent refusal: given up, in words
 	f.fail, f.perm = 1, true
-	must(t, s.Raise(ctx, "ready.memory", "The memory service does not answer.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.memory", "The memory service does not answer.", "readiness"))
 	must(t, n.Once(ctx))
 	f.fail = 0
 	l, _ := s.List(ctx)
 	if !l[0].GaveUp || !strings.Contains(l[0].PushError, "HTTP 401") || l[0].Attempts != 1 {
 		t.Errorf("permanent refusal: %+v", l[0])
 	}
-	must(t, s.Raise(ctx, "ready.squid", "The egress proxy is down.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.squid", "The egress proxy is down.", "readiness"))
 	l, _ = s.List(ctx)
 	must(t, s.Ack(ctx, l[0].ID, "owner"))
 	must(t, n.Once(ctx))
@@ -261,7 +261,7 @@ func TestGivenUpIsSentAgain(t *testing.T) {
 	var conf sync.Mutex
 	sig := "conf-a"
 	n := &Notifier{DB: db, Send: f, Config: func(context.Context) (string, error) { conf.Lock(); defer conf.Unlock(); return sig, nil }}
-	must(t, s.Raise(ctx, "ready.vault", "The vault is sealed.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.vault", "The vault is sealed.", "readiness"))
 	must(t, n.Once(ctx)) // refused: given up under conf-a
 	must(t, n.Once(ctx))
 	if l, _ := s.List(ctx); !l[0].GaveUp || f.count() != 0 {
@@ -276,7 +276,7 @@ func TestGivenUpIsSentAgain(t *testing.T) {
 	}
 	// Send again by an owner: due at once, logged
 	f.fail = 1
-	must(t, s.Raise(ctx, "ready.squid", "The egress proxy is down.", "readiness"))
+	must(t, s.Raise(ctx, 0, "ready.squid", "The egress proxy is down.", "readiness"))
 	must(t, n.Once(ctx))
 	l, _ := s.List(ctx)
 	if !l[0].GaveUp {
@@ -307,7 +307,7 @@ func TestTwoNotifiersPushOnce(t *testing.T) {
 	db := newDB(t, "factory-owner")
 	s, ctx := Store{DB: db}, context.Background()
 	for i := 0; i < 5; i++ {
-		must(t, s.Raise(ctx, "k"+strings.Repeat("x", i), "problem", "test"))
+		must(t, s.Raise(ctx, 0, "k"+strings.Repeat("x", i), "problem", "test"))
 	}
 	f := &fakeSender{delay: 100 * time.Millisecond}
 	var wg sync.WaitGroup
@@ -425,7 +425,7 @@ func TestNoPhoneSetUpTriesNothingAndWritesNoFailure(t *testing.T) {
 	f := &fakeSender{fail: 99}
 	notSetUp := true
 	n := &Notifier{DB: db, Send: f, NotSetUp: func(context.Context) bool { return notSetUp }}
-	must(t, s.Raise(ctx, "ci.red", "CI is red.", "ci"))
+	must(t, s.Raise(ctx, 0, "ci.red", "CI is red.", "ci"))
 	must(t, n.Once(ctx))
 	must(t, n.Once(ctx))
 	if got := q(t, db, `SELECT attempts::text||':'||coalesce(push_error,'')||':'||(pushed_at IS NULL)::text FROM ao.alerts`); got != "0::true" {
@@ -450,8 +450,8 @@ func TestResolveByClosesTheOpenAlertOfAKeyUnderTheActor(t *testing.T) {
 	if ok, err := s.ResolveBy(ctx, "schedule:9", actor, "the schedule was removed"); err != nil || ok {
 		t.Fatalf("no alert open: %v %v", ok, err)
 	}
-	s.Raise(ctx, "schedule:9", "it failed twice", "schedule_failed")
-	s.Raise(ctx, "schedule:10", "another", "schedule_failed")
+	s.Raise(ctx, 0, "schedule:9", "it failed twice", "schedule_failed")
+	s.Raise(ctx, 0, "schedule:10", "another", "schedule_failed")
 	if ok, err := s.ResolveBy(ctx, "schedule:9", actor, "the schedule was removed"); err != nil || !ok {
 		t.Fatalf("open alert: %v %v", ok, err)
 	}
@@ -483,8 +483,8 @@ func TestAMutedCauseIsRaisedButNotPushed(t *testing.T) {
 	s, ctx := Store{DB: db}, context.Background()
 	f := &fakeSender{}
 	n := &Notifier{DB: db, Send: f}
-	must(t, s.Raise(ctx, "backup.failed", "The nightly backup failed at step dump: disk full", "backup"))
-	must(t, s.Raise(ctx, "engine.loop", "The engine has not ticked for 75 s.", "engine"))
+	must(t, s.Raise(ctx, 0, "backup.failed", "The nightly backup failed at step dump: disk full", "backup"))
+	must(t, s.Raise(ctx, 0, "engine.loop", "The engine has not ticked for 75 s.", "engine"))
 	_, err := db.Exec(ctx, `INSERT INTO ao.settings(key,value) VALUES ('notify_muted_causes','["backup"]')`)
 	must(t, err)
 	must(t, n.Once(ctx))

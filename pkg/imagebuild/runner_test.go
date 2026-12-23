@@ -634,3 +634,26 @@ func TestAFailedUnitWithoutStatusEndsTheBuildInPlainWords(t *testing.T) {
 		t.Fatalf("the failed unit is not reset: %v", f.systemctl)
 	}
 }
+
+// A build whose unit ends between Reconcile's looks is not failed: the status is read only after systemd says the unit ended, because the status is the unit's last write.
+func TestABuildThatEndsWhileTheUnitIsAskedAboutIsOk(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.save(t, "FROM "+baseAlp+"\nRUN true")
+	b, err := f.r.Start(ctx, f.project, f.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := f.r.Exec
+	f.r.Exec = func(ctx context.Context, name string, args ...string) (string, error) {
+		if name == "systemctl" && args[1] == "show" {
+			f.end(b, "0") // the build writes its status and exits in the same instant systemd is asked
+		}
+		return inner(ctx, name, args...)
+	}
+	f.r.Reconcile(ctx)
+	got, _ := One(ctx, f.pool, f.project, b)
+	if got.Status != "ok" || f.pin(t) != b {
+		t.Fatalf("build %+v, pin %d (want ok and pinned %d)", got, f.pin(t), b)
+	}
+}

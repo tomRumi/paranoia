@@ -1,6 +1,11 @@
 package broker
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"agent_orchestrator/pkg/domain/integrations"
+)
 
 // What a run's container holds, told apart (slice 10): the subscription token as environment, and tool credentials as files. Open web may be accepted by the owner for the token alone;
 // a credential file is never exposed, and an API or bearer key the broker holds is not in the container at all.
@@ -26,5 +31,24 @@ func TestAGrantTellsTheTokenFromCredentialFilesAndFromABrokerHeldKey(t *testing.
 		if got := c.g.HoldsCredentialFiles(); got != c.files {
 			t.Errorf("%s: HoldsCredentialFiles %v, want %v", c.name, got, c.files)
 		}
+	}
+}
+
+// What a model provider's page says about a sign-in is what the grant does with it: the two lines of providerGrant that decide, and the words of each kind.
+func TestTheWordsOfASignInSayWhatTheGrantDoesWithIt(t *testing.T) {
+	ref := &SecretRef{Name: "k", Mount: "m", Path: "p", Field: "f"}
+	for _, a := range []integrations.AuthKind{integrations.AuthAnthropicOAuth, integrations.AuthAnthropicKey, integrations.AuthBearer} {
+		g := Grant{Provider: ProviderGrant{Key: ref, EnvName: integrations.EnvVarFor(a), Proxied: integrations.KeyViaBroker(a, true)}}
+		words := integrations.AuthOption{Kind: a}.KeyWords()
+		if g.HoldsToken() != integrations.TokenInContainer(a) {
+			t.Errorf("%s: the grant holds the token %v, TokenInContainer says %v", a, g.HoldsToken(), integrations.TokenInContainer(a))
+		}
+		readable, held := strings.Contains(words, "The agent can read it"), strings.Contains(words, "cannot read the key") && strings.Contains(words, "placeholder")
+		if readable != g.HoldsToken() || held == g.HoldsToken() {
+			t.Errorf("%s: the run holds it in its container: %v, but the page says %q", a, g.HoldsToken(), words)
+		}
+	}
+	if integrations.TokenInContainer(integrations.AuthNone) {
+		t.Error("a provider with no key puts no token into the container")
 	}
 }

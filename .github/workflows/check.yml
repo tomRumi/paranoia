@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
-      image: docker.io/library/golang@sha256:fd9a91f0ece5664556f4851d06dce5e5b505a71166dffd385a03ba9d200b6983   # = IMG_GOLANG in ops/pins.txt
+      image: docker.io/library/golang@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045   # = IMG_GOLANG in ops/pins.txt
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: "off"

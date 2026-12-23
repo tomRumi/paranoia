@@ -454,3 +454,27 @@ func TestChangeModel(t *testing.T) {
 		}
 	}
 }
+
+// Adding a model again does not switch on one the owner switched off.
+func TestAddingAModelKeepsASwitchedOffOneOff(t *testing.T) {
+	s, _, _, p := newProviders(t)
+	if _, err := p.Add(ctx, 1, "claude", "", "", "sk-an"+"t-oat01-x"); err != nil {
+		t.Fatal(err)
+	}
+	spec := []domain.ModelSpec{{ID: "claude-opus-9", ContextTokens: 1000}}
+	if err := p.AddModels(ctx, 1, "claude-max", spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ChangeModel(ctx, 1, "claude-max", integrations.ModelChange{Action: "disable", Model: "claude-opus-9"}); err != nil {
+		t.Fatal(err)
+	}
+	spec[0].ContextTokens = 2000
+	if err := p.AddModels(ctx, 1, "claude-max", spec); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Read().Providers().Get(ctx, "claude-max")
+	i := slices.IndexFunc(got.Models, func(m domain.Model) bool { return m.ID == "claude-opus-9" })
+	if i < 0 || got.Models[i].Enabled || got.Models[i].ContextTokens != 2000 {
+		t.Fatalf("models: %+v", got.Models)
+	}
+}

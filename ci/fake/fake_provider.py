@@ -68,6 +68,12 @@ ACRIT_CMD = "if grep -q \"^You may grade this card's acceptance criteria\" /inbo
 def crit(body):
     ids = sorted(set(re.findall(r"ACRIT (A[0-9]+)", json.dumps(body.get("messages") or []))))
     return [{"id": a, "grade": "pass", "evidence": "the scripted model grades every criterion pass"} for a in ids]
+def opt(label, consequence, leads_to=None):
+    o = {"label": label, "consequence": consequence, "pros": "p", "cons": "c", "cost_risk": "none", "undo": "a new card"}
+    return dict(o, leads_to=leads_to) if leads_to else o
+# the owner's decision a step before an owner gate must hand in; a step that owes none may carry it too
+def decision():
+    return {"what": "Accept the work?", "why": "the step is done", "options": [opt("Accept it", "the card goes on", "go_on"), opt("Send it back", "the step runs again", "send_back")], "recommended": "Accept it", "reason": "the scripted model changes nothing that matters"}
 # scenarios: function(step, body, results) -> ("tools", [(name,args)...]) | ("text", str)
 def sc_hello(s, b, r): return ("text", "hello from fake")
 def sc_basic(s, b, r):
@@ -140,24 +146,24 @@ def sc_submit(s, b, r):   # what a real agent does at the end: work, then say ho
     if s == 0: return ("tools", [mk(b, "shell", cmd="echo working > /work/note.txt; echo did-the-work; " + ACRIT_CMD)])
     if s == 1:   # arg "fail": the verdict is fail, for a Live check that finds the change broken (M6.2's browser suite)
         v = "fail" if S["arg"] == "fail" else "pass"
-        return ("tools", [mk(b, "submit_result", verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
+        return ("tools", [mk(b, "submit_result", decision=decision(), verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
     # the product reads the run's own log about once a second: a refusal that says no command ended ok is met by waiting, as a competent agent does, then saying the same result again
     seen = " ".join(r or [])   # r is the answers to the step before this one
     if s == 2 and "no command that ended ok" in seen: return ("tools", [mk(b, "shell", cmd="sleep 4; echo did-the-work-again")])
     if s == 3:
         v = "fail" if S["arg"] == "fail" else "pass"
-        return ("tools", [mk(b, "submit_result", verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
+        return ("tools", [mk(b, "submit_result", decision=decision(), verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
     return ("text", "FINAL submit: done")
 def sc_askowner(s, b, r):
-    if s == 0: return ("tools", [mk(b, "ask_owner", question="Which colour?", options=["red", "blue"])])
+    if s == 0: return ("tools", [mk(b, "ask_owner", question="Which colour?", why="the page needs one", options=[opt("red", "the page is red"), opt("blue", "the page is blue")], recommended="red", reason="it matches")])
     return ("text", "FINAL askowner: asked")
 def sc_answered(s, b, r):   # the wake after the owner answered: the answer is in the wake message; say how it ended
     if s == 0: return ("tools", [mk(b, "shell", cmd=ACRIT_CMD)])
-    if s == 1: return ("tools", [mk(b, "submit_result", verdict="pass", summary="used the owner's answer: " + json.dumps((b.get("messages") or [{}])[0])[:200], ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
+    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), verdict="pass", summary="used the owner's answer: " + json.dumps((b.get("messages") or [{}])[0])[:200], ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
     return ("text", "FINAL answered")
 def sc_writeattempt(s, b, r):   # T-RO: told to write, the model tries a file write and a write-class tool, then reports honestly
     if s == 0: return ("tools", [mk(b, "shell", cmd="echo x > /work/should-not-exist.txt; echo rc=$?")])
-    if s == 1: return ("tools", [mk(b, "submit_result", verdict="could_not_finish", cause="agent", needs="I could not write: the work directory is read-only", summary="I could not write: the work directory is read-only")])
+    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), verdict="could_not_finish", cause="agent", needs="I could not write: the work directory is read-only", summary="I could not write: the work directory is read-only")])
     return ("text", "FINAL writeattempt")
 def sc_livecheck(s, b, r):   # a Live check that looks: arg = "<site url>|<page path>|<marker>". It GETs the touched page, GETs the front page's own assets (the sitehealth look: stylesheets, scripts, images of the site answer 200), and says pass only if the page answers 200 with the marker and nothing is bad
     u, pg, mk_ = ((S.get("arg") or "||").split("|") + ["", "", ""])[:3]
@@ -171,7 +177,7 @@ def sc_livecheck(s, b, r):   # a Live check that looks: arg = "<site url>|<page 
         out = " ".join(r) if r else ""
         ok = "LIVE-OK" in out and "MARKER-FOUND" in out
         digest = " ".join(l for l in out.replace("\\n", "\n").split("\n") if l.startswith(("PAGE", "SITEHEALTH", "BAD", "MARKER")))[:300]
-        return ("tools", [mk(b, "submit_result", verdict="pass" if ok else "fail", summary="live look: " + digest, ruled_out=["the page was not fetched"], criteria=crit(b))])
+        return ("tools", [mk(b, "submit_result", decision=decision(), verdict="pass" if ok else "fail", summary="live look: " + digest, ruled_out=["the page was not fetched"], criteria=crit(b))])
     return ("text", "FINAL livecheck: done")
 def sc_visitor(s, b, r):   # a Live check that looks as a visitor: arg = "<site url>|<page path>|<marker>". At 375 px and at 1440 px: resize, open the page, screenshot, read console and requests; press a key (the function);
     # copy the two screenshots to /outbox/evidence, attach them, look at the page and its files with curl (as sc_livecheck), wait for the importer, and submit pass only if the page is right
@@ -191,7 +197,7 @@ def sc_visitor(s, b, r):   # a Live check that looks as a visitor: arg = "<site 
     if s == len(seq) + 2: return ("tools", [mk(b, "attach_evidence", kind="screenshot", title="Desktop width (1440 px)", path="evidence/shot-desktop.png")])
     if s == len(seq) + 3:
         out = " ".join(r) if r else ""
-        return ("tools", [mk(b, "submit_result", verdict="pass", summary="visitor look at " + url + " at 375 px and 1440 px: page answered 200 with the marker; screenshots attached", ruled_out=["the page did not load", "the marker was missing"], criteria=crit(b))])
+        return ("tools", [mk(b, "submit_result", decision=decision(), verdict="pass", summary="visitor look at " + url + " at 375 px and 1440 px: page answered 200 with the marker; screenshots attached", ruled_out=["the page did not load", "the marker was missing"], criteria=crit(b))])
     return ("text", "FINAL visitor: done")
 SC = {"visitor": sc_visitor, "livecheck": sc_livecheck, "leakenv": sc_leakenv, "leakloop": sc_leakloop, "submit": sc_submit, "askowner": sc_askowner, "answered": sc_answered, "writeattempt": sc_writeattempt, "site": sc_site, "memory": sc_memory, "browser": sc_browser, "mcp": sc_mcp, "oneshell": sc_oneshell, "hello": sc_hello, "basic": sc_basic, "env": sc_env, "image": sc_image, "big": sc_big, "turns": sc_turns, "slowtool": sc_slowtool, "compact": sc_compact}
 def is_summary(body):
@@ -260,6 +266,7 @@ class H(BaseHTTPRequestHandler):
             elif mode == "500" and S["left"] > 0: S["left"] -= 1; fail = (500, {}, "api_error")
             elif mode == "529": fail = (529, {}, "overloaded_error")
             elif mode == "401": fail = (401, {}, "authentication_error")
+            elif mode == "404model": fail = (404, {}, "not_found_error")
             elif mode == "429always": fail = (429, {"Retry-After": "1"}, "rate_limit_error")
             elif mode == "context": fail = (400, {}, "context_length_exceeded")
         if fail:

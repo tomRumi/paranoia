@@ -24,6 +24,8 @@ type Deps struct {
 	ToolServers *svc.ToolServers
 	// SkillSources serves Skill sources; nil: the page is not registered.
 	SkillSources *svc.SkillSources
+	// LocalSkills saves a skill of the local source (the New skill form).
+	LocalSkills *svc.LocalSkills
 	// CodeHosts serves Code hosts and the project's pick of a host; nil: the pages are not registered.
 	CodeHosts *svc.CodeHosts
 	// Targets is what the Remove dialog of a project's target calls; nil: a target has no Remove here.
@@ -83,6 +85,7 @@ func Register(d Deps) *S {
 		m.HandleFunc("GET /integrations/skills/{source}", a(true, s.sourcePage))
 		m.HandleFunc("GET /integrations/skills/{source}/{skill}", a(true, s.sourceSkillPage))
 		m.HandleFunc("POST /integrations/skills", a(false, s.sourceAdd))
+		m.HandleFunc("POST /integrations/skills/new", a(false, s.skillNew))
 		m.HandleFunc("POST /integrations/skills/fetch", a(false, s.sourceFetch))
 		m.HandleFunc("POST /integrations/skills/all", a(false, s.sourceAll))
 		m.HandleFunc("POST /integrations/skills/remove", a(false, s.sourceRemove))

@@ -35,13 +35,13 @@ var PermLabels = map[string]string{
 var FactoryLine = map[string]string{
 	"submit_result":    "say how this run ended: a verdict word and a short summary. Call it once, last, when the work is done. A run that ends without it is treated as failed.",
 	"attach_evidence":  "attach a file you wrote under /outbox/evidence/ to the card as evidence.",
-	"ask_owner":        "ask the owner a question (with options if you can); your turn then ends and the card waits for the answer.",
+	"ask_owner":        "ask the owner a question, saying why, with two to four options if you can (each with its consequence, pros, cons, cost, risk and undo, and one recommended); your turn then ends and the card waits for the answer.",
 	"write_scope":      "write the card's scope.",
 	"add_criterion":    "add an acceptance criterion to the card (one property pass or fail can decide).",
 	"edit_criterion":   "change the text of one acceptance criterion, by its id.",
 	"delete_criterion": "delete one acceptance criterion, by its id (the owner can restore it from the card's history).",
 	"create_card":      "create a linked card in this project's Backlog; project names another project's Backlog instead, which only an agent with that right may do.",
-	"file_decision":    "raise a decision for the owner to take.",
+	"file_decision":    "raise a decision for the owner to take: what, why now, and its options in the same form as ask_owner.",
 }
 
 // GradeLine is what ready.md says when the matrix gives criteria_grades rw (Grades): the right to grade is not a tool, so it is said. The Config screen shows the same words.

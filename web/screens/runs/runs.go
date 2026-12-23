@@ -97,17 +97,31 @@ type listRow struct {
 	At                                       time.Time
 }
 
+// unbroken keeps "Dec 23," and "04:12:01 UTC" whole, so the Started column takes two lines at most.
+func unbroken(clock string) string {
+	s := strings.Replace(clock, " ", "\u00a0", 1)
+	if i := strings.LastIndex(s, " UTC"); i >= 0 {
+		s = s[:i] + "\u00a0" + s[i+1:]
+	}
+	return s
+}
+
+// modelCell keeps a model on one line: a long name ends in an ellipsis and is whole in the title.
+func modelCell(m string) core.Cell {
+	return core.Cell{HTML: template.HTML(`<span class="model" title="` + template.HTMLEscapeString(m) + `">` + template.HTMLEscapeString(m) + `</span>`), Sort: m}
+}
+
 // runsTable is the list in the shared table; the whole row opens the run.
 func (r *R) runsTable(out []listRow) core.Table {
 	t := core.Table{Key: "runs", RowKey: "run", Empty: "No runs yet.", Columns: []core.Column{{Key: "run", Label: "Run", Sortable: true, Class: "nw"}, {Key: "status", Label: "Status", Sortable: true, Class: "nw"},
 		{Key: "agent", Label: "Agent", Sortable: true, Class: "nw"}, {Key: "card", Label: "Card", Sortable: true, Class: "nw"}, {Key: "step", Label: "Step", Sortable: true, Class: "nw"}, {Key: "harness", Label: "Harness", Sortable: true, Class: "nw"},
-		{Key: "model", Label: "Model", Sortable: true, Class: "nw"}, {Key: "started", Label: "Started", Sortable: true, Class: "nw"}, {Key: "reason", Label: "Reason", Class: "brk"}}}
+		{Key: "model", Label: "Model", Sortable: true, Class: "nw"}, {Key: "started", Label: "Started", Sortable: true}, {Key: "reason", Label: "Reason", Class: "brk"}}}
 	for _, l := range out {
 		id := strconv.FormatInt(l.ID, 10)
-		started := core.Text(l.Started)
+		started := core.Text(unbroken(l.Started))
 		started.Sort = strconv.FormatInt(l.At.Unix(), 10)
 		t.Rows = append(t.Rows, core.Row{ID: id, Go: "/runs/" + id, Cells: []core.Cell{{HTML: r.render("run_link", l), Sort: id}, {HTML: r.render("run_status", l), Sort: l.Status},
-			core.Text(l.Agent), core.Text(l.Card), core.Text(l.Node), core.Text(l.Harness), core.Text(l.Model), started, core.Text(l.Reason)}})
+			core.Text(l.Agent), core.Text(l.Card), core.Text(l.Node), core.Text(l.Harness), modelCell(l.Model), started, core.Text(l.Reason)}})
 	}
 	return t
 }
@@ -147,6 +161,7 @@ type runPage struct {
 	ID                                                            int64
 	Status, Icon, Agent, Card, Node, Stage, Mode                  string
 	Provider, Wire, Model, Subagent, Effort, Harness, HarnessTree string
+	Answered                                                      string // the model the harness's report names as the one that answered; "" when it named none
 	Image, Digest, Env, Workflow                                  string
 	AgentVer, CommonVer, ProjectVer, GoalsVer                     string
 	Hashes                                                        []kv
@@ -164,6 +179,7 @@ type runPage struct {
 	LastSeq                                                       int64
 	Live, CanCancel, CanRerun, HasTranscript                      bool
 	Attempt                                                       int
+	LogDeleted                                                    string // when what it said was deleted with its session; "" while it is kept
 	Grant                                                         []string
 	Sources                                                       []sourceRow   // what the agent had in its context, in load order (context.go)
 	Sections                                                      template.HTML // other screens' sections (core.SlotRun)
@@ -198,17 +214,25 @@ func (r *R) page(w http.ResponseWriter, q *http.Request, u *core.User) {
 	r.DB.QueryRow(ctx, `SELECT coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label','') FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id
 		WHERE r.id=$1 AND c.state='blocked' AND r.id=(SELECT max(id) FROM ao.runs WHERE card_id=c.id)`, id).Scan(&fixHref, &fixLabel)
 	x.Why = explain(whyIn{Status: x.Status, Tag: x.FailTag, Reason: x.Reason, Project: x.Slug, Agent: x.Agent, Card: x.Card, Provider: x.Provider, FixHref: fixHref, FixLabel: fixLabel, ImageChanged: store.ImageChangedSinceRun(ctx, r.DB, id)})
-	r.loadTools(q, x)
-	x.Sources, _ = r.contextSources(ctx, id)
-	r.loadLines(q, x, 0)
-	if tree, err := agentfs.Open(filepath.Join(r.RunDir, container, "outbox")); err == nil {
-		_, e1 := tree.ReadFile("export/transcript.md", 1)
-		x.HasTranscript = e1 == nil || strings.Contains(e1.Error(), "too big")
-		tree.Close()
+	if x.LogDeleted == "" { // the run's folder waits for the clean-up: nothing of it is read back
+		r.loadTools(q, x)
+		x.Sources, _ = r.contextSources(ctx, id)
+		r.loadLines(q, x, 0)
+		x.HasTranscript = hasTranscript(filepath.Join(r.RunDir, container, "outbox"))
 	}
 	x.Sections = r.Core.Sections(ctx, core.SlotRun, u, strconv.FormatInt(id, 10))
 	body := r.render("run_page", x)
 	r.Core.Render(w, q, u, 200, core.Page{Title: fmt.Sprintf("R-%d", id), Crumbs: []core.Crumb{{Label: "Runs", Href: "/runs"}, {Label: fmt.Sprintf("R-%d", id)}}, Body: body})
+}
+
+func hasTranscript(outbox string) bool {
+	tree, err := agentfs.Open(outbox)
+	if err != nil {
+		return false
+	}
+	defer tree.Close()
+	_, err = tree.ReadFile("export/transcript.md", 1)
+	return err == nil || strings.Contains(err.Error(), "too big")
 }
 
 func short(s *string) string {
@@ -325,8 +349,13 @@ func (r *R) transcript(w http.ResponseWriter, q *http.Request, u *core.User) {
 		return
 	}
 	var name string
-	if r.DB.QueryRow(q.Context(), `SELECT container_name FROM ao.runs WHERE id=$1`, id).Scan(&name) != nil {
+	var deleted *time.Time
+	if r.DB.QueryRow(q.Context(), `SELECT container_name, log_deleted_at FROM ao.runs WHERE id=$1`, id).Scan(&name, &deleted) != nil {
 		http.NotFound(w, q)
+		return
+	}
+	if deleted != nil {
+		http.Error(w, "The log of this run was deleted with its session on "+deleted.UTC().Format("2006-01-02")+".", http.StatusGone)
 		return
 	}
 	tree, err := agentfs.Open(filepath.Join(r.RunDir, name, "outbox"))
@@ -358,22 +387,22 @@ func (r *R) loadRun(ctx context.Context, id int64) (*runPage, string, error) {
 	var agv, cv, pv, gv *int
 	var cvs, pvs, avs, gvs *string
 	var created time.Time
-	var started, ended *time.Time
+	var started, ended, deleted *time.Time
 	var exit *int
 	var result, hashes, grant []byte
 	var reason, tag, stop *string
 	var container, mode, stage, node string
-	err := r.DB.QueryRow(ctx, `SELECT r.id, r.status, a.name, coalesce(p.prefix||'-'||c.no,''), coalesce(r.node_id,''), coalesce(r.stage_key,''), r.mode, pr.name, pr.wire, r.model, coalesce(r.resolved_models->>'subagent',''), r.effort, h.name||' '||h.version, h.tree_sha256,
+	err := r.DB.QueryRow(ctx, `SELECT r.id, r.status, a.name, coalesce(p.prefix||'-'||c.no,''), coalesce(r.node_id,''), coalesce(r.stage_key,''), r.mode, pr.name, pr.wire, r.model, coalesce(r.resolved_models->>'subagent',''), coalesce(r.resolved_models->>'answered',''), r.effort, h.name||' '||h.version, h.tree_sha256,
 			ev.image_ref, r.image_digest, e.name||' v'||ev.version, coalesce(w.slug||' v'||wv.version,''), av.version, av.instructions_sha, cvv.version, cvv.sha, pvv.version, pvv.sha, gvv.version, gvv.sha,
 			r.reason, r.fail_tag, r.stop_reason, r.exit_code, r.created_at, r.started_at, r.ended_at, r.turns, r.model_calls, r.input_tokens, r.output_tokens, r.cache_tokens,
-			r.result, r.role_hashes, r.grant_json, r.container_name, r.attempt, coalesce(p.slug,'')
+			r.result, r.role_hashes, r.grant_json, r.container_name, r.attempt, coalesce(p.slug,''), r.log_deleted_at
 		FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id JOIN ao.agent_versions av ON av.id=r.agent_version_id JOIN ao.providers pr ON pr.id=r.provider_id
 		JOIN ao.harness_versions h ON h.id=r.harness_version_id JOIN ao.env_versions ev ON ev.id=r.env_version_id JOIN ao.envs e ON e.id=ev.env_id
 		LEFT JOIN ao.workflow_versions wv ON wv.id=r.workflow_version_id LEFT JOIN ao.workflows w ON w.id=wv.workflow_id
 		LEFT JOIN ao.goals_versions gvv ON gvv.id=r.goals_version_id LEFT JOIN ao.instruction_versions cvv ON cvv.id=r.common_version_id LEFT JOIN ao.instruction_versions pvv ON pvv.id=r.project_instr_ver_id
 		LEFT JOIN ao.cards c ON c.id=r.card_id LEFT JOIN ao.projects p ON p.id=r.project_id WHERE r.id=$1`, id).
-		Scan(&x.ID, &x.Status, &ag, &x.Card, &node, &stage, &mode, &prov, &wire, &model, &x.Subagent, &effort, &harness, &tree, &image, &digest, &env, &wf, &agv, &avs, &cv, &cvs, &pv, &pvs, &gv, &gvs,
-			&reason, &tag, &stop, &exit, &created, &started, &ended, &x.Turns, &x.ModelCalls, &x.In, &x.Out, &x.Cache, &result, &hashes, &grant, &container, &x.Attempt, &x.Slug)
+		Scan(&x.ID, &x.Status, &ag, &x.Card, &node, &stage, &mode, &prov, &wire, &model, &x.Subagent, &x.Answered, &effort, &harness, &tree, &image, &digest, &env, &wf, &agv, &avs, &cv, &cvs, &pv, &pvs, &gv, &gvs,
+			&reason, &tag, &stop, &exit, &created, &started, &ended, &x.Turns, &x.ModelCalls, &x.In, &x.Out, &x.Cache, &result, &hashes, &grant, &container, &x.Attempt, &x.Slug, &deleted)
 	if err != nil {
 		return nil, "", err
 	}
@@ -398,6 +427,9 @@ func (r *R) loadRun(ctx context.Context, id int64) (*runPage, string, error) {
 		x.ExitCode = strconv.Itoa(*exit)
 	}
 	x.Created = r.clock(created)
+	if deleted != nil {
+		x.LogDeleted = deleted.UTC().Format("2006-01-02")
+	}
 	if started != nil {
 		x.Started = r.clock(*started)
 	}
@@ -417,16 +449,22 @@ func (r *R) loadRun(ctx context.Context, id int64) (*runPage, string, error) {
 			x.Hashes = append(x.Hashes, kv{map[string]string{"goals": "Project goals", "common": "Common rules", "agent": "Agent instructions", "project": "Project instructions", "role_md": "role.md as given"}[k], h[k][:12]})
 		}
 	}
+	x.Grant = grantWords(grant)
+	return &x, container, nil
+}
+
+// grantWords names what the run's grant held.
+func grantWords(grant []byte) (out []string) {
 	var g struct {
 		Servers      []struct{ Name string } `json:"servers"`
 		FactoryTools []string                `json:"factory_tools"`
 	}
 	json.Unmarshal(grant, &g)
 	for _, s := range g.Servers {
-		x.Grant = append(x.Grant, "server "+s.Name)
+		out = append(out, "server "+s.Name)
 	}
 	if len(g.FactoryTools) > 0 {
-		x.Grant = append(x.Grant, "factory tools: "+strings.Join(g.FactoryTools, ", "))
+		out = append(out, "factory tools: "+strings.Join(g.FactoryTools, ", "))
 	}
-	return &x, container, nil
+	return out
 }

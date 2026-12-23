@@ -466,6 +466,13 @@ func (m *M) startRun(c *mc, n rules.Node, kind string) {
 }
 
 func (m *M) agentTick(c *mc, n rules.Node) {
+	if st, ok := m.g.StageNode(m.g.StageOf(n.ID)); ok && st.WIP && !c.wip { // a way back past the stage node takes the stage's place here
+		if m.held() >= m.wipLimit {
+			m.beginWait(c, "waiting_wip", waitRecheck)
+			return
+		}
+		c.wip = true
+	}
 	if n.ID == "n8" { // the node with restore_point: true
 		if !m.restorePoint(c, fmt.Sprintf("p%d|%s", c.placement, n.ID)) {
 			return
@@ -724,7 +731,7 @@ func (m *M) publishBefore(cond rules.Node) (rules.Node, bool) {
 		}
 		for _, up := range m.g.Edges {
 			if up.To == e.From && up.Kind == "next" {
-				if p, ok := m.g.N(up.From); ok && p.Type == "connector" {
+				if p, ok := m.g.N(up.From); ok && p.Type == "connector" && p.Action == "publish" {
 					if lc, ok := m.liveCheckAfter(p); ok && lc.ID == e.From {
 						return p, true
 					}
@@ -745,6 +752,10 @@ func (m *M) pubKey(c *mc) string {
 }
 
 func (m *M) connectorTick(c *mc, n rules.Node) {
+	if n.Action == "checks" { // this model's project is a site: it has no code host to wait for
+		m.next(c, n.ID)
+		return
+	}
 	key := m.pubKey(c)
 	st, has := c.pub[key]
 	if !has { // tick 1: a point newer than the limit, then the effect row, committed before the call

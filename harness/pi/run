@@ -18,9 +18,9 @@ gen_config() {
   # (OpenRouter's free models: 20 requests a minute) needs longer waits; role.json may say retry_max_retries and retry_base_delay_ms. Absent: Pi's own defaults.
   jq '{retry:{enabled:true, maxRetries:(.retry_max_retries // 3), baseDelayMs:(.retry_base_delay_ms // 2000), maxAgentDelayMs:60000}}' $ROLE > /state/pi/settings.json
   # MCP: {name, url} over HTTP, or {name, command, args?, env?} over stdio. Full descriptions (exposure direct). NO Authorization header unless the entry names a bearer_env (a server that is not behind
-  # the broker; the launcher never sets one: the broker knows a run by its socket).
-  jq '{mcpServers:([.mcp[]? | select(.url or .command) | {(.name|gsub("[^A-Za-z0-9_-]";"_")):
-        (if .url then ({url:.url, exposure:"direct"} + (if .bearer_env then {headers:{Authorization:("Bearer ${" + .bearer_env + "}")}} else {} end)) else ({command:.command, args:(.args // []), cwd:"/outbox", exposure:"direct"} + (if .env then {env:.env} else {} end)) end)}] | add // {})}' $ROLE > /state/pi/mcp.json
+  # the broker; the launcher never sets one: the broker knows a run by its socket). timeout: the run's tool_timeout_seconds (Pi's own default cuts a call at 60 s).
+  jq '.tool_timeout_seconds as $t | {mcpServers:([.mcp[]? | select(.url or .command) | {(.name|gsub("[^A-Za-z0-9_-]";"_")):
+        ((if .url then ({url:.url, exposure:"direct"} + (if .bearer_env then {headers:{Authorization:("Bearer ${" + .bearer_env + "}")}} else {} end)) else ({command:.command, args:(.args // []), cwd:"/outbox", exposure:"direct"} + (if .env then {env:.env} else {} end)) end) + (if $t then {timeout:$t} else {} end))}] | add // {})}' $ROLE > /state/pi/mcp.json
 }
 # Pi's events, in the product's kinds (design 8.1): llm = an assistant message, tool = a tool call and its end, step_start/step_end = a turn.
 FILTER='(select(.type=="turn_start") | {t:now,kind:"step_start",text:"turn"}),

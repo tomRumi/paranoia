@@ -49,9 +49,7 @@ func TestWatchdogScript(t *testing.T) {
 		}
 	}))
 	defer hz.Close()
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	deadURL := "http://" + ln.Addr().String() + "/healthz"
-	ln.Close()
+	deadURL := "http://127.0.0.1:1/healthz"
 
 	dir, err := os.MkdirTemp("", "wd") // short: a unix socket path has a length limit
 	if err != nil {

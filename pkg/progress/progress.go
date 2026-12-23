@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"agent_orchestrator/pkg/cut"
 )
 
 // SettingKey is the one setting row (migration 0711 puts 30 there).
@@ -91,9 +93,7 @@ func Check(ctx context.Context, db DB, unit time.Duration, runID int64) (Verdict
 	if open || silent < float64(n)*unit.Seconds() {
 		return Verdict{}, nil
 	}
-	if len(text) > 60 {
-		text = text[:60] + "..."
-	}
+	text = cut.Keep(text)
 	if text == "" {
 		text = "nothing yet"
 	}

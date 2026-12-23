@@ -114,6 +114,9 @@ func realistic(t *testing.T) *pgxpool.Pool {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(context.Background(), `UPDATE ao.agent_versions SET model_family='opus' WHERE agent_id=(SELECT id FROM ao.agents WHERE name='engineer')`); err != nil { // a "Latest Opus" agent travels as one
+		t.Fatal(err)
+	}
 	return pool
 }
 

@@ -150,7 +150,7 @@ func (g *Grant) scrubSecrets() []*SecretRef {
 }
 
 // HoldsSecrets says whether any secret value is put into the run's container: the subscription token as environment (an API or bearer key stays with the broker), or a tool credential as a file. A run that holds one must not have open
-// egress, because the agent can read what is in its own container and send it anywhere (cmd/ao openEgress). Until the model key moves to a broker proxy, every run with a keyed provider holds one.
+// egress, because the agent can read what is in its own container and send it anywhere (cmd/ao openEgress).
 func (g *Grant) HoldsSecrets() bool { return len(g.heldSecrets()) > 0 }
 
 // HoldsToken says whether the run's provider key is put into its container (the subscription token, which no proxy may swap), and HoldsCredentialFiles whether a tool credential is. The owner may

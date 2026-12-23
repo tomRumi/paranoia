@@ -39,7 +39,7 @@ func TestTheThreadDrawsAnswersRunsAndTheSendKey(t *testing.T) {
 		{ID: 4, Role: "system", Body: "Not answered: the app restarted before this turn ended. Send it again.", RunID: 9},
 		{ID: 5, Role: "user", Body: "And check WPS-12 again.", RunID: 11, Pending: true},
 	})
-	vm := ThreadVM{Agent: "deputy-owner", ChatID: 5, Model: "claude-opus-5-5 on anthropic-max", Env: "deputy-ops", Key: "k-123", Msgs: ms, Pending: true, Awaiting: 2, CanCheckAll: true}
+	vm := ThreadVM{Agent: "deputy-owner", ChatID: 5, Model: "claude-opus-5-5 on anthropic-max", Key: "k-123", Msgs: ms, Pending: true, Awaiting: 2, CanCheckAll: true}
 	p := Page(tpl, vm)
 	body, act := string(p.Body), string(p.Actions)
 	for _, want := range []string{`class="mu-b">Check the CI`, `<p>The last run-all on 4f2c1 is green`, `<p>I noted it`, `href="/runs/7"`, "Not answered: the app restarted", `href="/runs/9"`,
@@ -56,6 +56,22 @@ func TestTheThreadDrawsAnswersRunsAndTheSendKey(t *testing.T) {
 		t.Errorf("an idle thread polls or lacks the empty line:\n%s", idle)
 	}
 	shot(t, "chat-deputy-owner", `<header class="hd" style="display:flex;gap:8px;padding:8px 16px;align-items:center"><b>Chat / deputy-owner</b><span class="grow"></span>`+act+`</header><div class="main" style="flex:1;min-height:0;display:flex">`+body+`</div>`)
+}
+
+// An agent writes Markdown, so its answer is drawn as headings, lists and tables, a card's key as a link to the card, and what it writes as HTML stays words. The user's own message is
+// drawn as typed (Tom, 2026-12-23: the marks showed in every answer).
+func TestAnAgentsAnswerIsFormatted(t *testing.T) {
+	answer := "I filed **PAR-121**, see [the card](PAR-121).\n\n- one\n- two\n\n| # | Status |\n|---|---|\n| 1 | Met |\n\n<b onclick=x>no tag</b>"
+	body := string(Page(Templates(), ThreadVM{Agent: "deputy-owner", ChatID: 5, Key: "k", Msgs: Msgs([]pkgchat.Message{
+		{ID: 1, Role: "user", Body: "Is **this** one line?", RunID: 7}, {ID: 2, Role: "agent", Body: answer, RunID: 7}})}).Body)
+	for _, want := range []string{"<strong>PAR-121</strong>", `<a href="/card/PAR-121">the card</a>`, "<li>one</li>", "<td>Met</td>", "&lt;b onclick=x&gt;no tag", `class="mu-b">Is **this** one line?`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the thread lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "**PAR-121**") || strings.Contains(body, "<b onclick") {
+		t.Errorf("the answer shows its marks, or its HTML is a tag:\n%s", body)
+	}
 }
 
 // The card's "Deputy-owner check" block: the verdict as a pill with the summary, the evidence a line each (no newline in the HTML: the side panel is sent on one line) and the run;
@@ -124,16 +140,16 @@ func TestPendingFromChatAndAnEmptySlotAreSaid(t *testing.T) {
 func TestTheLeftColumnListsTheAgentsAndTheOpenAgentsSessions(t *testing.T) {
 	tpl := Templates()
 	vm := ThreadVM{Agent: "engineer", ChatID: 8, Model: "claude-opus-5-5 on anthropic-max", Key: "k",
-		Agents:   []AgentVM{{Name: "architect"}, {Name: "deputy-owner"}, {Name: "engineer", On: true}},
-		Sessions: []SessionVM{{ID: 8, Label: "Plan the migration of the billing tables…", Date: "2026-12-12", On: true}, {ID: 3, Label: "New session", Date: "2026-12-10"}}}
+		Agents: []AgentVM{{Name: "architect"}, {Name: "deputy-owner"}, {Name: "engineer", On: true}},
+		List:   ListVM{Agent: "engineer", Current: 8, Live: []SessionVM{{ID: 8, Label: "Plan the migration of the billing tables…", Date: "2026-12-12", On: true}, {ID: 3, Label: "New session", Date: "2026-12-10"}}}}
 	body := string(Page(tpl, vm).Body)
-	for _, want := range []string{`href="/chat/architect"`, `href="/chat/deputy-owner"`, `class="cr on" href="/chat/engineer/8"`, `href="/chat/engineer/3"`, "Plan the migration of the billing tables…", "2026-12-10",
-		`method="post" action="/chat/engineer/new"`, "New session", `hx-post="/chat/engineer/8"`} {
+	for _, want := range []string{`href="/chat/architect"`, `href="/chat/deputy-owner"`, `class="cr on" href="/chat/engineer"`, `href="/chat/engineer/3"`, "Plan the migration of the billing tables…", "2026-12-10",
+		`href="/chat/engineer/new"`, `aria-label="Actions for session Plan the migration of the billing tables…"`, `id="end-session"`, "New session", `hx-post="/chat/engineer/8"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the thread page lacks %s:\n%s", want, body)
 		}
 	}
-	if strings.Count(body, "Plan the migration") != 1 || strings.Index(body, `/chat/engineer/8"`) > strings.Index(body, `/chat/engineer/3"`) {
+	if strings.Count(body, `class="cs-l">Plan the migration`) != 1 || strings.Index(body, `/chat/engineer/8"`) > strings.Index(body, `/chat/engineer/3"`) {
 		t.Errorf("sessions are listed once, newest first:\n%s", body)
 	}
 	var b strings.Builder

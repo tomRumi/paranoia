@@ -1,0 +1,350 @@
+package engine
+
+// The code host's CI of a card's branch (PAR-57). Two connector nodes of a code project read it: the one with the action "checks", after the step that writes, and the publish. Each
+// brings main into the card's branch, opens the merge request and looks at the CI of exactly that commit, with no agent running. Green (or no CI) goes on; a red CI or a conflict takes
+// the node's back edge, a round like any send-back; anything the code host has not said yet, a silent host included, is a later look: never a failed attempt.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/graph"
+)
+
+// gitTime is what bringing the branch up to date may take beside the connector's verbs: a fetch, the merge and a push.
+const gitTime = 3 * time.Minute
+
+// The end of a failing job's log that is kept: what an engineer is given.
+const logLines, logBytes = 100, 8000
+
+// ciState is the connector's ci_status answer (pkg/connector code.go).
+type ciState struct {
+	State  string `json:"state"`
+	SHA    string `json:"sha"`
+	URL    string `json:"url"`
+	Detail string `json:"detail"`
+	Merged bool   `json:"merged"` // the card's request is merged and its branch holds nothing newer
+	Runs   []struct {
+		Workflow string `json:"workflow"`
+		State    string `json:"state"`
+		URL      string `json:"url"`
+	} `json:"runs"`
+}
+
+func (s ciState) runs() string {
+	var b strings.Builder
+	for _, r := range s.Runs {
+		fmt.Fprintf(&b, "%s: %s %s\n", r.Workflow, r.State, r.URL)
+	}
+	return b.String()
+}
+
+// What a look at the code host comes to.
+const (
+	lookOn        = "on"        // nothing to wait for: no code host, no branch work, or no CI
+	lookMerged    = "merged"    // the request is merged already
+	lookGreen     = "green"     // the CI of the head is green
+	lookWait      = "wait"      // not said yet, the host silent included
+	lookCancelled = "cancelled" // a run was cancelled or skipped and no job failed: a person re-runs it on the host
+	lookRed       = "red"
+	lookConflict  = "conflict"
+	lookDiverged  = "diverged" // the branch moved both on the host and here
+)
+
+type ciLook struct {
+	kind  string
+	head  string // the head brought up to date and pushed at this visit; "" = bring it up to date at the next look
+	base  string // the commit of main this look brought in, "" if none
+	ci    ciState
+	words string
+	log   struct {
+		Check string `json:"check"`
+		URL   string `json:"url"`
+		Log   string `json:"log"`
+	}
+	files []string
+}
+
+// updateBranch is Branches.Update with its failures sorted: a nil look means it worked.
+func (e *eng) updateBranch(ctx context.Context, slug, cardKey string) (string, string, *ciLook) {
+	head, base, err := e.d.Branches.Update(ctx, slug, cardKey)
+	var conflict interface{ ConflictFiles() []string }
+	var diverged interface{ Diverged() bool }
+	switch {
+	case err == nil:
+		return head, base, nil
+	case errors.As(err, &conflict):
+		return "", "", &ciLook{kind: lookConflict, files: conflict.ConflictFiles()}
+	case errors.As(err, &diverged) && diverged.Diverged():
+		return "", "", &ciLook{kind: lookDiverged, words: err.Error()}
+	}
+	return "", "", silent("the card's branch could not be brought up to date: " + err.Error())
+}
+
+func silent(why string) *ciLook {
+	return &ciLook{kind: lookWait, words: "Waiting for the code host, which did not answer: " + firstLine(why)}
+}
+
+// lookCI is one look, outside any transaction. head is the one already pushed at this visit ("": bring the branch up to date first), so a moving main does not restart a running CI.
+func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string) (out ciLook) {
+	var base string
+	defer func() { out.base = base }()
+	var st ciState
+	if err := e.callConnector(ctx, slug, "ci_status", map[string]any{"card": cardKey}, &st); err != nil {
+		l := silent("ci_status: " + err.Error())
+		l.head = head
+		return *l
+	}
+	if st.Merged {
+		return ciLook{kind: lookMerged, ci: st}
+	}
+	if e.d.Branches == nil {
+		return ciLook{kind: lookOn}
+	}
+	if head == "" {
+		h, b, bad := e.updateBranch(ctx, slug, cardKey)
+		base = b
+		if bad != nil {
+			return *bad
+		}
+		if h == "" {
+			return ciLook{kind: lookOn}
+		}
+		head = h
+	}
+	fail := func(why string) ciLook {
+		l := silent(why)
+		l.head = head
+		return *l
+	}
+	if err := e.callConnector(ctx, slug, "mr_open", map[string]any{"card": cardKey, "title": cardKey + ": " + title}, nil); err != nil {
+		return fail("mr_open: " + err.Error())
+	}
+	st = ciState{}
+	if err := e.callConnector(ctx, slug, "ci_status", map[string]any{"card": cardKey}, &st); err != nil {
+		return fail("ci_status: " + err.Error())
+	}
+	if st.SHA != head { // the request shows another commit: an older CI says nothing about this one
+		return ciLook{kind: lookWait, ci: st, words: fmt.Sprintf("Waiting for the checks of %.12s: the merge request %s does not show that commit yet", head, st.URL)}
+	}
+	l := ciLook{head: head, ci: st}
+	switch st.State {
+	case "success":
+		l.kind = lookGreen
+	case "none":
+		l.kind = lookOn
+	case "failure":
+		e.red(ctx, slug, cardKey, &l)
+	case "cancelled":
+		l.kind = lookCancelled
+	default:
+		l.kind, l.words = lookWait, fmt.Sprintf("Waiting for the checks of %s to pass. %s", st.URL, st.Detail)
+	}
+	return l
+}
+
+// red makes the look a red one and fetches the end of the failed job's log. A log that cannot be read is said so: the failing check and its link still reach the engineer.
+func (e *eng) red(ctx context.Context, slug, cardKey string, l *ciLook) {
+	l.kind = lookRed
+	if err := e.callConnector(ctx, slug, "ci_log", map[string]any{"card": cardKey, "sha": l.ci.SHA}, &l.log); err != nil {
+		l.log.Log = "(the log could not be read: " + firstLine(err.Error()) + ")"
+	}
+}
+
+// logTail is the end of a job's log as it is kept: no NUL (the database takes none) and no terminal escapes, the last logLines lines, at most logBytes.
+func logTail(s string) string {
+	s = strings.ToValidUTF8(ansiRe.ReplaceAllString(strings.ReplaceAll(s, "\x00", ""), ""), "�")
+	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n"), "\n")
+	if len(lines) > logLines {
+		lines = lines[len(lines)-logLines:]
+	}
+	s = strings.Join(lines, "\n")
+	if len(s) > logBytes {
+		s = strings.ToValidUTF8(s[len(s)-logBytes:], "")
+	}
+	return s
+}
+
+// checksTick is the connector node with the action "checks". Its effect row (kind ci_checks, `started` while the card waits there: the code host's webhook wakes it) keeps the pushed head.
+func (e *eng) checksTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
+	if c.Connector == nil || e.d.Connector == nil || e.d.Branches == nil { // no code host: nothing to wait for
+		return e.goOn(tx, c, g, n)
+	}
+	key := c.gateKey(n.ID) + ":checks"
+	tx.X(`INSERT INTO ao.effects(key,kind,policy,status,project_id,card_id) VALUES ($1,'ci_checks','verify_first','started',$2,$3)
+		ON CONFLICT (key) DO UPDATE SET status='started', output=NULL, ended_at=NULL WHERE ao.effects.status<>'started'`, key, c.Project, c.ID)
+	head := e.pushedHead(tx, key)
+	slug, cardKey, title := c.Slug, c.key(), c.Title
+	c.ask = &call{
+		bound: e.connectorBound(tx, c, 5) + gitTime, // manifest, ci_status, mr_open, ci_status, ci_log
+		do: func(ctx context.Context) (any, error) {
+			code, err := e.codeProfile(ctx, slug)
+			if err != nil {
+				return *silent(err.Error()), nil
+			}
+			if !code {
+				return ciLook{kind: lookOn}, nil
+			}
+			return e.lookCI(ctx, slug, cardKey, title, head), nil
+		},
+		apply: func(x Tx, c *card, res any, err error) error {
+			if err != nil {
+				return err
+			}
+			l := res.(ciLook)
+			e.broughtUp(x, c, l.head, l.base)
+			switch l.kind {
+			case lookOn, lookMerged, lookGreen:
+				if l.kind == lookGreen {
+					e.greenEvidence(x, c, l.ci, l.ci.URL)
+				}
+				if err := e.resolve(x, noticeKey(key), "the checks passed or there is nothing to wait for"); err != nil {
+					return err
+				}
+				x.X(`UPDATE ao.effects SET status='done', ended_at=now() WHERE key=$1`, key)
+				return e.goOn(x, c, g, n)
+			}
+			return e.afterLook(x, c, g, n, key, l)
+		},
+	}
+	return nil
+}
+
+func (e *eng) goOn(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
+	to, ok := g.NextOf(n.ID)
+	if !ok {
+		return fmt.Errorf("connector node %s has no next edge", n.ID)
+	}
+	return e.enter(tx, c, g, to)
+}
+
+func (e *eng) pushedHead(tx Tx, key string) (head string) {
+	tx.Q1(`SELECT coalesce((SELECT output->>'head' FROM ao.effects WHERE key=$1), '')`, []any{key}, &head)
+	return head
+}
+
+// recheck leaves the card at its node with the words on it and looks again.
+func (e *eng) recheck(x Tx, c *card, words string) {
+	x.X(`UPDATE ao.cards SET state_detail=$2, due_at=now()+$3::interval, waiting_since=coalesce(waiting_since, now()) WHERE id=$1`, c.ID, words, secs(e.cfg.DecisionRecheck))
+}
+
+func noticeKey(effect string) string { return "ci:" + effect }
+
+func (e *eng) resolve(x Tx, key, answer string) error {
+	if e.d.Notify == nil {
+		return nil
+	}
+	return e.d.Notify.ResolveInbox(x.ctx, x.Tx, key, answer)
+}
+
+func (e *eng) greenEvidence(x Tx, c *card, ci ciState, url string) {
+	e.ciEvidence(x, c, fmt.Sprintf("CI success for %.12s (the code host's runs)", ci.SHA), ci.runs()+ci.Detail, url, true)
+}
+
+// ciEvidence records a CI result on the card (kind ci_run), which is also what an agent's delta shows of it (pkg/render). once: the same title is not written twice.
+func (e *eng) ciEvidence(x Tx, c *card, title, body, url string, once bool) {
+	x.X(`INSERT INTO ao.evidence(card_id, kind, title, body, url, created_by) SELECT $1, 'ci_run', $2, $3, NULLIF($4,''), $5
+		WHERE NOT $6 OR NOT EXISTS (SELECT 1 FROM ao.evidence WHERE card_id=$1 AND kind='ci_run' AND title=$2)`, c.ID, title, body, url, e.sys, once)
+}
+
+// afterLook is the part of a look that both nodes treat alike: wait, and the ways back.
+func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string, l ciLook) error {
+	e.broughtUp(x, c, l.head, l.base)
+	keep := func() {
+		x.X(`UPDATE ao.effects SET output=coalesce(output,'{}')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": l.head}))
+	}
+	var why, words string
+	switch l.kind {
+	case lookWait:
+		keep()
+		e.recheck(x, c, l.words)
+		return nil
+	case lookCancelled:
+		keep()
+		words = fmt.Sprintf("A check of %s was cancelled or skipped and none failed: re-run it on the code host, and the card goes on once it is green", l.ci.URL)
+		e.recheck(x, c, words)
+		if n.Cfg.Action == "publish" {
+			e.stepAside(x, c, key)
+		}
+		if e.d.Notify == nil {
+			return nil
+		}
+		_, err := e.d.Notify.Inbox(x.ctx, x.Tx, contract.InboxItem{Key: noticeKey(key), Kind: "notice", Card: c.ID, From: contract.ActorID(e.sys), GateNode: n.ID,
+			Title: "Re-run the checks of " + c.key() + " in the code host", Sub: l.ci.URL, Body: words + ".\n\n" + l.ci.runs()})
+		return err
+	case lookDiverged:
+		e.block(x, c, "INFRA", sentence(l.words)+". Settle it, then Re-run.")
+		e.wakeQueue(x, c)
+		return nil
+	case lookConflict:
+		files := strings.Join(l.files, ", ")
+		e.ciEvidence(x, c, "Conflict with main: "+firstLine(files),
+			"main could not be brought into the card's branch; no CI ran. Merge origin/main into the branch and settle these files:\n"+strings.Join(l.files, "\n"), "", false)
+		why = "the card's branch conflicts with main in: " + files
+		words = "The card's branch conflicts with main in: " + files + ". Nothing was merged."
+	case lookRed:
+		check, url := l.log.Check, l.log.URL
+		if url == "" {
+			url = l.ci.URL
+		}
+		body := fmt.Sprintf("Commit: %s\nFailing check: %s\nLink: %s\n\n%s%s\n", l.ci.SHA, check, url, l.ci.runs(), l.ci.Detail)
+		if t := logTail(l.log.Log); t != "" {
+			body += "\nThe end of the failing job's log:\n" + t
+		}
+		e.ciEvidence(x, c, fmt.Sprintf("CI failure for %.12s (the code host's runs)", l.ci.SHA), body, url, false)
+		why = fmt.Sprintf("the CI of %.12s failed: %s", l.ci.SHA, firstLine(l.ci.Detail))
+		words = "The CI of the merge request " + l.ci.URL + " failed: " + sentence(l.ci.Detail) + ". Nothing was merged."
+	default:
+		return fmt.Errorf("a look of the kind %q has no way on", l.kind)
+	}
+	if err := e.resolve(x, noticeKey(key), "the checks have answered"); err != nil {
+		return err
+	}
+	x.X(`UPDATE ao.effects SET status='failed', ended_at=now() WHERE key=$1`, key)
+	e.wakeQueue(x, c)
+	back, ok := g.EdgeOf(n.ID, graph.Back)
+	if !ok { // a workflow from before the way back
+		e.block(x, c, "INFRA", words+" Fix it on the card's branch, then Re-run.")
+		return nil
+	}
+	e.hist(x, 0, "gate", "connector.sent_back", c, 0, n.Cfg.Name+": "+why)
+	return e.applyEdge(x, c, g, back, why)
+}
+
+// codePublish is one look of a code project's publish: the same update and CI as the checks node, then the merge, which the connector does only when the CI of the head is green. The
+// request merged already is asked first and merged without an update: the merge deletes the branch, and a push would make it again.
+func (e *eng) codePublish(ctx context.Context, slug, cardKey, title, head string) any {
+	l := e.lookCI(ctx, slug, cardKey, title, head)
+	var m merging
+	var err error
+	switch l.kind {
+	case lookMerged:
+		err = e.callConnector(ctx, slug, "merge", map[string]any{"card": cardKey}, &m.Merge)
+	case lookOn, lookGreen:
+		m, err = e.mergeRequest(ctx, slug, cardKey, title)
+	default:
+		return l
+	}
+	if err != nil {
+		w := silent(err.Error())
+		w.head, w.base = l.head, l.base
+		return *w
+	}
+	switch ci := m.Merge.CI; {
+	case m.Merge.Result == "ci_not_green" && ci != nil && ci.State == "failure":
+		red := ciLook{head: l.head, base: l.base, ci: *ci}
+		if red.ci.URL == "" {
+			red.ci.URL = m.Merge.URL
+		}
+		e.red(ctx, slug, cardKey, &red)
+		return red
+	case m.Merge.Result == "ci_not_green" && ci != nil && ci.State == "cancelled":
+		return ciLook{kind: lookCancelled, head: l.head, base: l.base, ci: *ci}
+	}
+	m.head, m.base = l.head, l.base
+	return m
+}

@@ -2,13 +2,13 @@
   {
     "name": "claude",
     "version": "2.1.311",
-    "tree_sha256": "1546cbcd90468324993e07d7e66ad9d058533cee977ea2e8040ea0b1ac5d40a9",
+    "tree_sha256": "d3c8b1dcfd80ca18cc1fb1d5b589bb6ea7bc81b2003678fa02ae491caeda1536",
     "suite": "ci/harness-contract/real.sh claude",
-    "suite_sha256": "b23861f5d7b4dc5258f81a8d0ffa482ad667de4fff1a7a7f574be2b6228f7a75",
+    "suite_sha256": "9d57ac14994bcaa328c8636588f5eb73659fa6bbe4e2dab80c19d19ecd510c9f",
     "result": "ALL PASS",
-    "commit": "81515207edfe98167e6fbf0f2ae1576170be926b",
-    "release": "2.1.42",
-    "ran_at": "2026-12-22T18:26:20Z",
+    "commit": "806b3ed5487ce0a06ce1d2b29d68e8a4f98bcfbb",
+    "release": "2.2.0",
+    "ran_at": "2026-12-23T22:30:53Z",
     "always": [
       "batch",
       "claude-api",
@@ -31,25 +31,25 @@
   {
     "name": "fake",
     "version": "1",
-    "tree_sha256": "0e1ffb8431e3a908ee85b21b6813fb060abed0db64bfdc32d3373f5428008a9c",
+    "tree_sha256": "96391b290bbe9ac58ac33047d7b92bc8e4b82f3089e96d56fb8a310c3dff92f0",
     "suite": "ci/harness-contract/run.sh",
     "suite_sha256": "13a29025928494ca7bee9992136e5d268060fec5ecc0abd35d6de01c863b244e",
     "result": "ALL PASS",
-    "commit": "81515207edfe98167e6fbf0f2ae1576170be926b",
-    "release": "2.1.42",
-    "ran_at": "2026-12-22T18:26:46Z",
+    "commit": "806b3ed5487ce0a06ce1d2b29d68e8a4f98bcfbb",
+    "release": "2.2.0",
+    "ran_at": "2026-12-23T22:31:22Z",
     "always": []
   },
   {
     "name": "pi",
     "version": "1.5.0",
-    "tree_sha256": "00a8e73872f99ca6f33576db62bb388ac26758cb6e0297d5ee9ee386ee467343",
+    "tree_sha256": "22a3b5bfd456dd722efa3df16011be78dc552a91c41c23b283b8c8c7ebb9a7ea",
     "suite": "ci/harness-contract/real.sh pi",
-    "suite_sha256": "b23861f5d7b4dc5258f81a8d0ffa482ad667de4fff1a7a7f574be2b6228f7a75",
+    "suite_sha256": "9d57ac14994bcaa328c8636588f5eb73659fa6bbe4e2dab80c19d19ecd510c9f",
     "result": "ALL PASS",
-    "commit": "81515207edfe98167e6fbf0f2ae1576170be926b",
-    "release": "2.1.42",
-    "ran_at": "2026-12-22T18:28:09Z",
+    "commit": "806b3ed5487ce0a06ce1d2b29d68e8a4f98bcfbb",
+    "release": "2.2.0",
+    "ran_at": "2026-12-23T22:34:35Z",
     "always": []
   }
 ]

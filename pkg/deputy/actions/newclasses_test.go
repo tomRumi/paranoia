@@ -48,6 +48,42 @@ func (f cd) SetList(_ context.Context, _, _ string, by contract.ActorID, role st
 	return f.r.hit("cards.SetList", int64(by))
 }
 
+func (f cd) AddBacklogCriteria(_ context.Context, _ string, _ []string, by contract.ActorID) ([]string, error) {
+	return []string{"A1"}, f.r.hit("cards.AddBacklogCriteria", int64(by))
+}
+func (f cd) EditBacklogCriterion(_ context.Context, _, _, _ string, by contract.ActorID) error {
+	return f.r.hit("cards.EditBacklogCriterion", int64(by))
+}
+func (f cd) DeleteBacklogCriterion(_ context.Context, _, _ string, by contract.ActorID) error {
+	return f.r.hit("cards.DeleteBacklogCriterion", int64(by))
+}
+
+type mv struct{ r *rec }
+
+func (f mv) CardProject(_ context.Context, key string) (string, error) {
+	switch err := f.r.hit("moves.CardProject", 0); {
+	case f.r.failOn["moves.CardProject"] != nil:
+		return "", err
+	case key == "PARA-1":
+		return "paranoia", nil
+	case key == "SHOP-77":
+		return "", errors.New("No such card.")
+	}
+	return "shop", nil
+}
+func (f mv) Move(_ context.Context, by contract.ActorID, _, _, _ string) (string, error) {
+	return "moved", f.r.hit("moves.Move", int64(by))
+}
+func (f mv) Block(_ context.Context, by contract.ActorID, _, _ string) (string, error) {
+	return "blocked", f.r.hit("moves.Block", int64(by))
+}
+func (f mv) Unblock(_ context.Context, by contract.ActorID, _, _ string) (string, error) {
+	return "unblocked", f.r.hit("moves.Unblock", int64(by))
+}
+func (f mv) Rerun(_ context.Context, by contract.ActorID, _, _ string) (string, error) {
+	return "re-run", f.r.hit("moves.Rerun", int64(by))
+}
+
 type pn struct{ r *rec }
 
 func (f pn) Create(_ context.Context, _ actions.NewProject, by int64) ([]string, error) {
@@ -136,21 +172,23 @@ func TestEachNewActionNeedsItsOwnSwitchAndWorksWhenOn(t *testing.T) {
 			t.Errorf("%s pinged %d times, want %d", a.Name, len(*pings), want)
 		}
 	}
-	if n != 13 {
-		t.Errorf("%d actions in the new classes, want 13", n)
+	if n != 16 {
+		t.Errorf("%d actions in the new classes, want 16", n)
 	}
 }
 
 // A triage reaches only a card waiting in a Backlog of an ordinary project: one in a stage (the workflow's, its gates and moves are the owner's), one of the system project and one that does
 // not exist are refused, and nothing is written.
 func TestATriageRefusesACardOutsideTheBacklogAndTheSystemProject(t *testing.T) {
-	for _, a := range []string{"cards_edit", "cards_set_priority", "cards_set_list"} {
+	cardActions := []string{"cards_edit", "cards_set_priority", "cards_set_list", "cards_add_criteria", "cards_edit_criterion", "cards_delete_criterion"}
+	for _, a := range cardActions {
 		for _, card := range []string{"SHOP-9", "PARA-1", "SHOP-77"} {
 			r := &rec{}
 			g, pings, _ := gateway(r, "cards")
 			in := strings.Replace(sample[a], "SHOP-1", card, 1)
 			_, err := g.Do(context.Background(), deputy, a, json.RawMessage(in))
-			if err == nil || len(*pings) != 0 || slices.Contains(r.calls, "cards.EditBacklog") || slices.Contains(r.calls, "cards.SetList") || slices.Contains(r.calls, "cards.SetPriorityBacklog") {
+			wrote := slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, "cards.") && c != "cards.BacklogProject" })
+			if err == nil || len(*pings) != 0 || wrote {
 				t.Errorf("%s on %s: %v calls %v", a, card, err, r.calls)
 			}
 		}
@@ -163,7 +201,7 @@ func TestATriageRefusesACardOutsideTheBacklogAndTheSystemProject(t *testing.T) {
 	}
 	// and the cards class has no action that decides a gate or moves a card into a stage
 	for _, act := range g.Actions {
-		if act.Class == "cards" && !slices.Contains([]string{"cards_edit", "cards_set_priority", "cards_set_list"}, act.Name) {
+		if act.Class == "cards" && !slices.Contains(cardActions, act.Name) {
 			t.Errorf("%s is in the cards class", act.Name)
 		}
 	}

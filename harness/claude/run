@@ -1,5 +1,5 @@
 #!/bin/bash
-# harness/claude/run: the real Claude CLI (unmodified native binary in the same directory) behind the harness contract (design 8.1, 8.2). Product glue; shared parts in lib.sh.
+# harness/claude/run: the real Claude CLI (unmodified native binary in the same directory) behind the harness contract (design 8.1, 8.2). Product glue; shared parts in lib.sh, the stream's readers in stream.sh.
 # Native behaviour used (claude 2.1.311 `claude --help`, read 2026-11-08, and the S2c/M0.6 runs): `-p` prints and exits (0, or 1 on an error), `--output-format stream-json --verbose` prints one event per
 # line and ends with a `result` event (subtype, is_error, result, session_id, num_turns, usage); `--session-id UUID` makes a session, `--resume UUID` continues it; `--mcp-config FILE --strict-mcp-config`
 # uses only our MCP servers; `--append-system-prompt TEXT`; `--effort LEVEL`; `--permission-mode bypassPermissions` (the walls are the container's); `--max-turns N` ends with subtype error_max_turns
@@ -10,7 +10,7 @@
 # own socket (http://127.0.0.1:<local_port>/model, through sockfwd), which adds the real key per request. We add no Claude Code identity of our own.
 # Exit codes as in pi/run: 0, 2, 10, 11, 12, 13, 15, 143.
 set -u; umask 007
-verb="${1:-}"; arg="${2:-}"; D="$(cd "$(dirname "$0")" && pwd)"; . "$D/lib.sh"; CC="$D/claude"; [ -x "$CC" ] || CC="$D/cc/claude"
+verb="${1:-}"; arg="${2:-}"; D="$(cd "$(dirname "$0")" && pwd)"; . "$D/lib.sh"; . "$D/stream.sh"; CC="$D/claude"; [ -x "$CC" ] || CC="$D/cc/claude"
 export HOME=/state/home CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_TOOL_SEARCH=false DISABLE_AUTOUPDATER=1 CLAUDE_CODE_MAX_RETRIES="${CLAUDE_CODE_MAX_RETRIES:-3}" TMPDIR=/state/tmp
 mkdir -p "$HOME" /state/tmp /outbox; cd /work || exit 2
 RAW=/outbox/claude-stream.jsonl; ERRF=/outbox/claude-err.txt
@@ -22,15 +22,9 @@ have_cred() { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}${ANTHROPI
 FILTER='(select(.type=="system" and .subtype=="init") | {t:now,kind:"step_start",text:("session "+(.session_id // ""))}),
  (select(.type=="assistant") | .message.content[]? | select(.type=="text") | {t:now,kind:"llm",text:(.text|.[0:300])}),
  (select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | {t:now,kind:"tool",text:(.name+" "+(.input|tostring|.[0:200]))}),
- (select(.type=="user") | .message.content[]? | select(type=="object" and .type=="tool_result") | {t:now,kind:"tool",text:("result "+(if .is_error then "failed" else "ok" end))}),
+ (select(.type=="user") | .message.content[]? | select(type=="object" and .type=="tool_result") | {t:now,kind:"tool",text:(if .is_error then ((.content | if type=="string" then . else ([.[]?|.text? // empty]|join(" ")) end) as $w | (if ($w|test(" gave no answer within ")) then ($w|.[0:200])+" -- " else "" end) + "result failed") else "result ok" end)}),
  (select(.type=="result") | {t:now,kind:"step_end",text:(.subtype // "result")})'
 no_turns() { echo 0; }   # the CLI has its own --max-turns
-# the error text of the run, from the result event (stderr only when there is none)
-err_text() {
-  local t; t="$(jq -rs '[.[]|select(.type=="result")]|last|if . == null then "NORESULT" elif .is_error then ((.subtype // "") + " " + (.result // "")) else "" end' "$RAW" 2>/dev/null)"
-  [ "$t" = NORESULT ] && t="no result event $(tail -c 400 "$ERRF" 2>/dev/null)"
-  echo "$t"
-}
 do_export() { # DIR
   local out="$1"; mkdir -p "$out"; cp "$RAW" "$out/transcript.jsonl" 2>/dev/null
   jq -r 'select(.type=="assistant" or .type=="user") | "## " + .type + "\n" + ((.message.content | if type=="string" then . else map(if .type=="text" then .text elif .type=="tool_use" then ("call " + .name + " " + (.input|tostring)) elif .type=="tool_result" then ("-> " + ((.content|tostring)[0:1500])) else "" end) | join("\n") end))' "$out/transcript.jsonl" > "$out/transcript.md" 2>/dev/null
@@ -45,7 +39,8 @@ start|deliver)
   start_fwd || { echo "sockfwd did not start" >&2; exit 13; }
   trap 'kill -TERM ${CHILD:-} ${FWD:-} 2>/dev/null; wait ${CHILD:-} 2>/dev/null; note_session; redact_run_files; exit 143' TERM   # a stopped run leaves nothing to clean either (podman stop's grace bounds this)
   # MCP: {name,url} HTTP (no header unless the entry names a bearer_env) or {name,command,args?,env?} stdio; no secret inside
-  jq '{mcpServers:([.mcp[]? | select(.url or .command) | {(.name):(if .url then ({type:"http",url:.url} + (if .bearer_env then {headers:{Authorization:("Bearer ${" + .bearer_env + "}")}} else {} end)) else ({command:.command,args:(.args // [])} + (if .env then {env:.env} else {} end)) end)}] | add // {})}' $ROLE > /state/tmp/mcp.json
+  # an HTTP server gets the run's tool_timeout_seconds (the CLI takes ms; its default cuts a call at 60 s); a stdio server has no such cut, and keeps none
+  jq '.tool_timeout_seconds as $t | {mcpServers:([.mcp[]? | select(.url or .command) | {(.name):(if .url then ({type:"http",url:.url} + (if $t then {timeout:($t*1000)} else {} end) + (if .bearer_env then {headers:{Authorization:("Bearer ${" + .bearer_env + "}")}} else {} end)) else ({command:.command,args:(.args // [])} + (if .env then {env:.env} else {} end)) end)}] | add // {})}' $ROLE > /state/tmp/mcp.json
   sid="$(uuid "$(jq -r .card "$arg")")"; model="$(rj .model)"; maxt="$(rj .max_turns)"; effort="$(rj .effort)"
   prompt="$(wake_prompt "$arg")"
   subagent_model_env CLAUDE_CODE_SUBAGENT_MODEL "$model"   # the engineer's subagents: role.json subagent_model (same provider) when set, else the run's own model
@@ -80,7 +75,8 @@ start|deliver)
   last="$(jq -rs '[.[]|select(.type=="result")]|last|.result // empty' "$RAW" 2>/dev/null)"
   [ -n "$capped" ] && [ -z "$last" ] && last="Stopped at the ${capped}. No final report could be written. Last event: $(last_statement)"
   printf '%s\n' "$last" > "/outbox/turn-$(date +%s).txt"
-  jq -s --arg stop "${capped:-end_turn}" --arg sum "${last:0:500}" --arg model "$model" --arg note "$SESSION_NOTE" --argjson turns "${turns_work:-0}" '. as $all | [.[]|select(.type=="result")]|last|{session_note:$note, session:.session_id, model:$model, turns:$turns, tool_calls:([$all[]|select(.type=="assistant")|.message.content[]?|select(.type=="tool_use")]|length), cost_usd:.total_cost_usd, input_tokens:((.usage.input_tokens // 0)+(.usage.cache_creation_input_tokens // 0)+(.usage.cache_read_input_tokens // 0)), output_tokens:(.usage.output_tokens // 0), cache_tokens:(.usage.cache_read_input_tokens // 0), stop_reason:$stop, exit:0, summary:$sum}' "$RAW" > /outbox/result.json 2>/dev/null
+  stop="${capped:-end_turn}"; [ "$cls" != 0 ] && [ -z "$capped" ] && model_unknown && stop=model_not_found   # the engine stops the card on it: a retry meets the same answer
+  report_json "$stop" "${last:0:500}" "$model" "$SESSION_NOTE" "${turns_work:-0}" > /outbox/result.json 2>/dev/null
   [ -n "$capped" ] && echo "{\"stop_reason\":\"$capped\"}" > /outbox/capped.json
   do_export /outbox/export
   redact_run_files

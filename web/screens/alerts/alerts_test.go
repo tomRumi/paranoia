@@ -77,7 +77,7 @@ func TestAlertListAckAndNotificationSettings(t *testing.T) {
 		{"engine.loop", "The engine has not ticked for 75 s: the app runs, its workflow loop is stalled. Cards do not move.", "engine"},
 		{"ci.red", "The last CI run (slice form, revision fa70cc1, finished 2026-11-11T22:46:49Z) is red: M0.6, M2.2 failed.", "ci"},
 	} {
-		if err := st.Raise(ctx, a[0], a[1], a[2]); err != nil {
+		if err := st.Raise(ctx, 0, a[0], a[1], a[2]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -268,7 +268,7 @@ func TestAlertListAckAndNotificationSettings(t *testing.T) {
 		t.Errorf("a member can edit the topic, or does not see it")
 	}
 	// a given-up alert: Send again for the owner only, due at once
-	st.Raise(ctx, "ready.vault", "The vault is sealed.", "readiness")
+	st.Raise(ctx, 0, "ready.vault", "The vault is sealed.", "readiness")
 	pool.Exec(ctx, `UPDATE ao.alerts SET next_try_at='infinity', attempts=1, push_error='ntfy refused the message (HTTP 401)' WHERE key='ready.vault'`)
 	var vID string
 	pool.QueryRow(ctx, `SELECT id::text FROM ao.alerts WHERE key='ready.vault'`).Scan(&vID)

@@ -42,6 +42,7 @@ type World struct {
 	FL      *fakes.Launcher
 	CN      *fakes.Connector
 	Conn    engine.Connector // what the engine calls: CN, or the real guard around the seed's fake connector (Options.Guard)
+	Br      engine.Branches  // nil = CN; a test with a real code host sets it, then Restart
 	Eng     engine.Engine
 	Cfg     engine.Config
 	Owner   int64 // actor id of a user with the owner role
@@ -195,7 +196,11 @@ func (w *World) Close() {
 // Restart replaces the engine with a new one on the same database and the same containers: what a process restart does. Nothing is carried over in memory.
 func (w *World) Restart() {
 	w.T.Helper()
-	e, err := engine.New(w.Pool, engine.Deps{Launcher: w.FL, Connector: w.Conn, Evidence: evidence.Checker{}, Notify: store.Notifier{}}, w.Cfg)
+	br := w.Br
+	if br == nil {
+		br = w.CN
+	}
+	e, err := engine.New(w.Pool, engine.Deps{Launcher: w.FL, Connector: w.Conn, Branches: br, Evidence: evidence.Checker{}, Notify: store.Notifier{}}, w.Cfg)
 	if err != nil {
 		w.T.Fatal(err)
 	}

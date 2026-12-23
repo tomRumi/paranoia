@@ -13,7 +13,7 @@ bad=$(grep -rnE "podman +(run|create|rm|container +rm|network +(create|rm))\b|sy
   | grep -E "podman +(run|create)\b.*--name +$sh\b|podman +(rm|container +rm)\b.*\b$sh\b|podman +network +(create|rm)\b.*\baoci-(run-net|wall-out)\b|systemd-run.*aoci-hms" | grep -vE '^ci/(services\.sh|gates/stack-owner\.sh):' || true)
 [ -z "$bad" ] || { echo "stack-owner: a file other than ci/services.sh creates or removes a shared container:"; echo "$bad"; exit 1; }
 callers=$(grep -rnE "ci/(stack|services\.sh) +(up|down)\b|STACK_OWNER=1" ci ops --include='*.sh' --include='*.in' --include='run-all' 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | strip \
-  | grep -vE '^ci/(stack|services\.sh|gates/stack-owner\.sh|run\.sh|run-all|box/[^:]+|features/ops/rig-proofs\.sh|harness-proof/(P0e-no-leak|P0f-stack-owner|P0g-stack-health|P0-shared|shared-user|prove-release)\.sh|harness-proof/P0d-false-green\.sh):' \
+  | grep -vE '^ci/(stack|services\.sh|gates/stack-owner\.sh|run\.sh|run-all|box/[^:]+|features/ops/rig-proofs\.sh|harness-proof/(P0e-no-leak|P0f-stack-owner|P0g-stack-health|P0m-mcp-cert|P0-shared|shared-user|prove-release)\.sh|harness-proof/P0d-false-green\.sh):' \
   | grep -vE '^ops/gt\.sh:' || true)
 [ -z "$callers" ] || { echo "stack-owner: ci/stack up|down is the owner's verb; an item attaches with ci/stack need:"; echo "$callers"; exit 1; }
 # 3. nobody but ci/services.sh STARTS (or restarts) a shared container either. A container's supervisor, conmon, lives in the cgroup of the process that started it: started from an item, a unit test or a

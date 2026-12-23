@@ -19,7 +19,9 @@ FAKE_VAULT_WRITABLE=1 setsid nohup python3 ci/fake/vault.py $VPORT >> $RD/vault.
 env AO_DSN="$AO_DSN" AO_ADMIN_SOCK=$RD/admin.sock AO_BAO_ADDR=http://127.0.0.1:$VPORT AO_BAO_DIR=$RD/bao setsid nohup bin/ao-broker >> $RD/broker.log 2>&1 < /dev/null & echo $! > $RD/broker.pid
 for i in $(seq 1 30); do [ -S $RD/admin.sock ] && break; sleep 0.5; done; [ -S $RD/admin.sock ] && pass "the broker is up" || fail "broker did not start"
 export PASSWORD="$(openssl rand -base64 24)"; printf '%s\n' "$PASSWORD" | bin/ao admin set-password uitest --role owner >/dev/null 2>&1 && pass "owner-role test login created on stdin" || fail "set-password"
-AO_LISTEN=127.0.0.1:$PORT AO_ADMIN_SOCK=$RD/admin.sock AO_RUNDIR=$RD/runs AO_ARTIFACTS=$RD/art setsid nohup bin/ao serve >> $RD/serve.log 2>&1 < /dev/null & echo $! > $RD/serve.pid
+# the host's check is the fixture's, never this machine's (2026-12-23: a kernel update of the CI box made this test red): red, with the longest package name that check has named
+printf '{"at":"%s","ok":false,"checks":[{"name":"updates","ok":false,"detail":"2 package(s) to upgrade: linux-main-modules-v4l2loopback-7.0.0-56-generic linux-image-virtual"}]}\n' "$(date -u +%FT%TZ)" > $RD/boxcheck.json
+AO_BOXCHECK_STATUS=$RD/boxcheck.json AO_LISTEN=127.0.0.1:$PORT AO_ADMIN_SOCK=$RD/admin.sock AO_RUNDIR=$RD/runs AO_ARTIFACTS=$RD/art setsid nohup bin/ao serve >> $RD/serve.log 2>&1 < /dev/null & echo $! > $RD/serve.pid
 for i in $(seq 1 40); do curl -fsS $BASE/healthz >/dev/null 2>&1 && break; sleep 0.5; done; curl -fsS $BASE/healthz >/dev/null 2>&1 && pass "ao serve is up" || { fail "serve did not start"; tail -n 5 $RD/serve.log; }
 # credentials of each class, values in the stand-in vault (version 1: the page shows Rotate): a shared tool token, a project login with two fields and a long name, a project secret file
 for c in "credentials/forge-bot-token/value|agent_orchestrator/credentials/forge-bot-token|value|tool|forge-bot-token" \

@@ -221,7 +221,7 @@ func TestRepeatedSystemRowsCollapse(t *testing.T) {
 		t.Errorf("the folded row names the last one's time: %q", got[0].Last)
 	}
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	if h := string(w.render("activity_row", got[0])); !strings.Contains(h, "×3, last 3") {
 		t.Errorf("the folded row does not show its count:\n%s", h)
 	}
@@ -344,7 +344,7 @@ func TestAQuestionSurvivesStartingToRunning(t *testing.T) {
 // The pills and the strip render as out-of-band swaps for the live push, and the strip stays in the page (hidden) when empty so that a later push finds it.
 func TestPillsAndStripRenderForThePush(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	vm := &boardVM{Slug: "demo", Pills: []pill{{"all", "All", 3, true}}, OOB: true}
 	if h := string(w.render("strip", vm)); !strings.Contains(h, `id="elsewhere"`) || !strings.Contains(h, `hx-swap-oob="true"`) || !strings.Contains(h, "hidden") {
 		t.Errorf("an empty strip must be a hidden, swappable element: %s", h)

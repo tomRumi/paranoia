@@ -525,10 +525,10 @@ func (im *importer) agentVersions() error {
 			var env *int64
 			if env, err = im.ref("envs", "name", v.DefaultEnv); err == nil {
 				by, note := im.author(v.Seed)
-				err = im.exec(`WITH v AS (INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by)
-					VALUES ($1,1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$16,$17,$18,$19,$15,$14) RETURNING id)
+				err = im.exec(`WITH v AS (INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by,model_family)
+					VALUES ($1,1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$16,$17,$18,$19,$15,$14,NULLIF($20,'')) RETURNING id)
 					UPDATE ao.agents SET current_version_id=v.id FROM v WHERE ao.agents.id=$1`,
-					im.newAgent[name], v.Instructions, shaOf(v.Instructions), *prov, v.Model, v.SubagentModel, v.Effort, v.Harness, env, v.MaxTurns, nz(v.Skills), v.SkillWrite, perms(v.Permissions), by, note, v.OpenWeb, v.AcceptTokenExposure, v.NoToolServers, v.Browser)
+					im.newAgent[name], v.Instructions, shaOf(v.Instructions), *prov, v.Model, v.SubagentModel, v.Effort, v.Harness, env, v.MaxTurns, nz(v.Skills), v.SkillWrite, perms(v.Permissions), by, note, v.OpenWeb, v.AcceptTokenExposure, v.NoToolServers, v.Browser, v.ModelFamily)
 			}
 		}
 		if err != nil {

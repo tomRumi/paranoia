@@ -41,6 +41,8 @@ type fakeGitHub struct {
 	workflows  []string  // workflow files in the repository (".github/workflows/ci.yml"): what GET /contents/<dir> lists
 	autoGreen  bool      // a new request's head gets a green run
 	lieOnMerge bool      // a merge answers 200 but leaves the base where it was
+	log        string    // the log of every failed job
+	logAuth    string    // the Authorization header the log's download address was sent
 	jobs       []fakeJob // the check runs: a job of a workflow run, as the check-runs of a commit list them
 }
 
@@ -90,6 +92,11 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
+	if strings.HasPrefix(r.URL.Path, "/download/") { // the signed address a job's log redirects to
+		f.logAuth = r.Header.Get("Authorization")
+		w.Write([]byte(f.log))
+		return
+	}
 	say := func(code int, body any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
@@ -108,6 +115,11 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-GitHub-Api-Version-Selected", "2022-11-28")
 	var in map[string]any
 	json.NewDecoder(r.Body).Decode(&in)
+	if strings.HasPrefix(r.URL.Path, "/repos/o/r/actions/jobs/") && strings.HasSuffix(r.URL.Path, "/logs") {
+		w.Header().Set("Location", f.srv.URL+"/download/log")
+		say(302, nil)
+		return
+	}
 	switch p := r.URL.Path; {
 	case p == "/user":
 		say(200, map[string]any{"login": "acme-bot", "id": 7})
@@ -203,6 +215,11 @@ func (f *fakeGitHub) repoPath(r *http.Request, p string, in map[string]any, say 
 			return
 		}
 		say(200, out)
+	case strings.HasPrefix(p, "/actions/runs/") && strings.HasSuffix(p, "/jobs"):
+		var n int
+		fmt.Sscanf(p, "/actions/runs/%d/jobs", &n)
+		_, concl, _ := strings.Cut(f.runs[n-1].state, "/")
+		say(200, map[string]any{"jobs": []any{map[string]any{"id": n * 10, "name": "quick", "conclusion": concl, "html_url": fmt.Sprintf("https://github.example/o/r/actions/runs/%d/job/%d", n, n*10)}}})
 	case p == "/actions/runs":
 		out := []map[string]any{}
 		for _, x := range f.runs {
@@ -221,7 +238,16 @@ func (f *fakeGitHub) repoPath(r *http.Request, p string, in map[string]any, say 
 		if base == head {
 			status = "identical"
 		}
-		say(200, map[string]any{"status": status})
+		behind, ahead := 0, 0
+		if base == "main" {
+			if !f.has(head, f.branches["main"]) {
+				behind = 1
+			}
+			if !f.has(f.branches["main"], head) {
+				ahead = 1
+			}
+		}
+		say(200, map[string]any{"status": status, "behind_by": behind, "ahead_by": ahead})
 	default:
 		say(404, map[string]any{"message": "Not Found"})
 	}
@@ -501,6 +527,29 @@ func TestGitHubWorkflowFilesAndNoRunYetIsPendingNotNone(t *testing.T) {
 	}
 }
 
+// The same on GitHub: a refused merge (405 "not up to date", 409) whose base has moved is base_moved, not a refusal.
+func TestGitHubRefusedMergeAtAMovedBaseIsBaseMoved(t *testing.T) {
+	f := newFakeGitHub(t)
+	call := func(verb string) map[string]any {
+		t.Helper()
+		m, err := f.call(t, verb, "tok-classic", map[string]any{"card": "P1-8"}, f.cfg())
+		if err != nil {
+			t.Fatalf("%s: %v", verb, err)
+		}
+		return m
+	}
+	call("branch_open")
+	f.pushTo("card/P1-8", "c2")
+	call("mr_open")
+	f.statuses["c2"] = "success"
+	f.run("smoke.yml", "push", "c2", "completed", "success")
+	f.pushTo("main", "m1")
+	f.owners["card/P1-8"] = "Head branch is not up to date"
+	if m := call("merge"); m["result"] != BaseMoved || !strings.Contains(fmt.Sprint(m["detail"]), "main has moved") || f.branches["main"] != "m1" {
+		t.Fatalf("a refused merge at a moved base: %v", m)
+	}
+}
+
 // R20 a and b, R17 on GitHub: a posted green status does not merge a red run; a required workflow with no run is not green; a request waiting for a review (code owners, approving reviews) is the owner's (needs_owner,
 // with the link); a head that moved after CI was read is refused by GitHub (the pinned sha) and said in its words; a 200 that leaves the base without the head is a failure.
 func TestGitHubMergeIsOnlyOnGreenRunsOfThatHead(t *testing.T) {
@@ -599,7 +648,7 @@ func TestContractCodeGitHub(t *testing.T) {
 func TestGitHubHostCheckAtAnAddressThatDoesNotAnswerIsClassedUnreachable(t *testing.T) {
 	f := newFakeGitHub(t)
 	cfg := f.cfg()
-	f.srv.Close()
+	cfg["api_url"] = "http://127.0.0.1:1" // never the port of a server just closed: another test's server gets it (2026-12-23: that one answered 401)
 	m, err := f.call(t, "host_check", "tok-classic", nil, cfg)
 	if err != nil || m["ok"] != false || m["class"] != "unreachable" || !strings.Contains(fmt.Sprint(m["text"]), "does not answer") {
 		t.Fatalf("a dead address: %v %v", err, m)

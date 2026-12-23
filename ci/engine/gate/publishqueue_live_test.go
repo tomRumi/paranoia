@@ -1,0 +1,134 @@
+package gate
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"agent_orchestrator/pkg/connector"
+	"agent_orchestrator/pkg/gitsync"
+)
+
+// heldCI is the real connector on a host with no CI runner: while hold is set, the checks read as still running, so the first card stays at Publish long enough to be seen holding
+// the turn. Every other answer, the merges and their refusals included, is Forgejo's own.
+type heldCI struct {
+	liveCode
+	hold *atomic.Bool
+}
+
+func (h heldCI) Call(ctx context.Context, project, verb string, in any) ([]byte, error) {
+	if !h.hold.Load() || verb != "merge" && verb != "ci_status" {
+		return h.liveCode.Call(ctx, project, verb, in)
+	}
+	raw, err := h.liveCode.Call(ctx, project, "ci_status", in)
+	var ci map[string]any
+	if err != nil || json.Unmarshal(raw, &ci) != nil {
+		return raw, err
+	}
+	ci["state"] = "pending"
+	if verb == "merge" {
+		return json.Marshal(map[string]any{"result": "ci_not_green", "ci": ci, "url": ci["url"], "detail": "held by the test"})
+	}
+	return json.Marshal(ci)
+}
+
+// PAR-132 against a real Forgejo: two approved cards whose branches both lack the newest main are published one after the other. Run by ci/features/publish/queue-forgejo.sh,
+// which makes the throwaway Forgejo and the empty repository (no workflows, no branch protection).
+func TestTwoApprovedCardsArePublishedOnARealForgejo(t *testing.T) {
+	url, repo, tok := os.Getenv("AO_TEST_QUEUE_FORGEJO_URL"), os.Getenv("AO_TEST_QUEUE_FORGEJO_REPO"), os.Getenv("AO_TEST_QUEUE_FORGEJO_TOKEN")
+	if url == "" || repo == "" || tok == "" {
+		t.Skip("no scratch Forgejo (ci/features/publish/queue-forgejo.sh)")
+	}
+	root := t.TempDir()
+	os.Chmod(root, 0o755)
+	exe, _ := os.ReadFile("../../../connectors/forgejo/connector")
+	os.MkdirAll(filepath.Join(root, "forgejo"), 0o755)
+	os.WriteFile(filepath.Join(root, "forgejo", "connector"), exe, 0o755)
+	lc := liveCode{r: &connector.Runner{Root: root, WorkRoot: t.TempDir(), TrustUID: os.Getuid()}, cfg: map[string]any{"forgejo_url": url, "repo": repo, "timeout_seconds": 60}, sec: map[string]string{"FORGEJO_TOKEN": tok}}
+	hold := &atomic.Bool{}
+	w := NewWorld(t, Options{WipLimit: 4, MaxAgents: 4})
+	raw, err := lc.Call(w.Ctx, Project, "manifest", nil)
+	var mf connector.Manifest
+	if err != nil || json.Unmarshal(raw, &mf) != nil || mf.Git == nil {
+		t.Fatalf("the manifest's git: %v %s", err, raw)
+	}
+	w.Conn = heldCI{lc, hold}
+	w.Br = &gitsync.Store{Script: abs(t, "../../../ops/git/gitsync.sh"), Dir: t.TempDir(), Remote: func(context.Context, string) (gitsync.Remote, bool, error) {
+		return gitsync.Remote{URL: mf.Git.URL, Base: mf.Git.Base, Token: tok}, true, nil
+	}}
+	w.Restart()
+	api := func(method, path string, body any) []byte {
+		t.Helper()
+		sent, _ := json.Marshal(body)
+		req, _ := http.NewRequest(method, url+"/api/v1/repos/"+repo+path, bytes.NewReader(sent))
+		req.Header.Set("Authorization", "token "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer res.Body.Close()
+		var got bytes.Buffer
+		got.ReadFrom(res.Body)
+		if res.StatusCode >= 300 {
+			t.Fatalf("%s %s: HTTP %d %s", method, path, res.StatusCode, got.String())
+		}
+		return got.Bytes()
+	}
+	commit := func(branch, file string) {
+		t.Helper()
+		api("POST", "/contents/"+file, map[string]any{"branch": branch, "message": file, "content": base64.StdEncoding.EncodeToString([]byte(file + "\n"))})
+	}
+	// card brings a card to the owner's gate with one commit on its branch, made while its Implement step runs.
+	card := func(title, file string) int64 {
+		id := w.NewCard(title)
+		w.WalkTo(id, "n8", "running")
+		commit("card/"+cardKeyOf(w, id), file)
+		w.WalkTo(id, "n15", "waiting_gate")
+		return id
+	}
+	a, b := card("first", "first.txt"), card("second", "second.txt")
+	commit("main", "newer-on-main.txt") // both branches now lack the newest main
+
+	// the host itself, asked to merge a branch that lacks main's newest commit, is read as a moved base
+	lc.Call(w.Ctx, Project, "mr_open", map[string]any{"card": cardKeyOf(w, b), "title": "second"})
+	raw, err = lc.Call(w.Ctx, Project, "merge", map[string]any{"card": cardKeyOf(w, b)})
+	if err != nil || !strings.Contains(string(raw), `"base_moved"`) {
+		t.Fatalf("a merge at a moved base: %v %s", err, raw)
+	}
+
+	hold.Store(true)
+	approve(t, w, a, b)
+	look(w, b)
+	if v, want := w.View(b), "Waiting for "+cardKeyOf(w, a)+" to be published"; v.Detail != want {
+		t.Fatalf("the second card: %+v, want %q (first: %+v)", v, want, w.View(a))
+	}
+	hold.Store(false)
+	merged := func(id int64) bool {
+		return w.Int(`SELECT count(*) FROM ao.effects WHERE kind='publish' AND status='done' AND card_id=$1`, id) == 1
+	}
+	for end := time.Now().Add(3 * time.Minute); !merged(a) || !merged(b); {
+		if time.Now().After(end) {
+			t.Fatalf("not published: first %+v, second %+v", w.View(a), w.View(b))
+		}
+		look(w, a)
+		look(w, b)
+		time.Sleep(2 * time.Second)
+	}
+	for _, f := range []string{"first.txt", "second.txt", "newer-on-main.txt"} {
+		api("GET", "/contents/"+f+"?ref=main", nil)
+	}
+	for _, id := range []int64{a, b} {
+		if n := w.Int(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='connector.updated'`, id); n < 1 {
+			t.Fatalf("card %s does not say it was brought up to date", cardKeyOf(w, id))
+		}
+	}
+}

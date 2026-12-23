@@ -121,30 +121,45 @@ func (e *eng) stageTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 	tx.X(`UPDATE ao.cards SET stage_key=$2 WHERE id=$1`, c.ID, st.Key)
 	c.Stage = st.Key
 	e.supersedeFrom(tx, c, g, n.ID)
-	if st.WIP && !c.WipHeld {
-		var limit int
-		tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`, []any{c.Project}, &limit) // the lock makes the count safe
-		var held int
-		var holder string
-		tx.Q1(`SELECT count(*), coalesce(min(p.prefix||'-'||x.no),'') FROM ao.cards x JOIN ao.projects p ON p.id=x.project_id WHERE x.project_id=$1 AND x.wip_held`, []any{c.Project}, &held, &holder)
-		e.hook(tx.ctx, tx, "wip_counted", c) // after the count (as the name says, and as slots_counted does): a test holds a card here, with the number it read in hand
-		if held >= limit {
-			who := holder + " holds the only " + st.Name + " slot"
-			if limit > 1 {
-				who = fmt.Sprintf("all %d %s slots are held", limit, st.Name)
-			}
-			e.wait(tx, c, "waiting_wip", "Waiting: "+who, 30*time.Second)
+	if st.WIP {
+		if !e.takeWip(tx, c, st.Name) {
 			return nil
 		}
-		tx.X(`UPDATE ao.cards SET wip_held=true WHERE id=$1`, c.ID)
-		c.WipHeld = true
-	} else if !st.WIP && c.WipHeld {
+	} else if c.WipHeld {
 		tx.X(`UPDATE ao.cards SET wip_held=false WHERE id=$1`, c.ID)
 		c.WipHeld = false
 		e.wakeWip(tx, c.Project)
 	}
 	to, _ := g.NextOf(n.ID)
 	return e.enter(tx, c, g, to)
+}
+
+// takeWip takes the project's work-in-progress place for a card in a WIP stage; false means the card waits for one. A card that holds it keeps it.
+func (e *eng) takeWip(tx Tx, c *card, stage string) bool {
+	if c.WipHeld {
+		return true
+	}
+	var limit int
+	tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`, []any{c.Project}, &limit) // the lock makes the count safe
+	var held int
+	var holder string
+	tx.Q1(`SELECT count(*), coalesce(min(p.prefix||'-'||x.no),'') FROM ao.cards x JOIN ao.projects p ON p.id=x.project_id WHERE x.project_id=$1 AND x.wip_held`, []any{c.Project}, &held, &holder)
+	e.hook(tx.ctx, tx, "wip_counted", c) // after the count (as the name says, and as slots_counted does): a test holds a card here, with the number it read in hand
+	ahead := aheadForWip(tx, c)
+	if held+ahead >= limit {
+		who := holder + " holds the only " + stage + " slot"
+		if limit > 1 {
+			who = fmt.Sprintf("all %d %s slots are held", limit, stage)
+		}
+		if held < limit {
+			who = "a higher-priority card goes first for the " + stage + " slot"
+		}
+		e.wait(tx, c, "waiting_wip", "Waiting: "+who, 30*time.Second)
+		return false
+	}
+	tx.X(`UPDATE ao.cards SET wip_held=true WHERE id=$1`, c.ID)
+	c.WipHeld = true
+	return true
 }
 
 // supersedeFrom voids the approvals of the gates on the way from a node to the end: the work they covered is going to be done again, so the old approvals must not stand for it.
@@ -173,14 +188,14 @@ func (e *eng) wakeCards(tx Tx, where string, args ...any) {
 	})
 }
 
-// toBacklog stops any run, releases WIP, parks the card idle.
+// toBacklog stops any run, releases WIP, parks the card idle. A card blocked in the Backlog was never placed, has no version and keeps the column it is in.
 func (e *eng) toBacklog(tx Tx, c *card, why string) {
 	e.endRunsOfCard(tx, c, "stopped", "", why)
 	wipRel := "wip_held=false"
 	if naive.On("plant_invariant") { // soak plant: a card sent back to Backlog keeps its WIP place
 		wipRel = "wip_held=wip_held"
 	}
-	tx.Q1(`UPDATE ao.cards SET state='idle', state_detail='', engine_node=NULL, stage_key=(SELECT w.graph->'implicit'->'backlog'->>'key' FROM ao.workflow_versions w WHERE w.id=cards.workflow_version_id),
+	tx.Q1(`UPDATE ao.cards SET state='idle', state_detail='', engine_node=NULL, stage_key=coalesce((SELECT w.graph->'implicit'->'backlog'->>'key' FROM ao.workflow_versions w WHERE w.id=cards.workflow_version_id), stage_key),
 		due_at=NULL, waiting_since=NULL, `+wipRel+`, attempts=0, claimed_until=NULL, last_error=NULL, blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, done_at=NULL WHERE id=$1
 		RETURNING coalesce(stage_key,'')`, []any{c.ID}, &c.Stage)
 	e.hist(tx, 0, "card", "card.backlog", c, 0, why)
@@ -454,7 +469,12 @@ func (e *eng) ownerGate(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 		return e.approve(tx, c, g, n, 0, "skipped by the break", 0)
 	}
 	if e.d.Notify != nil {
-		if _, err := e.d.Notify.Inbox(tx.ctx, tx.Tx, contract.InboxItem{Key: "gate:" + c.gateKey(n.ID), Kind: "approval", Card: c.ID, GateNode: n.ID, From: contract.ActorID(e.sys),
+		opts, run := e.gateDecision(tx, c, g, n)
+		from := contract.ActorID(e.sys)
+		if run != 0 { // the agent whose run handed the decision in is who asks (an agent's id is its actor's)
+			tx.Q1(`SELECT agent_id FROM ao.runs WHERE id=$1`, []any{run}, &from)
+		}
+		if _, err := e.d.Notify.Inbox(tx.ctx, tx.Tx, contract.InboxItem{Key: "gate:" + c.gateKey(n.ID), Kind: "approval", Card: c.ID, GateNode: n.ID, From: from, Options: opts, Run: run,
 			Title: c.key() + ": " + n.Cfg.Name, Sub: "Waiting for your approval", Body: c.Title}); err != nil {
 			return err
 		}
@@ -471,7 +491,9 @@ func (e *eng) recordGate(tx Tx, c *card, n *graph.Node, by contract.ActorID, run
 		by = contract.ActorID(e.sys)
 	}
 	if e.d.Notify != nil {
-		if _, err := e.d.Notify.Decision(tx.ctx, tx.Tx, contract.DecisionRec{Key: c.gateKey(n.ID) + ":" + chosen, Kind: "gate", Title: n.Cfg.Name + " on " + c.key(), Why: why, Chosen: chosen,
+		var offered []byte // what the person was asked: the open request's decision
+		tx.Q1(`SELECT coalesce((SELECT options FROM ao.inbox_items WHERE idempotency_key=$1), '[]')`, []any{"gate:" + c.gateKey(n.ID)}, &offered)
+		if _, err := e.d.Notify.Decision(tx.ctx, tx.Tx, contract.DecisionRec{Options: offered, Key: c.gateKey(n.ID) + ":" + chosen, Kind: "gate", Title: n.Cfg.Name + " on " + c.key(), Why: why, Chosen: chosen,
 			Status: status, Project: c.Project, Card: c.ID, Run: run, RaisedBy: contract.ActorID(e.sys), DecidedBy: by, GateNode: n.ID, Placement: c.Placement, Round: c.totalRounds()}); err != nil {
 			return err
 		}
@@ -483,7 +505,11 @@ func (e *eng) recordGate(tx Tx, c *card, n *graph.Node, by contract.ActorID, run
 
 // approve: the gate is passed (4.4 step 6): the Decision, then the next node.
 func (e *eng) approve(tx Tx, c *card, g *graph.Graph, n *graph.Node, by contract.ActorID, why string, run int64) error {
-	if err := e.recordGate(tx, c, n, by, run, "approve", "decided", why, "gate.approved", "approved "+n.Cfg.Name); err != nil {
+	summary := "approved " + n.Cfg.Name
+	if by != 0 && why != "" { // a person's choice and note are part of what happened to the card
+		summary += ": " + why
+	}
+	if err := e.recordGate(tx, c, n, by, run, "approve", "decided", why, "gate.approved", summary); err != nil {
 		return err
 	}
 	to, ok := g.NextOf(n.ID)

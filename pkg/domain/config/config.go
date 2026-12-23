@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 )
 
 // Key names a setting and the value it has when no row holds it.
@@ -94,6 +96,16 @@ var (
 	NotifyMutedCauses = Key[[]string]{Name: "notify_muted_causes"}
 )
 
+// ToolCallMargin is what a tool call gets beyond the longest wait the owner set: connecting, and screening a research answer.
+const ToolCallMargin = 5 * time.Minute
+
+// ToolCallLimit is how long one tool call may take before it is given up: the longer of the research wait and the SSH command limit, plus ToolCallMargin.
+func ToolCallLimit(ctx context.Context, s Source) (time.Duration, error) {
+	wait, werr := Get(ctx, s, ResearchWaitMin)
+	secs, serr := Get(ctx, s, SSHTimeoutSeconds)
+	return max(time.Duration(wait)*time.Minute, time.Duration(secs)*time.Second) + ToolCallMargin, errors.Join(werr, serr)
+}
+
 // The delegation switches (design: the deputy-owner's gateway, pkg/deputy/actions): one per class of the owner's service actions, set on /settings/deputy. A missing row is off.
 var (
 	DeputyMayWorkflows    = Key[bool]{Name: "deputy_may_workflows", Default: false}
@@ -119,15 +131,15 @@ type DeputyClass struct {
 
 // DeputyClasses are the classes in the order the page lists them.
 var DeputyClasses = []DeputyClass{
-	{"workflows", "Workflows", "save, restore and create workflows and update a project's workflow from its template", "the system project's workflows", DeputyMayWorkflows},
+	{"workflows", "Workflows", "save, restore and create workflows and update a project's workflow from its template (a change that gives it a new move or takes a gate from you still waits for your Do it)", "the system project's workflows", DeputyMayWorkflows},
 	{"agents", "Agents", "save the instructions and config (provider, model and permissions included) of any agent except the deputy-owner, and the common and a project's own instructions", "the deputy-owner's own agent, and the system project's instructions", DeputyMayAgents},
 	{"environments", "Environments", "save a project's own environment and pin its image", "the system project's environment and the environment templates", DeputyMayEnvironments},
 	{"projects", "Projects", "save a project's settings, goals included", "the system project's settings and goals", DeputyMayProjects},
 	{"limits", "Limits and pause", "set the run and build limits and the one-by-one limits, and pause the factory", "", DeputyMayLimits},
 	{"resume", "Resume after a pause", "resume the factory after it was paused, by you or by the deputy-owner", "", DeputyMayResume},
 	{"never_alone", "Never-alone list", "edit the never-alone list, the classes of decision an agent must leave to you", "", DeputyMayNeverAlone},
-	{"integrations", "Resources", "add, check, enable and remove model providers, tool servers and skill sources. A tool server's sign-in names which credential it uses; the deputy-owner can choose that credential but never a secret value, and never sets a key", "the tool servers its own runs get (the system environment's, every run's, an agent's own, the memory servers), those scoped to the system project, and seeded ones; and the model provider and the skill sources the deputy-owner itself runs on", DeputyMayIntegrations},
-	{"cards", "Backlog triage", "edit the title and notes of a card waiting in a Backlog, rank it, and move it between the Backlog lists (Qualified, Keep for later)", "cards in a stage of a workflow, every decision on a card, and the system project", DeputyMayCards},
+	{"integrations", "Resources", "add, check, enable and remove model providers, tool servers and skill sources; read every skill and write the local ones. A tool server's sign-in names which credential it uses; the deputy-owner can choose that credential but never a secret value, and never sets a key", "the tool servers its own runs get (the system environment's, every run's, an agent's own, the memory servers), those scoped to the system project, and seeded ones; and the model provider, the skills and the skill sources the deputy-owner itself runs on", DeputyMayIntegrations},
+	{"cards", "Backlog triage", "edit the title, notes and acceptance criteria of a card waiting in a Backlog, rank it, and move it between the Backlog lists (Qualified, Keep for later)", "cards in a stage of a workflow, every grade and decision on a card, and the system project", DeputyMayCards},
 	{"setup", "New projects", "create a project from a workflow template as New project does, and give it a code host repository, an existing one or a new one the host's bot makes", "the system project", DeputyMaySetup},
 	{"updates", "Updates", "press Update Paranoia (the box backs up, checks health and restores by itself) and rebuild a project's environment image; a merge is never part of it", "the system project's environment and image, and the environment templates", DeputyMayUpdates},
 	{"schedules", "Scheduled tasks", "add, change, switch on and off, and remove its own scheduled tasks (the list below), each a message it is sent on a schedule in a chat of its own", "", DeputyMaySchedules},

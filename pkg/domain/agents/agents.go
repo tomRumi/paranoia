@@ -18,6 +18,7 @@ type Version struct {
 	ProviderID             int64
 	Provider               string
 	Model, Effort, Harness string
+	ModelFamily            string // "" = Model is the agent's choice; else the choice is "Latest <family>" (latest.go) and Model is the newest id when the version was saved
 	SubagentModel          string // the model the Claude harness gives the engineer's subagents; "" = none (same provider as Model)
 	MaxTurns               int    // 0: no turn cap
 	Skills                 []string
@@ -28,6 +29,14 @@ type Version struct {
 	// get no tool server, memory or credential file, whatever the environment lists. Browser: its runs start under the browser's seccomp profile (Chromium's own sandbox).
 	OpenWeb, AcceptTokenExposure, NoToolServers, Browser bool
 	Note                                                 string
+}
+
+// Choice is the Config form's value for the version's model: what to post back to keep it as it is.
+func (v Version) Choice() string {
+	if v.ModelFamily != "" {
+		return LatestChoice(v.ModelFamily)
+	}
+	return v.Model
 }
 
 // Provider is a model provider as the Config rules see it.

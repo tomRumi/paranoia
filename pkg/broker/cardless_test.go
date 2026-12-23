@@ -53,7 +53,7 @@ func TestACardlessRunIsToldItsChannelForQuestionsAndDecisions(t *testing.T) {
 	w.serve()
 	cs := w.session("factory")
 	for tool, args := range map[string]map[string]any{
-		"ask_owner":     {"question": "Which colour?"},
+		"ask_owner":     {"question": "Which colour?", "why": "The page needs one."},
 		"file_decision": {"title": "Pick a colour", "why": "two are fine", "options": []string{"red", "blue"}},
 	} {
 		if !slices.Contains(toolNames(t, cs), tool) {

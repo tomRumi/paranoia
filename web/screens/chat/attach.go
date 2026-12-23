@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	pkgchat "agent_orchestrator/pkg/chat"
+	"agent_orchestrator/web/core"
 )
 
 // PicVM is a picture of a message as drawn: a thumbnail that opens the picture. It is served by the artifacts route (web/screens/work: a picture inline, nothing runnable).
@@ -29,14 +30,26 @@ func (c *C) maxUpload() int64 {
 	return 10 << 20
 }
 
+// sentFrom is the page a message was written beside, with what the turn is told of it; nil: none.
+func (c *C) sentFrom(r *http.Request, u *core.User) *pkgchat.PageRef {
+	if r.FormValue("with_page") != "1" { // only the pane's form has the field, and the owner may take the page off
+		return nil
+	}
+	page := c.pageRef(r.Context(), r.FormValue("page"), r.FormValue("title"))
+	if page != nil {
+		page.Told = told(*page, c.Core.Pages(u))
+	}
+	return page
+}
+
 // post reads the send form and sends the message: the text, the key, and the pictures of the file field. The body is bounded by what one message may carry (MaxImages pictures of max bytes,
 // and room for the text); a form without files may be sent plain.
-func (c *C) post(w http.ResponseWriter, r *http.Request, by, chatID int64) error {
+func (c *C) post(w http.ResponseWriter, r *http.Request, u *core.User, chatID int64) error {
 	ups, err := uploads(w, r, c.maxUpload())
 	if err != nil {
 		return err
 	}
-	_, _, err = c.Chats.Send(r.Context(), chatID, by, r.FormValue("key"), r.FormValue("text"), ups...)
+	_, _, err = c.Chats.SendFrom(r.Context(), chatID, u.ID, r.FormValue("key"), r.FormValue("text"), c.sentFrom(r, u), ups...)
 	return err
 }
 

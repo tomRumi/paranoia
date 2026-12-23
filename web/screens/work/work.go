@@ -45,7 +45,7 @@ type W struct {
 // Register adds the routes of the Work area to the shell's mux.
 func Register(d Deps) *W {
 	w := &W{Deps: d, graphs: map[int64]*graph.Graph{}}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	m, a := d.Core.Mux, d.Core.Auth
 	d.Core.Live("inbox", "/inbox")
 	d.Core.Live("board", "/board")

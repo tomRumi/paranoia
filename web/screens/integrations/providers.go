@@ -2,13 +2,15 @@ package integrations
 
 // Resources → Models (design v3 M3 §4.4-4.5, D-7): the providers agents run on, added from an installed provider module with one of its sign-in options, their
 // key or token (write-only: read from the POST body only and handed to the service, which hands it to the broker; never put in the page, a redirect, the history or a log),
-// their check, their models (the page that was Setup's /providers/{name}/models), and what a run of each may reach. The words say plainly that the agent can read the key it
+// their check, their models (the page that was Setup's /providers/{name}/models), and what a run of each may reach. The words say plainly, by sign-in kind, whether the agent can read what its run
 // is given, and for the Claude subscription (Max) token that Anthropic does not allow it to be proxied.
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -401,7 +403,28 @@ func (s *S) showModels(w http.ResponseWriter, r *http.Request, u *core.User, sta
 		ms = append(ms, modelVM{m.ID, m.ContextTokens, m.MaxOutputTokens, m.UsedBy, m.Vision, m.Enabled})
 	}
 	data["Name"], data["Models"], data["ByHand"], data["OAuth"] = name, ms, p.Module == "", p.Auth == domain.AuthAnthropicOAuth
+	if data["Offered"] != nil {
+		if data["AlsoAdd"], err = s.subscriptions(r.Context(), p); err != nil {
+			http.Error(w, "The providers cannot be read: the database did not answer.", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	s.show(w, r, u, status, name+" models", "provider_models", data)
+}
+
+// subscriptions are the subscription providers a list read on an API-key provider may also be added to: a subscription token cannot read a list itself, and the same module's models are the
+// same company's. None for a subscription provider, or one added by hand.
+func (s *S) subscriptions(ctx context.Context, p domain.Provider) (out []string, err error) {
+	if p.Module == "" || p.Auth == domain.AuthAnthropicOAuth {
+		return nil, nil
+	}
+	all, err := s.Providers.List(ctx)
+	for _, x := range all {
+		if x.Module == p.Module && x.Auth == domain.AuthAnthropicOAuth {
+			out = append(out, x.Name)
+		}
+	}
+	return out, err
 }
 
 func (s *S) modelsSave(w http.ResponseWriter, r *http.Request, u *core.User) {
@@ -493,6 +516,18 @@ func (s *S) modelsAdd(w http.ResponseWriter, r *http.Request, u *core.User) {
 			}
 		}
 		err = s.Providers.AddModels(r.Context(), u.ID, name, specs)
+	}
+	if err == nil && len(r.PostForm["also"]) > 0 {
+		var p domain.Provider
+		var allowed []string
+		if p, err = s.Providers.Get(r.Context(), name); err == nil {
+			allowed, err = s.subscriptions(r.Context(), p)
+		}
+		for _, to := range r.PostForm["also"] {
+			if err == nil && slices.Contains(allowed, to) { // the page offers only these; anything else in the form is ignored
+				err = s.Providers.AddModels(r.Context(), u.ID, to, specs)
+			}
+		}
 	}
 	if err != nil {
 		s.showModels(w, r, u, svc.Code(err), name, map[string]any{"Refusal": err.Error()})

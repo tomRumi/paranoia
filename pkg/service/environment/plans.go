@@ -153,7 +153,7 @@ func (s *Service) deputyFix(ctx context.Context) *Fix {
 		return nil
 	}
 	if err != nil {
-		text = "Whether the deputy-owner has a real provider could not be read now. Open its Config page to see."
+		text = "Whether the deputy-owner has a real provider could not be read now. Open its Settings tab to see."
 	}
 	return &Fix{Text: text, Field: "Agents → deputy-owner → Config → Provider", Href: "/agents/deputy-owner/config", Shared: true}
 }
@@ -256,7 +256,7 @@ func (s *Service) skillFixes(ctx context.Context, project, roleHref string, skil
 		if _, err := s.SkillSources.Resolve(ctx, []string{k.Name}); err != nil {
 			x := Fix{Text: sentence(refusalText(err)), Field: "Container → Skills", Href: ContainerHref(project) + "#env-skills", Skill: k.Name}
 			if k.Why == environment.WhyRole {
-				x.Field, x.Href = "the agent's Config → Skills", roleHref
+				x.Field, x.Href = "the agent's Settings → Skills", roleHref
 			}
 			out = append(out, x)
 		}

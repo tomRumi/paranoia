@@ -1,6 +1,7 @@
 // Package actions is the deputy-owner's one gateway onto the owner's service layer. A registry of named actions, each calling exactly one method of a service (the service the owner's page
 // calls for the same button), with the deputy-owner's actor id; the service writes its own history row, so attribution is the one path every change takes. An action sits in a class, and
-// a class is behind a switch the owner sets on /settings/deputy (settings deputy_may_<class>, off until set), read at every call. The registry is built here, in code: what is not in it
+// a class is behind a switch the owner sets on /settings/deputy (settings deputy_may_<class>, off until set), read at every call. The one class with no switch is moves (moves.go):
+// the workflow decides those. The registry is built here, in code: what is not in it
 // cannot be called, and the secrets, the unattended-OAuth switch, notifications, the config repository, the never list and every merge are not; Update Paranoia is, in its own class (updates).
 package actions
 
@@ -25,12 +26,14 @@ type Done struct {
 type Action struct {
 	Name, Description string
 	Schema            string // JSON schema of the input
-	Class             string // the switch it sits behind: a name of config.DeputyClasses
+	Class             string // the switch it sits behind: a name of config.DeputyClasses, or ClassMoves, which has none
 	Calls             string // the one service method it calls, as Service.Method (a read composes nothing else the policy does not also read)
 	Read              bool   // changes nothing: no ping
 	// Target is what the input aims at, read from the decoded input; the gateway's policy judges it before Run.
 	Target func(in json.RawMessage) (Target, error)
 	Run    func(ctx context.Context, by contract.ActorID, in json.RawMessage) (Done, error)
+	// Widens says what this input would give the deputy-owner that it does not have, in words (widening.go); nil: the action cannot.
+	Widens func(ctx context.Context, in json.RawMessage) (string, error)
 }
 
 // runFn is what an action does with its input once the policy has passed it.
@@ -73,7 +76,7 @@ func read[T any](name, class, calls, desc, schema string, decl func(in T) (Targe
 // Registry is every action, from the services it calls.
 func Registry(s Services) []Action {
 	var all []Action
-	for _, f := range []func(Services) []Action{workflowActions, agentActions, environmentActions, projectActions, limitActions, brakeActions, integrationActions, cardActions, setupActions, updateActions, scheduleActions} {
+	for _, f := range []func(Services) []Action{workflowActions, agentActions, environmentActions, projectActions, limitActions, brakeActions, integrationActions, cardActions, moveActions, setupActions, updateActions, scheduleActions} {
 		all = append(all, f(s)...)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Name < all[j].Name })
@@ -119,7 +122,7 @@ func (g *Gateway) Do(ctx context.Context, by contract.ActorID, name string, in j
 	if !ok {
 		return "", contract.Refuse(404, "refused: there is no action %q; list_actions lists the ones there are", name)
 	}
-	on, err := g.On(ctx, a.Class)
+	on, err := g.on(ctx, a.Class)
 	if err != nil {
 		return "", fmt.Errorf("the switch of the %s actions could not be read: %v", a.Class, err)
 	}
@@ -137,6 +140,14 @@ func (g *Gateway) Do(ctx context.Context, by contract.ActorID, name string, in j
 		g.ping(ctx, a, d)
 	}
 	return answer(d), nil
+}
+
+// on says whether the owner lets the class be called at all; the moves have no switch.
+func (g *Gateway) on(ctx context.Context, class string) (bool, error) {
+	if class == ClassMoves {
+		return true, nil
+	}
+	return g.On(ctx, class)
 }
 
 // judge reads the action's target from its input and asks the one policy.
@@ -192,11 +203,15 @@ type Listed struct {
 func (g *Gateway) List(ctx context.Context) ([]Listed, error) {
 	var out []Listed
 	for _, a := range g.Actions {
-		on, err := g.On(ctx, a.Class)
+		on, err := g.on(ctx, a.Class)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Listed{a.Name, a.Description, a.Class, "deputy_may_" + a.Class, on, json.RawMessage(a.Schema)})
+		sw := "deputy_may_" + a.Class
+		if a.Class == ClassMoves {
+			sw = "none: the workflow's Who may move what decides"
+		}
+		out = append(out, Listed{a.Name, a.Description, a.Class, sw, on, json.RawMessage(a.Schema)})
 	}
 	return out, nil
 }

@@ -106,8 +106,11 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 	}
 	to := cmd.ToStage
 	prevState, prevPlacement := c.State, c.Placement
+	if why := delegatedRefusal(tx, c, cmd); why != "" {
+		return "", contract.Refuse(409, "%s", why)
+	}
 	rec := func(toKey, summary string) { // the history row of this move: before, after, who, which role
-		e.histMove(tx, cmd, &card{ID: c.ID, Project: c.Project, State: prevState}, wfv, prevPlacement, from, gateFrom, toKey, summary)
+		e.histMove(tx, cmd, &card{ID: c.ID, Project: c.Project, State: prevState}, wfv, prevPlacement, from, gateFrom, toKey, withReason(g, cmd, toKey, summary))
 	}
 	if from == to {
 		return "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))
@@ -116,7 +119,7 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 		return "", contract.Refuse(409, "there is no stage %q", to)
 	}
 	if !g.CanMove(cmd.Role, from, to) {
-		return "", contract.Refuse(409, "%s cannot move from %s to %s (the workflow does not allow it).", c.key(), name(g, from), name(g, to))
+		return "", contract.Refuse(409, "%s", notAllowed(tx, c, g, cmd, from, to))
 	}
 	if c.State == "blocked" && to != backlog && to != gateFrom {
 		back := "the Backlog"
@@ -126,12 +129,8 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 		return "", contract.Refuse(409, "%s is Blocked in %s. It can only go back to %s, not to %s.", c.key(), name(g, gateFrom), back, name(g, to))
 	}
 	toInfo, _ := g.StageByKey(to)
-	// Leaving a stage needs that stage's exit gates passed now; a move to Done needs every gate on the way (design 4.4, 4.9: refused with words, the card does not land at
-	// the gate). A move to Backlog or Blocked leaves gates alone. A card in Backlog leaves no stage (it is placed by place()).
-	if !toInfo.Implicit && c.State != "idle" {
-		if gate := e.firstUnpassedGate(tx, c, g, gateFrom, to); gate != nil {
-			return "", contract.Refuse(409, "the gate %q before %s has not been passed for %s.", gate.Cfg.Name, name(g, to), c.key())
-		}
+	if why := e.passRefusal(tx, c, g, cmd, gateFrom, toInfo); why != "" {
+		return "", contract.Refuse(409, "%s", why)
 	}
 	switch {
 	case to == g.Implicit["backlog"].Key:
@@ -164,8 +163,9 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 }
 
 // firstUnpassedGate is the one rule behind every move that goes forward. It returns the first gate (in stage order) that lies on the way from the stage `from` up to,
-// not including, the stage `to` and has no current approval, or nil. A current approval is a Decision approve for this card's placement that was not superseded.
-func (e *eng) firstUnpassedGate(tx Tx, c *card, g *graph.Graph, from, to string) *graph.Node {
+// not including, the stage `to` and has no current approval, or nil. A current approval is a Decision approve for this card's placement that was not superseded (none counts for a card
+// in the Backlog: placing it starts a new placement). every: the gates between count too, not only those of the stage that is left.
+func (e *eng) firstUnpassedGate(tx Tx, c *card, g *graph.Graph, from, to string, every bool) *graph.Node {
 	stages := g.Stages()
 	idx := func(k string) int {
 		for i, s := range stages {
@@ -179,7 +179,7 @@ func (e *eng) firstUnpassedGate(tx Tx, c *card, g *graph.Graph, from, to string)
 	if fi < 0 || ti <= fi {
 		return nil
 	}
-	if si, _ := g.StageByKey(to); si.Kind != "done" && ti > fi+1 {
+	if si, _ := g.StageByKey(to); si.Kind != "done" && ti > fi+1 && !every {
 		ti = fi + 1 // a move to a work stage needs the EXIT gates of the stage it leaves; only a move to Done needs every gate on the way (design 4.9)
 	}
 	var first *graph.Node
@@ -194,7 +194,9 @@ func (e *eng) firstUnpassedGate(tx Tx, c *card, g *graph.Graph, from, to string)
 			continue
 		}
 		var passed bool
-		tx.Q1(`SELECT EXISTS (SELECT 1 FROM ao.decisions WHERE card_id=$1 AND kind='gate' AND gate_node_id=$2 AND placement=$3 AND chosen='approve' AND status='decided')`, []any{c.ID, n.ID, c.Placement}, &passed)
+		if c.State != "idle" {
+			tx.Q1(`SELECT EXISTS (SELECT 1 FROM ao.decisions WHERE card_id=$1 AND kind='gate' AND gate_node_id=$2 AND placement=$3 AND chosen='approve' AND status='decided')`, []any{c.ID, n.ID, c.Placement}, &passed)
+		}
 		if !passed {
 			first, firstAt = n, gi
 		}

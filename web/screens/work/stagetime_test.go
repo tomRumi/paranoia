@@ -5,14 +5,12 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"agent_orchestrator/web/core"
 )
 
 // R46 item 3: the card's panel shows the time in its stage, its flow time and the time in each stage it went through (visits counted); a card with no history shows no Time box.
 func TestTheCardPanelShowsTimeInStageAndFlowTime(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	page := string(w.render("card_panel", &cardPage{Key: "DEMO-3", InStage: "QA for 12 min", Flow: "2 h 10 min so far (placed, not Done yet)",
 		Stays: []stayVM{{Name: "Build", Took: "1 h 40 min", Visits: 2}, {Name: "QA", Took: "12 min", Visits: 1, Now: true}}}))
 	for _, want := range []string{`id="card-time"`, `id="time-in-stage">QA for 12 min`, `id="flow-time">2 h 10 min so far`, `data-stay="Build"`, "2 visits", `data-stay="QA"`} {

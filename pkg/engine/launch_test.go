@@ -2,6 +2,8 @@ package engine_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,32 +118,47 @@ func TestAHungInspectEndsAtTheBoundAndTheCardGoesOn(t *testing.T) {
 	r.waitState(id, "waiting_gate", 15*time.Second)
 }
 
-// With one worker, a hung podman call must not hold up the other cards for longer than its bound.
+// With one worker, a hung podman call must not hold up the other cards for longer than its bound. Asserted on the bound the call was given, never on how long a busy box took.
 func TestAHungPodmanCallHoldsOneWorkerForTheBoundAndNoLonger(t *testing.T) {
-	r := newRig(t, engine.Config{TxTimeout: 2 * time.Second, Workers: 1})
+	const bound = 2 * time.Second
+	r := newRig(t, engine.Config{TxTimeout: bound, Workers: 1})
 	r.pool.Exec(r.ctx, `UPDATE ao.projects SET wip_limit=1000, max_agents=1000; UPDATE ao.settings SET value='1000' WHERE key='max_agents_global'`)
-	var hang atomic.Bool
-	var hanging atomic.Bool
-	hang.Store(true)
+	var first atomic.Bool
+	first.Store(true)
+	entered := make(chan bool, 1) // the hung call's context ends within the bound
+	ended := make(chan error, 1)
 	r.fl.PrepareHook = func(ctx context.Context, s contract.WakeSpec) error {
-		if s.CardTitle == "hang" && hang.Load() {
-			hanging.Store(true)
-			<-ctx.Done()
-			return ctx.Err()
+		if s.CardTitle != "hang" || !first.CompareAndSwap(true, false) {
+			return nil
 		}
-		return nil
+		d, ok := ctx.Deadline()
+		entered <- ok && time.Until(d) <= bound
+		<-ctx.Done()
+		ended <- ctx.Err()
+		return ctx.Err()
 	}
 	h := r.card("demo", "hang")
 	r.move(h, "build")
-	r.waitFor("the worker to be inside the hung call", 20*time.Second, func() bool { return hanging.Load() })
-	ok := r.card("demo", "ok")
-	t0 := time.Now()
-	r.move(ok, "build")
-	r.waitState(ok, "waiting_gate", 12*time.Second)
-	if d := time.Since(t0); d > 8*time.Second {
-		t.Errorf("a healthy card needed %s behind a hung call with a 2 s bound", d)
+	hung := time.After(time.Minute) // ends a hung test, asserts nothing
+	select {
+	case within := <-entered:
+		if !within {
+			t.Fatalf("the hung call was not given a deadline within its %s bound", bound)
+		}
+	case <-hung:
+		t.Fatal("the worker never made the call")
 	}
-	hang.Store(false)
+	ok := r.card("demo", "ok")
+	r.move(ok, "build")
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the hung call ended with %v, not at its deadline", err)
+		}
+	case <-hung:
+		t.Fatal("the hung call never ended")
+	}
+	r.waitState(ok, "waiting_gate", time.Minute)
 }
 
 // The claim's lease outlasts the longest bounded step. A start that takes longer than the old 2 s lease (a stalled box) is one attempt, not three.
@@ -201,18 +218,31 @@ func TestACardWhoseContainerIsStartingIsStarting(t *testing.T) {
 // call has a bound of its own, so a hung inspect at launch ends as "podman does not answer", with no attempt burned.
 func TestAHungInspectAtLaunchBurnsNoAttempt(t *testing.T) {
 	r := newRig(t, engine.Config{TxTimeout: time.Second, Workers: 1})
-	var hung atomic.Int32
+	// The card shows "Podman does not answer" for a few seconds only, and a slow step of another kind may cost an attempt of its own: the database records what
+	// the write after the HUNG inspect did to the attempts.
+	if _, err := r.pool.Exec(r.ctx, `CREATE TABLE public.hung_inspect(card_id bigint, before int, after int);
+		CREATE FUNCTION public.hung_inspect() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$BEGIN INSERT INTO public.hung_inspect VALUES (NEW.id, OLD.attempts, NEW.attempts); RETURN NEW; END$$;
+		CREATE TRIGGER hung_inspect AFTER UPDATE ON ao.cards FOR EACH ROW WHEN (NEW.state_detail LIKE 'Podman does not answer%hung inspect%' AND NEW.state_detail IS DISTINCT FROM OLD.state_detail) EXECUTE FUNCTION public.hung_inspect()`); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
 	r.fl.InspectHook = func(ctx context.Context, name string) error {
-		if hung.Add(1) == 1 {
-			<-ctx.Done()
-			return ctx.Err()
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("test: hung inspect: %w", ctx.Err())
 		}
-		return nil
 	}
 	id := r.card("demo", "hang")
 	r.move(id, "build")
-	r.waitState(id, "waiting_gate", 15*time.Second)
-	if n := r.count(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='engine.attempt_failed'`, id); n != 0 {
+	r.waitFor("the card to say podman does not answer", time.Minute, func() bool { return r.count(`SELECT count(*) FROM public.hung_inspect WHERE card_id=$1`, id) > 0 })
+	close(release)
+	if n := r.count(`SELECT count(*) FROM public.hung_inspect WHERE card_id=$1 AND after <> before-1`, id); n != 0 {
+		t.Errorf("%d times the attempt of a hung inspect was not given back", n)
+	}
+	r.waitState(id, "waiting_gate", time.Minute)
+	if n := r.count(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='engine.attempt_failed' AND summary LIKE '%hung inspect%'`, id); n != 0 {
 		t.Fatalf("a hung podman cost the card %d attempts", n)
 	}
 }

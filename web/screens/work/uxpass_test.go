@@ -9,13 +9,12 @@ import (
 
 	"agent_orchestrator/pkg/blockfix"
 	"agent_orchestrator/pkg/store"
-	"agent_orchestrator/web/core"
 )
 
 func uxRender(t *testing.T, name string, data any) string {
 	t.Helper()
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	return string(w.render(name, data))
 }
 

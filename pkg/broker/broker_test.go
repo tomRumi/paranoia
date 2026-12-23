@@ -3,6 +3,8 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +17,28 @@ import (
 
 func callTool(t *testing.T, cs *mcp.ClientSession, name string, args any) (*mcp.CallToolResult, error) {
 	t.Helper()
+	// a competent agent at a step before an owner gate hands the decision in; a test of the duty itself sends the key, with nil or a part
+	if m, ok := args.(map[string]any); ok && name == "submit_result" {
+		if _, has := m["decision"]; !has {
+			m = maps.Clone(m)
+			m["decision"] = wholeDecision(2)
+			args = m
+		}
+	}
 	return cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+}
+
+// wholeDecision is a decision with n options and nothing missing.
+func wholeDecision(n int) map[string]any {
+	var opts []map[string]any
+	for i := 1; i <= n; i++ {
+		o := map[string]any{"label": fmt.Sprintf("Option %d", i), "consequence": "c", "pros": "p", "cons": "n", "cost_risk": "low", "undo": "revert", "leads_to": "go_on"}
+		if i > 1 {
+			o["leads_to"] = "send_back"
+		}
+		opts = append(opts, o)
+	}
+	return map[string]any{"what": "Ship it?", "why": "It is built.", "options": opts, "recommended": "Option 1", "reason": "It works."}
 }
 
 func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
@@ -179,6 +202,17 @@ func TestAWriteIsLoggedSentFirst(t *testing.T) {
 	if w.calls("update_page", "ok") != "1" || w.calls("update_page", "sent") != "0" {
 		t.Fatalf("the row did not become ok: sent=%s ok=%s", w.calls("update_page", "sent"), w.calls("update_page", "ok"))
 	}
+	// the run's session is deleted: a late call is neither made nor recorded
+	if _, err := w.pool.Exec(context.Background(), `UPDATE ao.runs SET log_deleted_at=now() WHERE id=$1`, w.runID); err != nil {
+		t.Fatal(err)
+	}
+	res, err := callTool(t, cs, "update_page", map[string]any{"v": "late"})
+	if err == nil && !res.IsError {
+		t.Errorf("a call of a deleted session's run was made")
+	}
+	if w.calls("update_page", "ok") != "1" || w.calls("update_page", "sent") != "0" {
+		t.Errorf("a late row: sent=%s ok=%s", w.calls("update_page", "sent"), w.calls("update_page", "ok"))
+	}
 }
 
 // The back end drops the connection after taking a write: the model is told the outcome is unknown, the row says unknown, and the call is NOT repeated (test 1a').
@@ -256,7 +290,8 @@ func TestFactoryToolsWriteOnlyWhatTheyAreFor(t *testing.T) {
 	if a := w.q(`(SELECT artifact_id FROM ao.evidence WHERE title='shot')`); a != "" {
 		t.Errorf("the broker set artifact_id (%s): only ao serve imports files", a)
 	}
-	must("ask_owner", map[string]any{"question": "May I?", "options": []string{"yes", "no"}})
+	d := wholeDecision(2)
+	must("ask_owner", map[string]any{"question": "May I?", "why": d["why"], "options": d["options"], "recommended": d["recommended"], "reason": d["reason"]})
 	if n := w.q(`(SELECT count(*) FROM ao.inbox_items WHERE run_id=$1 AND kind='question')`, w.runID); n != "1" {
 		t.Errorf("ask_owner inbox rows: %s", n)
 	}
@@ -271,12 +306,12 @@ func TestFactoryToolsWriteOnlyWhatTheyAreFor(t *testing.T) {
 	if r := w.q(`(SELECT stage_key||'/'||state||'/'||(created_by=$1)::text FROM ao.cards WHERE title='child work')`, w.agentID()); r != "backlog/idle/true" {
 		t.Errorf("created card: %q (Backlog, idle, created by the agent)", r)
 	}
-	must("file_decision", map[string]any{"title": "which way", "why": "two options", "options": []string{"a", "b"}})
+	must("file_decision", map[string]any{"title": "which way", "why": "two options", "options": d["options"], "recommended": d["recommended"], "reason": d["reason"]})
 	if r := w.q(`(SELECT status FROM ao.decisions WHERE title='which way')`); r != "waiting" {
 		t.Errorf("decision: %q", r)
 	}
 	// the owner answers it in the Inbox: one item of kind decision on the card, carrying the Decision and its options (fn-decisions)
-	if r := w.q(`(SELECT i.status||'/'||i.options::text||'/'||(i.card_id=d.card_id)::text FROM ao.inbox_items i JOIN ao.decisions d ON d.id=i.decision_id WHERE d.title='which way' AND i.kind='decision')`); r != `open/["a", "b"]/true` {
+	if r := w.q(`(SELECT i.status||'/'||i.options::text||'/'||(i.card_id=d.card_id)::text FROM ao.inbox_items i JOIN ao.decisions d ON d.id=i.decision_id WHERE d.title='which way' AND i.kind='decision')`); !strings.HasPrefix(r, "open/{") || !strings.Contains(r, `"label": "Option 2"`) || !strings.HasSuffix(r, "/true") {
 		t.Errorf("decision inbox item: %q", r)
 	}
 	if n := w.q(`(SELECT count(*) FROM ao.tool_calls WHERE run_id=$1 AND server='factory' AND status='ok')`, w.runID); n != "6" {

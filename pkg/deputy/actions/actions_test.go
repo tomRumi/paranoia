@@ -40,6 +40,9 @@ type rec struct {
 	keys   []string
 	failOn map[string]error // a method that fails whatever the call
 	in     dsch.Input       // the last schedule input a fake schedules service was given
+
+	allSkills              bool     // the local source gives every run all its skills
+	agentSkills, envSkills []string // the deputy-owner's own list (nil: dsrc/review, own-skill) and the system project environment's
 }
 
 func (r *rec) hit(m string, by int64) error {
@@ -87,6 +90,10 @@ func (f wf) Save(_ context.Context, by contract.ActorID, _ string, _ int64, _ st
 	}
 	return 3, f.r.hit("workflows.Save", int64(by))
 }
+func (f wf) VersionGraph(context.Context, string, int) (*graph.Graph, error) {
+	return nil, nil
+}
+
 func (f wf) SaveMoves(_ context.Context, by contract.ActorID, _ string, _ int64, _ string, _ []string) (int, *graph.Graph, error) {
 	return 3, nil, f.r.hit("workflows.SaveMoves", int64(by))
 }
@@ -100,11 +107,18 @@ func (f wf) New(_ context.Context, by contract.ActorID, slug, _, _ string) (stri
 	return slug, f.r.hit("workflows.New", int64(by))
 }
 
+func (r *rec) deputySkills() []string {
+	if r.agentSkills != nil {
+		return r.agentSkills
+	}
+	return []string{"dsrc/review", "own-skill"}
+}
+
 type ag struct{ r *rec }
 
 func (f ag) Agent(_ context.Context, name string) (dagents.Version, []dagents.VersionRow, error) {
 	if name == actions.DeputyAgent { // what the deputy-owner runs on: a provider and skills from a source and from the local one (a bare name)
-		return dagents.Version{Name: name, Version: 1, Provider: "dprov", Model: "m", Skills: []string{"dsrc/review", "own-skill"}}, nil, f.r.hit("agents.Agent", 0)
+		return dagents.Version{Name: name, Version: 1, Provider: "dprov", Model: "m", Skills: f.r.deputySkills()}, nil, f.r.hit("agents.Agent", 0)
 	}
 	return dagents.Version{Name: name, Version: 3, Instructions: "text", Provider: "p", Model: "m", MaxTurns: 7, Skills: []string{"a/b", "c/d"},
 		Permissions: contract.Perms{Fields: map[string]string{"description": "rw"}, Actions: map[string]bool{"ask_owner": true}}}, nil, f.r.hit("agents.Agent", 0)
@@ -150,7 +164,9 @@ func (f en) Find(_ context.Context, ref environment.Ref) (denv.Current, error) {
 		return denv.Current{}, err
 	}
 	if ref.System {
-		return envs["paranoia-en"], nil
+		c := envs["paranoia-en"]
+		c.Skills = f.r.envSkills
+		return c, nil
 	}
 	if ref.Project == "shop" {
 		return envs["shop-env"], nil
@@ -303,10 +319,27 @@ func (f sk) Remove(_ context.Context, by int64, _ string) error {
 	return f.r.hit("skillsources.Remove", by)
 }
 
+func (f sk) List(context.Context) ([]svc.SourceListing, error) {
+	return []svc.SourceListing{{Source: integrations.SkillSource{Name: "local"}, Skills: []integrations.Skill{{Source: "local", Name: "own-skill", Description: "d"}}}}, f.r.hit("skillsources.List", 0)
+}
+func (f sk) Get(context.Context, string) (svc.SourceListing, error) {
+	return svc.SourceListing{Source: integrations.SkillSource{Name: "local", AllSkills: f.r.allSkills}}, f.r.hit("skillsources.Get", 0)
+}
+func (f sk) Skill(_ context.Context, source, name string) (integrations.Skill, string, error) {
+	return integrations.Skill{Source: source, Name: name}, "text of " + name, f.r.hit("skillsources.Skill", 0)
+}
+
+type ls struct{ r *rec }
+
+func (f ls) Save(_ context.Context, by int64, who, name, _ string, _ svc.SkillWrite) (svc.SavedSkill, error) {
+	f.r.keys = append(f.r.keys, who+" "+name)
+	return svc.SavedSkill{Name: name, Version: 1}, f.r.hit("skills.Save", by)
+}
+
 func services(r *rec) (actions.Services, *pv) {
 	p := &pv{r: r}
-	return actions.Services{Workflows: wf{r}, Agents: ag{r}, Environments: en{r}, Projects: pr{r}, Settings: st{r}, Providers: p, ToolServers: ts{r}, SkillSources: sk{r},
-		Cards: cd{r}, Provision: pn{r}, CodeHosts: ch{r}, Images: im{r}, Deploy: dp{r}, Schedules: sc{r}}, p
+	return actions.Services{Workflows: wf{r}, Agents: ag{r}, Environments: en{r}, Projects: pr{r}, Settings: st{r}, Providers: p, ToolServers: ts{r}, SkillSources: sk{r}, Skills: ls{r},
+		Cards: cd{r}, Provision: pn{r}, CodeHosts: ch{r}, Images: im{r}, Deploy: dp{r}, Schedules: sc{r}, Moves: mv{r}}, p
 }
 
 // gateway is the registry over the fakes, with the classes in on switched on, and every ping kept.
@@ -364,10 +397,15 @@ var sample = map[string]string{
 	"skill_sources_add":      `{"name":"s","url":"https://x/y.git"}`,
 	"skill_sources_fetch":    `{"name":"s"}`,
 	"skill_sources_probe":    `{"name":"s"}`,
+	"skills_get":             `{"name":"s/review"}`,
+	"skills_list":            `{}`,
+	"skills_save":            `{"name":"shop-rules","text":"t"}`,
 	"skill_sources_remove":   `{"name":"s"}`,
 	"memory_connect":         `{}`,
 	"environments_get":       `{"project":"shop"}`, "agents_get": `{"agent":"engineer"}`, "agents_get_common": `{}`, "agents_get_project": `{"project":"shop"}`,
 	"cards_edit": `{"card":"SHOP-1","title":"t","body":"b"}`, "cards_set_priority": `{"card":"SHOP-1","priority":"high"}`, "cards_set_list": `{"card":"SHOP-1","list":"later"}`,
+	"cards_add_criteria": `{"card":"SHOP-1","criteria":["one"]}`, "cards_edit_criterion": `{"card":"SHOP-1","id":"A1","text":"two"}`, "cards_delete_criterion": `{"card":"SHOP-1","id":"A1"}`,
+	"moves_move": `{"card":"SHOP-1","stage":"build","reason":"r"}`, "moves_block": `{"card":"SHOP-1","reason":"r"}`, "moves_unblock": `{"card":"SHOP-1","reason":"r"}`, "moves_rerun": `{"card":"SHOP-1","reason":"r"}`,
 	"setup_templates": `{}`, "setup_create_project": `{"slug":"newshop","prefix":"NS","workflow":"software","kind":"software"}`, "setup_code_hosts": `{}`, "setup_repos": `{"host":"forge"}`,
 	"setup_pick_repo": `{"project":"shop","host":"forge","repo":"o/shop"}`, "setup_create_repo": `{"project":"shop","host":"forge"}`,
 	"updates_request_deploy": `{}`, "updates_deploy_status": `{}`, "updates_rebuild_image": `{"project":"shop"}`, "updates_image_builds": `{"project":"shop"}`,
@@ -386,6 +424,9 @@ func TestASwitchedOffClassRefusesAndCallsNoService(t *testing.T) {
 	r := &rec{}
 	g, pings, _ := gateway(r)
 	for _, a := range g.Actions {
+		if a.Class == actions.ClassMoves { // no switch: the workflow decides (moves_test.go)
+			continue
+		}
 		_, err := g.Do(context.Background(), deputy, a.Name, json.RawMessage(sample[a.Name]))
 		var ref contract.Refusal
 		if !errors.As(err, &ref) || !strings.Contains(ref.Text, "deputy_may_"+a.Class+" is off") || !strings.Contains(ref.Text, "/settings/deputy") {
@@ -440,7 +481,7 @@ func TestEveryActionCallsItsOneMethodAsTheDeputyAndPingsOnce(t *testing.T) {
 			if c == a.Calls {
 				continue
 			}
-			if c != "environments.Find" && c != "environments.CardLessTools" && c != "toolservers.Get" && c != "toolservers.List" && c != "projects.Page" && c != "workflows.Workflow" && c != "agents.Agent" && c != "cards.BacklogProject" {
+			if c != "environments.Find" && c != "environments.CardLessTools" && c != "toolservers.Get" && c != "toolservers.List" && c != "projects.Page" && c != "workflows.Workflow" && c != "agents.Agent" && c != "cards.BacklogProject" && c != "skillsources.Get" && c != "moves.CardProject" {
 				t.Errorf("%s called %s besides its own method", a.Name, c)
 			}
 		}
@@ -507,13 +548,16 @@ func TestListShowsTheSwitches(t *testing.T) {
 		t.Fatalf("%v %d", err, len(l))
 	}
 	for _, a := range l {
+		if a.Class == actions.ClassMoves { // no switch: moves_test.go
+			continue
+		}
 		if a.On != (a.Class == "limits") || a.Switch != "deputy_may_"+a.Class || !json.Valid(a.Input) || a.Description == "" {
 			t.Errorf("%+v", a)
 		}
 	}
 }
 
-// The registry's classes are the switches the owner's page has, and every schema is JSON.
+// The registry's classes are the switches the owner's page has, but the moves', which the workflow decides; and every schema is JSON.
 func TestClassesAreTheSwitchesOfThePage(t *testing.T) {
 	known := map[string]bool{}
 	for _, c := range config.DeputyClasses {
@@ -521,7 +565,7 @@ func TestClassesAreTheSwitchesOfThePage(t *testing.T) {
 	}
 	g, _, _ := gateway(&rec{})
 	for _, a := range g.Actions {
-		if !known[a.Class] || !json.Valid([]byte(a.Schema)) {
+		if !known[a.Class] && a.Class != actions.ClassMoves || !json.Valid([]byte(a.Schema)) {
 			t.Errorf("%s: class %q", a.Name, a.Class)
 		}
 	}
@@ -531,20 +575,22 @@ func TestClassesAreTheSwitchesOfThePage(t *testing.T) {
 // here on purpose, in a change a reviewer reads: the list is the fence, not a pattern of names.
 var pinned = []string{
 	"agents.Agent", "agents.Common", "agents.Create", "agents.Project", "agents.SaveCommon", "agents.SaveConfig", "agents.SaveInstructions", "agents.SaveProject",
-	"cards.BacklogProject", "cards.EditBacklog", "cards.SetList", "cards.SetPriorityBacklog", "codehosts.CreateRepoForProject", "codehosts.List", "codehosts.PickForProject", "codehosts.Repos",
+	"cards.AddBacklogCriteria", "cards.BacklogProject", "cards.DeleteBacklogCriterion", "cards.EditBacklog", "cards.EditBacklogCriterion", "cards.SetList", "cards.SetPriorityBacklog", "codehosts.CreateRepoForProject", "codehosts.List", "codehosts.PickForProject", "codehosts.Repos",
 	"deploy.Request", "deploy.RequestMemory", "deploy.StatusWords", "images.Builds", "images.Rebuild", "provision.Create", "provision.Templates",
 	"environments.CardLessTools", "environments.Find", "environments.PinImage", "environments.Save",
 	"projects.Page", "projects.SaveSettings",
 	"providers.Add", "providers.AddModels", "providers.ChangeModel", "providers.Check", "providers.Remove", "providers.SetEnabled",
 	"schedules.Create", "schedules.List", "schedules.Remove", "schedules.Update",
 	"settings.Limits", "settings.SaveBuildLimits", "settings.SaveLimit", "settings.SaveRunLimits", "settings.SetPaused",
-	"skillsources.Add", "skillsources.Fetch", "skillsources.Probe", "skillsources.Remove",
+	"moves.Block", "moves.CardProject", "moves.Move", "moves.Rerun", "moves.Unblock",
+	"skills.Save",
+	"skillsources.Add", "skillsources.Fetch", "skillsources.Get", "skillsources.List", "skillsources.Probe", "skillsources.Remove", "skillsources.Skill",
 	"toolservers.Check", "toolservers.Get", "toolservers.List", "toolservers.Remove", "toolservers.Save",
-	"workflows.New", "workflows.ProjectWorkflow", "workflows.Workflow", "workflows.Restore", "workflows.Save", "workflows.SaveMoves", "workflows.UpdateFromTemplate",
+	"workflows.New", "workflows.ProjectWorkflow", "workflows.Workflow", "workflows.Restore", "workflows.Save", "workflows.SaveMoves", "workflows.UpdateFromTemplate", "workflows.VersionGraph",
 }
 
-// policyReads are the pinned methods that only the policy calls (PolicyOf), as no action does.
-var policyReads = []string{"environments.CardLessTools", "cards.BacklogProject"}
+// policyReads are the pinned methods that only the policy (PolicyOf) and the widening comparison (VersionGraph) call, as no action does.
+var policyReads = []string{"environments.CardLessTools", "cards.BacklogProject", "moves.CardProject", "workflows.VersionGraph", "skillsources.Get"}
 
 // The registry calls exactly the pinned methods, and the service interfaces it is given hold exactly those: no deploy, merge, credential, token, SetKey, SetUnattendedOAuth or
 // SetDeputyMay is there, because none is on the list.
@@ -726,7 +772,7 @@ func TestEveryReadHasItsSaveAndEverySaveItsRead(t *testing.T) {
 		"environments_save": "environments_get", "agents_save_instructions": "agents_get", "agents_save_config": "agents_get", "agents_save_common": "agents_get_common",
 		"agents_save_project": "agents_get_project", "projects_save_settings": "projects_get_settings", "workflows_save": "workflows_get", "workflows_save_moves": "workflows_get",
 		"workflows_restore": "workflows_get", "tool_servers_save": "tool_servers_get", "limits_save_run": "limits_get", "limits_save_build": "limits_get", "limits_save_limit": "limits_get",
-		"schedules_update": "schedules_list",
+		"schedules_update": "schedules_list", "skills_save": "skills_get",
 	} {
 		s, r := by[save], by[read]
 		if s.Name == "" || r.Name == "" || !r.Read || s.Read || r.Class != s.Class {
@@ -1095,6 +1141,13 @@ var shape = map[string]struct {
 	"agents_save_project":            {"agents", false},
 	"cards_edit":                     {"cards", false},
 	"cards_set_list":                 {"cards", false},
+	"cards_add_criteria":             {"cards", false},
+	"cards_edit_criterion":           {"cards", false},
+	"cards_delete_criterion":         {"cards", false},
+	"moves_move":                     {"moves", false},
+	"moves_block":                    {"moves", false},
+	"moves_unblock":                  {"moves", false},
+	"moves_rerun":                    {"moves", false},
 	"cards_set_priority":             {"cards", false},
 	"setup_code_hosts":               {"setup", true},
 	"setup_create_project":           {"setup", false},
@@ -1129,6 +1182,9 @@ var shape = map[string]struct {
 	"skill_sources_fetch":            {"integrations", false},
 	"skill_sources_probe":            {"integrations", false},
 	"skill_sources_remove":           {"integrations", false},
+	"skills_get":                     {"integrations", true},
+	"skills_list":                    {"integrations", true},
+	"skills_save":                    {"integrations", false},
 	"memory_connect":                 {"integrations", false},
 	"schedules_create":               {"schedules", false},
 	"schedules_list":                 {"schedules", true},

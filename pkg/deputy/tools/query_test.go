@@ -27,14 +27,14 @@ var secretColumns = []string{
 	"alerts.push_config", // the push server and topic an alert was pushed with
 	"runs.grant_json",    // the run's grant: its vault references and file names
 }
-var deniedTables = []string{"auth_sessions", "first_run_tokens"} // session and first-run token hashes
+var deniedTables = []string{"auth_sessions", "first_run_tokens", "file_trash"} // session and first-run token hashes; the clean-up's own queue of deleted files
 
 // looksSecret is the shape of a column name that may hold a secret; a readable column that matches must be named in notSecret, so a new column called token or password never slips in.
 var looksSecret = regexp.MustCompile(`token|secret|password|passwd|cred|topic|bao_|push_config|grant_json|_key$|^key$|private|cert`)
 var notSecret = map[string]string{
 	"settings.key": "the setting's name", "cards.stage_key": "a stage's name", "runs.stage_key": "a stage's name", "cards.origin_key": "a tick's name", "cards.restore_key": "an effect's name", "decisions.idempotency_key": "a dedupe name",
 	"inbox_items.idempotency_key": "a dedupe name", "runs.run_key": "a run's name", "effects.key": "an effect's name", "alerts.key": "an alert's name",
-	"messages.client_key": "a dedupe name", "alerts.cause": "text", "env_versions.secrets": "secret_ref ids and file names, never a value",
+	"messages.client_key": "a dedupe name", "chats.first_key": "a dedupe name", "alerts.cause": "text", "env_versions.secrets": "secret_ref ids and file names, never a value",
 	"runs.input_tokens": "a count", "runs.output_tokens": "a count", "runs.cache_tokens": "a count", "provider_models.context_tokens": "a count", "provider_models.max_output_tokens": "a count",
 	"agent_versions.max_output_tokens": "a count", "providers.secret_ref_id": "an id", "mcp_servers.rw_secret_ref_id": "an id", "mcp_servers.ro_secret_ref_id": "an id",
 	"mcp_servers.user_secret_ref_id": "an id", "code_hosts.token_ref_id": "an id", "code_hosts.webhook_ref_id": "an id", "skill_sources.credential_id": "an id",

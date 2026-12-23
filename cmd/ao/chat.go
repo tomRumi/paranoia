@@ -115,6 +115,7 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 	loop := &schedule.Loop{Q: sq, F: chats, Alerts: alerts, Unattended: checks.Unattended} // a scheduled run is unattended: the same rule as a check
 	go loop.Watch(appCtx, 30*time.Second)
 	go func() { <-appCtx.Done(); loop.Wait() }() // a scheduled run in flight ends with the app; Recover at the next start marks it interrupted
+	go chats.Watch(appCtx, 10*time.Minute)       // the sessions' timer: idle ones end, old ended ones are deleted; after Recover, which ends what the last app left open
 	chat.Register(env, chat.Deps{Chats: chats, Checks: checks, Schedules: scheds, Proposals: props, Research: research})
 }
 

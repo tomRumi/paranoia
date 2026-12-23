@@ -394,3 +394,22 @@ func List(exportDir string) []string {
 	}
 	return out
 }
+
+// Text is a local skill's SKILL.md on main's head; false when main does not hold the skill.
+func (s *Store) Text(ctx context.Context, name string) (string, bool, error) {
+	dir, _, err := s.Mount(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if _, _, err := Describe(dir, name); err != nil {
+		return "", false, nil
+	}
+	b, err := os.ReadFile(filepath.Join(dir, name, "SKILL.md"))
+	return string(b), err == nil, err
+}
+
+// VersionCount is how many commits of main changed the skill's SKILL.md.
+func (s *Store) VersionCount(ctx context.Context, name string) (int, error) {
+	vs, err := s.Versions(ctx, name)
+	return len(vs), err
+}

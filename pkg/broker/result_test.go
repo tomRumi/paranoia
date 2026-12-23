@@ -197,7 +197,7 @@ func TestAQuestionForACardThatLeftTheRunIsNotRecorded(t *testing.T) {
 	w.serve()
 	cs := w.session("factory")
 	w.pool.Exec(ctxB, `UPDATE ao.cards SET state='idle', engine_node=NULL WHERE title='dbtest card 900'`) // the owner cancelled the card; the run's container has not gone yet
-	res, err := callTool(t, cs, "ask_owner", map[string]any{"question": "May I go on?"})
+	res, err := callTool(t, cs, "ask_owner", map[string]any{"question": "May I go on?", "why": "I need to know."})
 	if err == nil && !res.IsError {
 		t.Fatalf("a question for a card that is no longer running the run was accepted: %v", textOf(res))
 	}
@@ -205,7 +205,7 @@ func TestAQuestionForACardThatLeftTheRunIsNotRecorded(t *testing.T) {
 		t.Fatalf("%s question rows were left for a card that is not waiting for them", n)
 	}
 	w.pool.Exec(ctxB, `UPDATE ao.cards SET state='running', engine_node='n3' WHERE title='dbtest card 900'`)
-	if res, err := callTool(t, cs, "ask_owner", map[string]any{"question": "May I go on?"}); err != nil || res.IsError {
+	if res, err := callTool(t, cs, "ask_owner", map[string]any{"question": "May I go on?", "why": "I need to know."}); err != nil || res.IsError {
 		t.Fatalf("a question while the card runs the run is recorded: %v %v", err, res)
 	}
 	if n := w.q(`(SELECT count(*) FROM ao.inbox_items WHERE run_id=$1 AND kind='question' AND status='open')`, w.runID); n != "1" {

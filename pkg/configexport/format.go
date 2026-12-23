@@ -80,6 +80,7 @@ type AgentVersion struct {
 	Instructions  string          `json:"instructions"`
 	Provider      string          `json:"provider"`
 	Model         string          `json:"model"`
+	ModelFamily   string          `json:"model_family,omitempty"` // "Latest <family>" (migration 0750); written only when set, so an export without one still imports into an older app
 	SubagentModel *string         `json:"subagent_model"`
 	Effort        string          `json:"effort"`
 	Harness       string          `json:"harness"`

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/evidence"
 
 	"github.com/jackc/pgx/v5"
@@ -111,7 +113,8 @@ func unconfirmed(why string) string {
 
 // reading is the product's own reading a check run's pass rests on, for the project's evidence kind (pkg/proof's declaration). Web: a request from this run to the project's host,
 // as the egress proxy saw it; that is known only after the run (pending names the host). Files: this run's own get_card call on the card (its ao.tool_calls row, ok) after the
-// card's published change was recorded (evidence.PublishedChange: a diff, a done publish after it, shown whole). Any other kind: none. missing says in words what a pass lacks.
+// card's published change was recorded (evidence.PublishedChange: a diff, a done publish after it, recorded whole), and for a change get_card shows cut, get_change calls for every part of it
+// (unreadParts). Any other kind: none. missing says in words what a pass lacks.
 func (c *Checks) reading(ctx context.Context, k card, runID int64) (pending, missing string, err error) {
 	var raw []byte
 	if err := c.DB.QueryRow(ctx, `SELECT evidence FROM ao.projects WHERE id=$1`, k.project).Scan(&raw); err != nil {
@@ -135,8 +138,8 @@ func (c *Checks) reading(ctx context.Context, k card, runID int64) (pending, mis
 		switch {
 		case !ch.Published:
 			return "", "the card has no change that landed: " + ch.Why, nil
-		case ch.Cut:
-			return "", fmt.Sprintf("the card's change is over %d bytes, so get_card shows it cut and no pass can rest on a part of it", evidence.ChangeCut), nil
+		case ch.Capped:
+			return "", "the product's record holds only the first 200000 bytes of the card's change, and no pass can rest on a part of it", nil
 		}
 		diffAt := &ch.At
 		var read bool
@@ -147,10 +150,35 @@ func (c *Checks) reading(ctx context.Context, k card, runID int64) (pending, mis
 		if !read {
 			return "", "this check run did not read the card (get_card) after its changed files were recorded", nil
 		}
-		return "", "", nil
+		if ch.Cut {
+			missing, err = c.unreadParts(ctx, k, runID, ch)
+		}
+		return "", missing, err
 	default:
 		return "", fmt.Sprintf("the project declares no evidence kind the product can read (%q), so no pass rests on the product's own record", d.Kind), nil
 	}
+}
+
+// unreadParts says in words which parts of a cut change this run has no good get_change call for ("" when it has them all), counted from the run's own ao.tool_calls rows.
+func (c *Checks) unreadParts(ctx context.Context, k card, runID int64, ch evidence.Change) (string, error) {
+	var unread []int
+	if err := c.DB.QueryRow(ctx, `SELECT coalesce(array_agg(n), '{}') FROM generate_series(1, $4::int) n WHERE NOT EXISTS (SELECT 1 FROM ao.tool_calls t WHERE t.run_id=$1 AND t.server='deputy_tools'
+		AND t.tool='get_change' AND t.status='ok' AND NOT coalesce(t.is_error,false) AND t.args_redacted->>'card'=$2 AND t.at > $3
+		AND CASE WHEN jsonb_typeof(t.args_redacted->'part')='number' THEN (t.args_redacted->>'part')::numeric END = n)`, runID, k.key(), ch.At, len(ch.Parts)).Scan(&unread); err != nil {
+		return "", err
+	}
+	if len(unread) == 0 {
+		return "", nil
+	}
+	word := "part"
+	if len(unread) > 1 {
+		word = "parts"
+	}
+	nos := make([]string, len(unread))
+	for i, n := range unread {
+		nos[i] = strconv.Itoa(n)
+	}
+	return fmt.Sprintf("the card's change is over %d bytes, so get_card shows it cut, and this check run did not read %s %s of %d of it (get_change)", evidence.ChangeCut, word, strings.Join(nos, ", "), len(ch.Parts)), nil
 }
 
 // ClaimOutcome is the one rule that settles a claimed web pass: once the proxy log has been read past the run's window (covered), a pass if the request was seen, else cannot_check;
@@ -242,7 +270,7 @@ func (c *Checks) claim(ctx context.Context, rowID int64, key, summary, evidence,
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, project_id, card_id, run_id, summary) VALUES ((SELECT id FROM ao.actors WHERE name=$1),'card','deputy.claim',$2,$3,$4,$5)`,
-		Agent, project, card, run, fmt.Sprintf("deputy-owner claims pass on %s; pending until the proxy log shows its request to %s. %s", key, host, truncate(summary, 300))); err != nil {
+		Agent, project, card, run, fmt.Sprintf("deputy-owner claims pass on %s; pending until the proxy log shows its request to %s. %s", key, host, cut.Keep(summary))); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -267,7 +295,7 @@ func (c *Checks) settle(ctx context.Context, rowID int64, key, verdict, summary,
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, project_id, card_id, run_id, summary) VALUES ((SELECT id FROM ao.actors WHERE name=$1),'card','deputy.check',$2,$3,$4,$5)`,
-		actor, project, card, run, fmt.Sprintf("deputy-owner check: %s. %s", verdict, truncate(summary, 300))); err != nil {
+		actor, project, card, run, fmt.Sprintf("deputy-owner check: %s. %s", verdict, cut.Keep(summary))); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -278,7 +306,7 @@ func (c *Checks) settle(ctx context.Context, rowID int64, key, verdict, summary,
 		if verdict == "pass" {
 			err = c.Alerts.Resolve(ctx, akey)
 		} else {
-			err = c.Alerts.Raise(ctx, akey, fmt.Sprintf("Deputy-owner check of %s: %s. %s", key, strings.ReplaceAll(verdict, "_", " "), truncate(summary, 300)), "deputy_check")
+			err = c.Alerts.Raise(ctx, project, akey, fmt.Sprintf("Deputy-owner check of %s: %s. %s", key, strings.ReplaceAll(verdict, "_", " "), truncate(summary, 300)), "deputy_check")
 		}
 		if err != nil {
 			log.Printf("deputy: alert for %s: %v", key, err)

@@ -83,6 +83,7 @@ type AgentView struct {
 	Nodes  []string // the nodes it runs
 	Key    string   // the provider's key credential ("" for none)
 	KeyVar string   // the environment variable the harness reads the key from
+	Held   bool     // the broker keeps the key: the variable holds a placeholder
 	Hosts  []string // what every run of the agent may reach for its model, besides the environment's hosts
 }
 

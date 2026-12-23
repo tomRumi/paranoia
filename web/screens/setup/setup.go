@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/contract"
+	dagents "agent_orchestrator/pkg/domain/agents"
 	domain "agent_orchestrator/pkg/domain/integrations"
 	agsvc "agent_orchestrator/pkg/service/agents"
 	svc "agent_orchestrator/pkg/service/integrations"
@@ -189,7 +190,7 @@ func (s *S) overview(w http.ResponseWriter, r *http.Request, u *core.User) {
 		Mode                                                 string
 	}
 	var agents []agentRow
-	rows, err := s.DB.Query(ctx, `SELECT a.name, a.role_summary, pr.name, av.model, av.effort, av.harness_name, av.version, coalesce(av.max_turns,0), array_to_string(av.skills,', '), a.session_mode
+	rows, err := s.DB.Query(ctx, `SELECT a.name, a.role_summary, pr.name, av.model, av.effort, av.harness_name, av.version, coalesce(av.max_turns,0), array_to_string(av.skills,', '), a.session_mode, coalesce(av.model_family,''), `+store.OfferedModelsSQL+`
 		FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id JOIN ao.providers pr ON pr.id=av.provider_id WHERE a.archived_at IS NULL ORDER BY a.name`)
 	if err != nil {
 		http.Error(w, "database is not answering", 503)
@@ -197,7 +198,10 @@ func (s *S) overview(w http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	for rows.Next() {
 		var x agentRow
-		rows.Scan(&x.Name, &x.Role, &x.Provider, &x.Model, &x.Effort, &x.Harness, &x.Version, &x.MaxTurns, &x.Skills, &x.Mode)
+		var family string
+		var offered []string
+		rows.Scan(&x.Name, &x.Role, &x.Provider, &x.Model, &x.Effort, &x.Harness, &x.Version, &x.MaxTurns, &x.Skills, &x.Mode, &family, &offered)
+		x.Model = dagents.ModelLabel(x.Model, family, offered)
 		agents = append(agents, x)
 	}
 	rows.Close()

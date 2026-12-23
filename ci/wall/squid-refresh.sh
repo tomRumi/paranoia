@@ -97,10 +97,19 @@ printf '#!/bin/sh\n[ "$1" != before-rm-prev ] || podman container inspect %s --f
 sed -i 's/--label ao.test=sr3/--label ao.test=sr5/' "$REL/ops/squid/ao-squid.service.in"; out=$(AO_SQUID_TEST_HOOK=$W/hook13.sh refresh 2>&1); rc=$?
 [ $rc = 0 ] && grep -q "$NET" "$W/at-rm" 2>/dev/null && grep -q "${P}run4" "$W/at-rm" && pass "13. the new proxy had every run network before the old one was removed" || fail "13. at the old one's removal the new proxy had: $(cat "$W/at-rm" 2>/dev/null) (exit $rc)"
 refresh --check >/dev/null 2>&1 && pass "13. --check: current" || fail "13. --check: $(refresh --check 2>&1)"
-# 14. a new container that does not come up (stopped right after its start, as a squid that dies would be): the old one, with its run networks, runs again
-printf '#!/bin/sh\n[ "$1" != after-start ] || systemctl --user stop %s\n' $P-squid.service > "$W/hook14.sh"; chmod +x "$W/hook14.sh"
+# 14. a new container that does not come up (stopped once it runs, as a squid that dies would be): the old one, with its run networks, runs again. `systemctl start` returns before the
+# container runs, so the hook waits for it before it stops the unit; the waits end a hung test, nothing is asserted on their length.
+cat > "$W/hook14.sh" <<H
+#!/bin/sh
+[ "\$1" = after-start ] || exit 0
+i=0; until [ "\$(podman container inspect $P-squid --format '{{.State.Running}}' 2>/dev/null)" = true ]; do i=\$((i+1)); [ \$i -lt 120 ] || exit 0; sleep 0.5; done
+: > "$W/stopped14"; systemctl --user stop $P-squid.service
+H
+chmod +x "$W/hook14.sh"
+running14() { local i; for i in $(seq 1 120); do [ "$(podman container inspect $P-squid --format '{{.State.Running}}' 2>/dev/null)" = true ] && return 0; sleep 0.5; done; return 1; }
 s0=$(state); sed -i 's/--label ao.test=sr5/--label ao.test=sr6/' "$REL/ops/squid/ao-squid.service.in"; out=$(AO_SQUID_TEST_HOOK=$W/hook14.sh refresh 2>&1); rc=$?
-[ $rc != 0 ] && [ "$(state | cut -d' ' -f1)" = "${s0%% *}" ] && [ "$(podman container inspect $P-squid --format '{{.State.Running}}')" = true ] && attached $NET && attached ${P}run4 \
-  && pass "14. a new proxy that does not come up: the refresh fails and the old one runs again with its run networks ($(grep -m1 'did not come up' <<<"$out" | cut -c1-80))" || fail "14. exit $rc, ${s0%% *} -> $(state): $(tail -n 2 <<<"$out")"
+[ $rc != 0 ] && [ -e "$W/stopped14" ] && running14 && [ "$(state | cut -d' ' -f1)" = "${s0%% *}" ] && attached $NET && attached ${P}run4 \
+  && pass "14. a new proxy that does not come up: the refresh fails and the old one runs again with its run networks ($(grep -m1 'did not come up' <<<"$out" | cut -c1-80))" \
+  || fail "14. exit $rc, new one ran and was stopped: $([ -e "$W/stopped14" ] && echo yes || echo no), ${s0%% *} -> $(state), running $(podman container inspect $P-squid --format '{{.State.Running}}' 2>&1), networks $(nets); the refresh said: $(tail -n 8 <<<"$out")"
 sed -i 's/--label ao.test=sr6/--label ao.test=sr5/' "$REL/ops/squid/ao-squid.service.in"
 finish

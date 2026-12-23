@@ -197,8 +197,7 @@ func TestProbe(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "could not be reached") || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("a missing repository must say git's own words: %v", err)
 	}
-	srv.Close()
-	if _, err := s.Probe(ctx, srv.URL+"/team.git", "main", ""); err == nil || !strings.Contains(err.Error(), "could not be reached") {
+	if _, err := s.Probe(ctx, "http://127.0.0.1:1/team.git", "main", ""); err == nil || !strings.Contains(err.Error(), "could not be reached") {
 		t.Fatalf("a host that does not answer: %v", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"agent_orchestrator/pkg/contract"
+	dagents "agent_orchestrator/pkg/domain/agents"
 	"agent_orchestrator/pkg/domain/environment"
 	"agent_orchestrator/pkg/domain/integrations"
 )
@@ -99,7 +100,7 @@ func (e environmentRepo) Workflow(ctx context.Context, project string) ([]enviro
 		nodes = append(nodes, environment.WorkflowNode{ID: n.ID, Name: n.Cfg.Name, Agent: agent, Mode: mode, Slots: n.Cfg.MCP})
 		names = append(names, agent)
 	}
-	rows, err := e.q.Query(ctx, `SELECT a.name, av.harness_name, coalesce(hv.version,''), coalesce(hv.contract_ok_at IS NOT NULL, false), pr.name, av.model, av.skills
+	rows, err := e.q.Query(ctx, `SELECT a.name, av.harness_name, coalesce(hv.version,''), coalesce(hv.contract_ok_at IS NOT NULL, false), pr.name, av.model, av.skills, coalesce(av.model_family,''), `+OfferedModelsSQL+`
 		FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id JOIN ao.providers pr ON pr.id=av.provider_id
 		LEFT JOIN ao.harness_versions hv ON hv.name=av.harness_name AND hv.is_current WHERE a.name = ANY($1) ORDER BY a.name`, names)
 	if err != nil {
@@ -107,7 +108,11 @@ func (e environmentRepo) Workflow(ctx context.Context, project string) ([]enviro
 	}
 	agents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (environment.AgentRole, error) {
 		var a environment.AgentRole
-		return a, row.Scan(&a.Name, &a.Harness, &a.HarnessVersion, &a.Proven, &a.Provider, &a.Model, &a.Skills)
+		var family string
+		var offered []string
+		err := row.Scan(&a.Name, &a.Harness, &a.HarnessVersion, &a.Proven, &a.Provider, &a.Model, &a.Skills, &family, &offered)
+		a.Model = dagents.Effective(a.Model, family, offered)
+		return a, err
 	})
 	return nodes, agents, err
 }

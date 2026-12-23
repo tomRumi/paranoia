@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI test MCP server (ported from S2c); GET /page.html serves a small responsive page for the browser proof (stdlib). `testmcp.py http PORT [HOST]` = streamable HTTP (HOST default 0.0.0.0) (JSON replies), bearer 'testtoken' required; `testmcp.py stdio` = newline-JSON stdio.
 Tools: echo (long description on purpose), png (image content), big (N chars of text), ask (schema copied from S4 broker.py:134-135, canned answer)."""
-import base64, json, struct, sys, zlib
+import base64, json, struct, sys, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PAGE = '''<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Test page</title>
 <style>body{font:16px sans-serif;margin:0}nav{display:flex;gap:16px;padding:12px;background:#eee}.menu{display:none}@media(max-width:600px){nav a{display:none}.menu{display:block}}h1{padding:12px}</style>
@@ -19,6 +19,7 @@ TOOLS = [
   "inputSchema": {"type": "object", "properties": {"to": {"type": "string", "description": "resident role, e.g. itsec"}, "question": {"type": "string"}}, "required": ["to", "question"]}},
 ]
 def call(name, a):
+    if name == "echo" and a.get("text", "").startswith("wait:"): time.sleep(int(a["text"][5:]))   # a slow tool (ci/harness-contract/real.sh)
     if name == "echo": return {"content": [{"type": "text", "text": "echo: " + a.get("text", "")}]}
     if name == "png": return {"content": [{"type": "image", "data": base64.b64encode(png()).decode(), "mimeType": "image/png"}, {"type": "text", "text": "red square 64x64"}]}
     if name == "big": return {"content": [{"type": "text", "text": ("0123456789" * 10000)[:int(a.get("n", 1000))]}]}

@@ -20,7 +20,7 @@ func (r *Renderer) wakeText(ctx context.Context, x *run, sp contract.WakeSpec, r
 	case sp.Nudge && sp.Message != "": // the engine's own words (pkg/engine nudgeText)
 		return sp.Message
 	case sp.Message != "":
-		return "The owner answered your question: " + sp.Message
+		return r.answerer(ctx, x.CardID, sp.Message) + " answered your question:" + spokenText(sp.Message)
 	case sp.Verb == "deliver" && resumed:
 		return fmt.Sprintf("You are woken again on card %s (stage %s, node %s). Read /inbox/delta.md: it says what changed.", x.Key, x.Stage, x.nodeName(r, ctx))
 	case sp.Verb == "deliver":

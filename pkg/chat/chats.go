@@ -21,7 +21,13 @@ type Chats struct {
 	// Research keeps the researcher's workspace of a deputy-owner chat; a New session ends the user's older chats' (slice 10). nil: none.
 	Research *Research
 	Files    *store.Cards // the artifact store of the card attachments, which holds the pictures of a message; nil: a message carries none
-	locks    sync.Map     // chat id -> *sync.Mutex
+	// OnEnd are the functions called at every end of a session, however it ended (end.go). Set before the app serves.
+	OnEnd []Ender
+	locks sync.Map // chat id -> *sync.Mutex
+	// ending keeps one caller at a time on the end functions of a session.
+	ending sync.Map
+	// pictures keeps a picture's move to the trash from crossing a message that stores the same bytes.
+	pictures sync.RWMutex
 	wg       sync.WaitGroup
 }
 
@@ -40,6 +46,8 @@ type Message struct {
 	ScreenOutcome string
 	ScreenScore   *float64
 	ScreenReason  string
+	Stopped       bool     // the line that says a person stopped the answer: not a failure
+	Page          *PageRef // the page a user message was sent from; nil: none
 }
 
 // ErrNotYours is a chat that does not exist, or is another user's or another agent's: the page answers it as not found.
@@ -69,34 +77,6 @@ func (c *Chats) Agents(ctx context.Context) ([]string, error) {
 // OwnerRole is the role that reads and writes the chats of the schedules (the value of web/core User.MoveRole for the owner).
 const OwnerRole = "owner"
 
-// Open returns the newest chat of the user with the agent, made when there is none. A chat of a schedule (schedule_id) is not one the user opened: it is listed and readable (Sessions,
-// Owns), never the one Open returns.
-func (c *Chats) Open(ctx context.Context, agent string, by int64) (int64, error) {
-	var id int64
-	err := c.R.DB.QueryRow(ctx, `SELECT ch.id FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE a.name=$1 AND ch.created_by=$2 AND ch.schedule_id IS NULL ORDER BY ch.id DESC LIMIT 1`, agent, by).Scan(&id)
-	if err == nil {
-		return id, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
-	}
-	return c.New(ctx, agent, by)
-}
-
-// New starts another session of the user with the agent: a chat of its own, so the agent's CLI session is its own too (the workspace is chat-<id>).
-func (c *Chats) New(ctx context.Context, agent string, by int64) (int64, error) {
-	var id int64
-	err := c.R.DB.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, created_by) SELECT a.id, $2 FROM ao.agents a WHERE a.name=$1 AND `+live+` RETURNING id`, agent, by).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("there is no agent %s to chat with", agent)
-	}
-	if err == nil && c.Research != nil { // a new session starts the owner's work over: the old chats' research workspaces and sessions go with it
-		if rerr := c.Research.EndOthers(ctx, agent, by, id); rerr != nil {
-			log.Printf("chat: the research of the older sessions was not ended: %v", rerr)
-		}
-	}
-	return id, err
-}
-
 // Owns is nil when the chat is the user's chat with this agent, ErrNotYours when it is not. role is the login's move role (web/core User.MoveRole): the chat of a schedule belongs to the
 // owner role, whoever made it, and to no other.
 func (c *Chats) Owns(ctx context.Context, chatID int64, agent string, by int64, role string) error {
@@ -108,79 +88,50 @@ func (c *Chats) Owns(ctx context.Context, chatID int64, agent string, by int64, 
 	return err
 }
 
-// Session is one chat of a user with an agent, as listed.
-type Session struct {
-	ID    int64
-	Label string // the title, else the start of the first thing the user wrote, else "New session"
-	At    time.Time
-}
-
-// labelLen is how much of the first message names a session.
-const labelLen = 40
-
-// Sessions are the user's chats with the agent, newest first; the chats of the schedules too, for the owner role only.
-func (c *Chats) Sessions(ctx context.Context, agent string, by int64, role string) ([]Session, error) {
-	rows, err := c.R.DB.Query(ctx, `SELECT ch.id, ch.title, ch.created_at,
-		coalesce((SELECT m.body FROM ao.messages m WHERE m.chat_id=ch.id AND m.role='user' ORDER BY m.id LIMIT 1),'')
-		FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE a.name=$1 AND (ch.created_by=$2 OR (ch.schedule_id IS NOT NULL AND $3)) ORDER BY ch.id DESC`, agent, by, role == OwnerRole)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Session
-	for rows.Next() {
-		var s Session
-		var first string
-		if err := rows.Scan(&s.ID, &s.Label, &s.At, &first); err != nil {
-			return nil, err
-		}
-		if s.Label == "" {
-			s.Label = label(first)
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-// label is the start of a first message on one line, cut when it is long.
-func label(first string) string {
-	first = strings.Join(strings.Fields(first), " ")
-	if first == "" {
-		return "New session"
-	}
-	if r := []rune(first); len(r) > labelLen {
-		return strings.TrimSpace(string(r[:labelLen])) + "…"
-	}
-	return first
-}
-
 // Send stores the user's text, and the pictures sent with it, under its client key and starts its turn. A message may be pictures alone. A key already stored returns the same
 // message and starts nothing (dup true). A message that breaks a bound (pictures only, at most MaxImages, within the file cap) is refused in words and stores nothing.
 func (c *Chats) Send(ctx context.Context, chatID, by int64, key, text string, ups ...Upload) (id int64, dup bool, err error) {
-	id, text, dup, err = c.store(ctx, chatID, by, key, text, ups)
+	return c.SendFrom(ctx, chatID, by, key, text, nil, ups...)
+}
+
+// SendFrom is Send for a message written beside a page of the app (nil: no page).
+func (c *Chats) SendFrom(ctx context.Context, chatID, by int64, key, text string, page *PageRef, ups ...Upload) (id int64, dup bool, err error) {
+	c.pictures.RLock()
+	defer c.pictures.RUnlock()
+	id, text, dup, err = c.store(ctx, chatID, by, key, text, page, ups)
 	if err != nil || dup {
 		return id, dup, err
 	}
 	c.wg.Add(1)
-	go func() { defer c.wg.Done(); c.turn(context.WithoutCancel(ctx), chatID, id, text) }()
+	var told string
+	if page != nil {
+		told = page.Told
+	}
+	go func() { defer c.wg.Done(); c.turn(context.WithoutCancel(ctx), chatID, id, told, text) }()
 	return id, false, nil
 }
 
 // store checks and stores a user message once per client key, with its pictures: its id, the trimmed text, and dup true when the key was stored before.
-func (c *Chats) store(ctx context.Context, chatID, by int64, key, text string, ups []Upload) (id int64, trimmed string, dup bool, err error) {
-	text = strings.TrimSpace(text)
-	if text == "" && len(ups) == 0 {
-		return 0, "", false, fmt.Errorf("write a message first")
-	}
-	if key == "" {
-		return 0, "", false, fmt.Errorf("the message has no send key; reload the page")
-	}
-	pics, err := c.take(ctx, ups)
+func (c *Chats) store(ctx context.Context, chatID, by int64, key, text string, page *PageRef, ups []Upload) (id int64, trimmed string, dup bool, err error) {
+	trimmed, pics, err := c.prepare(ctx, key, text, ups)
 	if err != nil {
 		return 0, "", false, err
 	}
-	id, dup, err = c.insertMessage(ctx, chatID, by, key, text, pics)
-	return id, text, dup, err
+	id, dup, err = c.insertMessage(ctx, chatID, by, key, trimmed, page, pics)
+	return id, trimmed, dup, err
+}
+
+// prepare is what a message must pass before anything is stored for it, and its pictures in the artifact store.
+func (c *Chats) prepare(ctx context.Context, key, text string, ups []Upload) (string, []picture, error) {
+	text = strings.TrimSpace(text)
+	if text == "" && len(ups) == 0 {
+		return "", nil, fmt.Errorf("write a message first")
+	}
+	if key == "" {
+		return "", nil, fmt.Errorf("the message has no send key; reload the page")
+	}
+	pics, err := c.take(ctx, ups)
+	return text, pics, err
 }
 
 // Wait waits for the turns in flight (tests).
@@ -192,10 +143,13 @@ func (c *Chats) lock(chatID int64) *sync.Mutex {
 }
 
 // turn runs the agent on one user message and stores its answer (or, when the run failed, a system line in words) with a link to the run.
-func (c *Chats) turn(ctx context.Context, chatID, msgID int64, text string) {
+func (c *Chats) turn(ctx context.Context, chatID, msgID int64, page, text string) {
 	mu := c.lock(chatID)
 	mu.Lock()
 	defer mu.Unlock()
+	if c.ended(ctx, msgID) { // stopped while it waited behind another turn
+		return
+	}
 	var agent string
 	var by int64
 	if err := c.R.DB.QueryRow(ctx, `SELECT a.name, ch.created_by FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE ch.id=$1`, chatID).Scan(&agent, &by); err != nil {
@@ -218,10 +172,10 @@ func (c *Chats) turn(ctx context.Context, chatID, msgID int64, text string) {
 	}
 	t := Turn{Kind: "chat", RunKey: fmt.Sprintf("chat:%d:m%d", chatID, msgID), Agent: agent, Mode: mode, Workspace: fmt.Sprintf("chat-%d", chatID), ChatID: chatID, Attachments: pics}
 	told := c.decisions(ctx, chatID, msgID)
-	t.Message = told + text
-	runID, fresh, err := c.R.Insert(ctx, t)
-	if err == nil {
-		err = c.markSession(ctx, chatID, runID)
+	t.Message = told + page + text
+	runID, fresh, err := c.R.Insert(ctx, t, func(tx pgx.Tx, id int64) error { return c.claimMessage(ctx, tx, chatID, msgID, id) })
+	if errors.Is(err, errStopped) || errors.Is(err, ErrNotYours) {
+		return
 	}
 	if err != nil {
 		c.say(ctx, chatID, msgID, "system", "The turn could not start: "+err.Error(), 0, by)
@@ -230,7 +184,6 @@ func (c *Chats) turn(ctx context.Context, chatID, msgID int64, text string) {
 	if fresh { // the run's mode and the reason for it, in words, where the history is read
 		c.R.DB.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, run_id, summary) VALUES ($1,'run','chat.mode',$2,$3)`, by, runID, "Chat run "+mode+": "+why)
 	}
-	c.R.DB.Exec(ctx, `UPDATE ao.messages SET run_id=$2 WHERE id=$1`, msgID, runID)
 	o := c.R.Run(ctx, runID, t)
 	switch {
 	case o.Status == "ok" && o.Reply != "":
@@ -238,8 +191,9 @@ func (c *Chats) turn(ctx context.Context, chatID, msgID int64, text string) {
 	case o.Status == "ok":
 		c.say(ctx, chatID, msgID, "system", "The turn ended without an answer.", runID, by)
 	case o.Status == "running": // the app is stopping: Recover ends the message at the next start
+	case o.Status == "cancelled": // Stop wrote the line that ends the message
 	default:
-		msg := fmt.Sprintf("The turn ended %s: %s.", o.Status, o.Reason)
+		msg := fmt.Sprintf("The turn ended %s: %s.", o.Status, strings.TrimSuffix(o.Reason, "."))
 		if o.Reply != "" {
 			msg += " Its last words: " + o.Reply
 		}
@@ -247,19 +201,38 @@ func (c *Chats) turn(ctx context.Context, chatID, msgID int64, text string) {
 	}
 }
 
+// errStopped is a turn whose message was ended before its run was made: no run is made.
+var errStopped = errors.New("the message was stopped")
+
+// claimMessage ties the run to its message in the transaction that makes the run, so a Stop or a Delete either sees the run or keeps it from being made.
+func (c *Chats) claimMessage(ctx context.Context, tx pgx.Tx, chatID, msgID, runID int64) error {
+	if err := lockChat(ctx, tx, chatID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE ao.messages SET run_id=$2 WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM ao.messages WHERE reply_to=$1)`, msgID, runID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errStopped
+	}
+	return markSession(ctx, tx, chatID, runID)
+}
+
 // markSession is research marking per session (slice 10C), set before the turn's run starts, so its first call is held already. The rule: a turn is research-marked when its chat
 // holds a research answer line, in time or late, or an earlier turn of it was marked (a research call that ended with no answer gave its turn the run's reason). A chat is one session,
 // so New session (a new chat) starts unmarked. Research text reaches the deputy-owner only through research() and the late-answer note (query_db cannot read it:
 // ops/config-export-query-role.sql); the run that a research call answered in time, or told why there is none, is marked by Research.Ask at once.
-func (c *Chats) markSession(ctx context.Context, chatID, runID int64) error {
-	_, err := c.R.DB.Exec(ctx, `UPDATE ao.runs SET research_marked=true WHERE id=$1 AND NOT research_marked AND (EXISTS (SELECT 1 FROM ao.messages WHERE chat_id=$2 AND research='answer')
+func markSession(ctx context.Context, tx pgx.Tx, chatID, runID int64) error {
+	_, err := tx.Exec(ctx, `UPDATE ao.runs SET research_marked=true WHERE id=$1 AND NOT research_marked AND (EXISTS (SELECT 1 FROM ao.messages WHERE chat_id=$2 AND research='answer')
 		OR EXISTS (SELECT 1 FROM ao.runs WHERE chat_id=$2 AND id<>$1 AND research_marked))`, runID, chatID)
 	return err
 }
 
 // decisions is what came since the agent last spoke, in front of the owner's next words, so the agent's next turn reads it: what the owner decided (the system lines with no user message to
 // end and no run: a held write done or dropped, with its result), and a research answer that came after its call stopped waiting (research_answer, whole; markSession marks the turn). Only lines
-// after the previous user message and before this one: each is told once.
+// after the previous user message and before this one: each is told once. In front of them, the words of a message that was stopped before the model was called: the agent's session does
+// not hold them.
 func (c *Chats) decisions(ctx context.Context, chatID, msgID int64) string {
 	rows, err := c.R.DB.Query(ctx, `SELECT body, research_answer FROM ao.messages WHERE chat_id=$1 AND role='system' AND reply_to IS NULL AND (run_id IS NULL OR research_answer IS NOT NULL)
 		AND id<$2 AND id>coalesce((SELECT max(id) FROM ao.messages WHERE chat_id=$1 AND role='user' AND id<$2),0) ORDER BY id`, chatID, msgID)
@@ -268,6 +241,7 @@ func (c *Chats) decisions(ctx context.Context, chatID, msgID int64) string {
 	}
 	defer rows.Close()
 	var b strings.Builder
+	b.WriteString(c.unheard(ctx, chatID, msgID))
 	for rows.Next() {
 		var l string
 		var answer *string
@@ -283,17 +257,53 @@ func (c *Chats) decisions(ctx context.Context, chatID, msgID int64) string {
 	return b.String()
 }
 
-// say stores an answer or a system line that ends the user message replyTo.
+// unheard are the messages since the last turn that reached the model which were stopped before theirs did.
+func (c *Chats) unheard(ctx context.Context, chatID, msgID int64) string {
+	rows, err := c.R.DB.Query(ctx, `WITH stopped AS (SELECT m.id, m.body, coalesce(r.model_calls,0)=0 AND coalesce(r.turns,0)=0 AS unheard FROM ao.messages m
+			JOIN ao.messages n ON n.reply_to=m.id LEFT JOIN ao.runs r ON r.id=m.run_id WHERE m.chat_id=$1 AND m.role='user' AND m.id<$2 AND n.stopped)
+		SELECT body FROM stopped WHERE unheard AND id > coalesce((SELECT max(m.id) FROM ao.messages m WHERE m.chat_id=$1 AND m.role='user' AND m.id<$2 AND m.id NOT IN (SELECT id FROM stopped WHERE unheard)),0) ORDER BY id`, chatID, msgID)
+	if err != nil {
+		return ""
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, t := range texts {
+		b.WriteString("[The owner sent this and stopped the answer before you read it] " + t + "\n\n")
+	}
+	return b.String()
+}
+
+// say stores an answer or a system line that ends the user message replyTo, unless another line has ended it already (a Stop and an answer that come together: the first one wins).
+// A session that is gone takes no line.
 func (c *Chats) say(ctx context.Context, chatID, replyTo int64, role, body string, runID, by int64) {
 	var run any
 	if runID != 0 {
 		run = runID
 	}
-	actor := by
-	if role != "user" {
-		c.R.DB.QueryRow(ctx, `SELECT agent_id FROM ao.chats WHERE id=$1`, chatID).Scan(&actor)
+	err := c.inChat(ctx, chatID, func(tx pgx.Tx) error {
+		actor := by
+		if role != "user" {
+			if err := tx.QueryRow(ctx, `SELECT agent_id FROM ao.chats WHERE id=$1`, chatID).Scan(&actor); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO ao.messages(chat_id, role, body, run_id, reply_to, created_by) SELECT $1,$2,$3,$4,$5,$6 WHERE NOT EXISTS (SELECT 1 FROM ao.messages WHERE reply_to=$5)`,
+			chatID, role, body, run, replyTo, actor)
+		return err
+	})
+	if err != nil && !errors.Is(err, ErrNotYours) {
+		log.Printf("chat: a line of session %d was not stored: %v", chatID, err)
 	}
-	c.R.DB.Exec(ctx, `INSERT INTO ao.messages(chat_id, role, body, run_id, reply_to, created_by) VALUES ($1,$2,$3,$4,$5,$6)`, chatID, role, body, run, replyTo, actor)
+}
+
+// ended says whether a line ends the user message already.
+func (c *Chats) ended(ctx context.Context, msgID int64) bool {
+	var ok bool
+	c.R.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.messages WHERE reply_to=$1)`, msgID).Scan(&ok)
+	return ok
 }
 
 // Recover is the chats' clean-up at start, after the runner's sweep: a user message nothing ended did not survive the restart (its turn was running or queued in this process), so it
@@ -310,23 +320,38 @@ func (c *Chats) Recover(ctx context.Context) (int, error) {
 
 // Messages is the thread, oldest first. A user message is Pending until an answer or a system line ends it (reply_to).
 func (c *Chats) Messages(ctx context.Context, chatID int64) ([]Message, error) {
+	ms, _, err := c.Last(ctx, chatID, 0)
+	return ms, err
+}
+
+// Last is the last n messages of the thread, oldest first, and whether there are older ones; n 0 is the whole thread.
+func (c *Chats) Last(ctx context.Context, chatID int64, n int) ([]Message, bool, error) {
+	var limit *int // LIMIT NULL is no limit
+	if n > 0 {
+		more := n + 1
+		limit = &more
+	}
 	rows, err := c.R.DB.Query(ctx, `SELECT m.id, m.role, m.body, coalesce(m.run_id,0), m.created_at,
-		m.role='user' AND NOT EXISTS (SELECT 1 FROM ao.messages n WHERE n.reply_to=m.id), coalesce(m.research,''), coalesce(m.screen_outcome,''), m.screen_score, coalesce(m.screen_reason,'')
-		FROM ao.messages m WHERE m.chat_id=$1 ORDER BY m.id`, chatID)
+		m.role='user' AND NOT EXISTS (SELECT 1 FROM ao.messages n WHERE n.reply_to=m.id), coalesce(m.research,''), coalesce(m.screen_outcome,''), m.screen_score, coalesce(m.screen_reason,''), m.stopped, m.page
+		FROM (SELECT * FROM ao.messages WHERE chat_id=$1 ORDER BY id DESC LIMIT $2) m ORDER BY m.id`, chatID, limit)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	var out []Message
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.Role, &m.Body, &m.RunID, &m.At, &m.Pending, &m.Research, &m.ScreenOutcome, &m.ScreenScore, &m.ScreenReason); err != nil {
-			return nil, err
+		if err := rows.Scan(&m.ID, &m.Role, &m.Body, &m.RunID, &m.At, &m.Pending, &m.Research, &m.ScreenOutcome, &m.ScreenScore, &m.ScreenReason, &m.Stopped, &m.Page); err != nil {
+			return nil, false, err
 		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return out, c.withAttachments(ctx, out)
+	earlier := n > 0 && len(out) > n
+	if earlier {
+		out = out[1:]
+	}
+	return out, earlier, c.withAttachments(ctx, out)
 }

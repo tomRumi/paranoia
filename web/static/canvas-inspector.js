@@ -120,7 +120,7 @@ window.aoInspector = function (C) {
         inp(n, 'name', 'Name'), inp(n, 'on', 'Reads', { help: 'verdict: the result the step before it gave.' }),
         inp(n, 'values', 'Values', { list: true, help: 'One outgoing connection per value.' })];
       case 'connector': return [inp(n, 'name', 'Name'),
-        sel(n, 'action', 'Action', ['publish'], 'The project\'s connector runs it; only after a publish gate.')];
+        sel(n, 'action', 'Action', ['publish', 'checks'], 'The project\'s connector runs it. publish: only after a publish gate. checks: waits for the code host\'s CI of the card\'s branch; a red one takes the back edge.')];
       case 'consult': return [
         inp(n, 'name', 'Policy name'), sel(n, 'to', 'Who answers', agents),
         inp(n, 'topics', 'Must ask about', { area: true }),

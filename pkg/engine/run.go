@@ -3,13 +3,16 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"agent_orchestrator/pkg/blockfix"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/progress"
@@ -26,6 +29,14 @@ type runPlan struct {
 
 func (e *eng) agentTick(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 	ac := n.Cfg
+	// a way back that passes by the stage node (a red CI at the publish) takes the stage's WIP place here
+	if !c.WipHeld {
+		for _, st := range g.Stages() {
+			if st.WIP && st.Key == g.StageOf(n.ID) && !e.takeWip(tx, c, st.Name) {
+				return nil
+			}
+		}
+	}
 	// design 4.6: a node that writes takes a restore point before its first wake in a placement. The key is per placement and node, so a send-back round reuses it.
 	if ac.RestorePoint && c.Connector != nil && !e.ensureRestorePoint(tx, c, c.restoreKey(n.ID), "step "+ac.Name) {
 		return nil
@@ -72,6 +83,9 @@ func (e *eng) wait(tx Tx, c *card, state, detail string, d time.Duration) {
 
 // startRun: take a slot, write the runs row with its whole provenance, start the container (design 4.5, "prepare" and "wake").
 func (e *eng) startRun(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *graph.Node, pl runPlan) error {
+	if e.retake(tx, c, g, n) { // before the pause and the slots: no agent starts
+		return nil
+	}
 	if !c.Active || settingBool(tx, "paused") {
 		e.wait(tx, c, "waiting_infra", "Paused: no new agent starts until the switch is turned off", 30*time.Second)
 		return nil
@@ -84,20 +98,25 @@ func (e *eng) startRun(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *g
 	tx.Q1(`SELECT count(*) FILTER (WHERE slot_pool='agents'), count(*) FILTER (WHERE slot_pool='agents' AND project_id=$1) FROM ao.runs WHERE status IN ('starting','running')`, []any{c.Project}, &global, &proj)
 	e.hook(ctx, tx, "slots_counted", c)
 	maxG := setting(tx, "max_agents_global", 3)
-	if global >= maxG || proj >= c.MaxAgents {
-		e.wait(tx, c, "waiting_slot", fmt.Sprintf("Waiting for a free agent slot (%d of %d in use, project %d of %d)", global, maxG, proj, c.MaxAgents), 30*time.Second)
+	ahead, own := aheadForSlot(tx, c)
+	if global+ahead >= maxG || proj+own >= c.MaxAgents {
+		e.wait(tx, c, "waiting_slot", slotWords(global, maxG, proj, c.MaxAgents), 30*time.Second)
 		return nil
 	}
 	// provenance: the current versions, resolved now, written once. What is missing blocks the card with words.
 	stop := func(f string, a ...any) error { e.block(tx, c, "INFRA", fmt.Sprintf(f, a...)); return nil }
 	var agentID, avID, providerID int64
-	var model, effort, harnessName string
-	err := tx.QueryRow(tx.ctx, `SELECT a.id, av.id, av.provider_id, av.model, av.effort, av.harness_name FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.name=$1 AND a.archived_at IS NULL`, pl.agent).
-		Scan(&agentID, &avID, &providerID, &model, &effort, &harnessName)
+	var model, family, effort, harnessName string
+	err := tx.QueryRow(tx.ctx, `SELECT a.id, av.id, av.provider_id, av.model, coalesce(av.model_family,''), av.effort, av.harness_name FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.name=$1 AND a.archived_at IS NULL`, pl.agent).
+		Scan(&agentID, &avID, &providerID, &model, &family, &effort, &harnessName)
 	if err == pgx.ErrNoRows {
 		return stop("Agent %q does not exist or has no saved version.", pl.agent)
 	} else if err != nil {
 		panic(err)
+	}
+	var ok bool
+	if model, ok = e.pickModel(tx, c, providerID, model, family); !ok {
+		return nil
 	}
 	// the project's own env, its current version now (design fn-projenv 4): a version saved later applies from the next run, never to this one
 	var evID int64
@@ -149,14 +168,38 @@ type liveRun struct {
 	Kind      string
 	Agent     string
 	Provider  string
+	Model     string
 	StartedAt *time.Time
+}
+
+// pickModel is the model id the run gets; false when there is none, and the card is then blocked with the reason.
+func (e *eng) pickModel(tx Tx, c *card, providerID int64, model, family string) (string, bool) {
+	picked, err := store.RunModel(tx.ctx, tx, providerID, model, family)
+	if err == nil {
+		return picked, true
+	}
+	var no contract.Refusal
+	if !errors.As(err, &no) {
+		panic(err)
+	}
+	e.block(tx, c, "INFRA", no.Error())
+	e.blockedFix(tx, c, modelsFix(tx, providerID))
+	return "", false
+}
+
+// modelsFix is the Models page of the provider, as a block's fix.
+func modelsFix(tx Tx, providerID int64) ready.Fix {
+	var name string
+	tx.Q1(`SELECT name FROM ao.providers WHERE id=$1`, []any{providerID}, &name)
+	href, label := blockfix.ModelsPage(name)
+	return ready.Fix{Href: href, Label: label}
 }
 
 func (e *eng) currentRun(tx Tx, c *card, node string) *liveRun {
 	var r liveRun
-	err := tx.QueryRow(tx.ctx, `SELECT r.id, r.run_key, r.container_name, r.kind, a.name, p.name, r.started_at FROM ao.runs r
+	err := tx.QueryRow(tx.ctx, `SELECT r.id, r.run_key, r.container_name, r.kind, a.name, p.name, r.model, r.started_at FROM ao.runs r
 		JOIN ao.agents a ON a.id=r.agent_id JOIN ao.providers p ON p.id=r.provider_id
-		WHERE r.card_id=$1 AND r.node_id=$2 AND r.status='running' ORDER BY r.id DESC LIMIT 1`, c.ID, node).Scan(&r.ID, &r.Key, &r.Name, &r.Kind, &r.Agent, &r.Provider, &r.StartedAt)
+		WHERE r.card_id=$1 AND r.node_id=$2 AND r.status='running' ORDER BY r.id DESC LIMIT 1`, c.ID, node).Scan(&r.ID, &r.Key, &r.Name, &r.Kind, &r.Agent, &r.Provider, &r.Model, &r.StartedAt)
 	if err == pgx.ErrNoRows {
 		return nil
 	} else if err != nil {
@@ -232,6 +275,11 @@ func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liv
 			}
 		}
 	}
+	return e.follow(tx, c, g, n, r, o, asked)
+}
+
+// follow does what comes after a run's ending: the card's side of an outcome.
+func (e *eng) follow(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liveRun, o outcome, asked error) error {
 	switch o.then {
 	case thenPoll:
 		tx.X(`UPDATE ao.cards SET due_at=now()+$2::interval, state_detail=$3 WHERE id=$1`, c.ID, secs(e.cfg.RunPoll), chip("Running", r.Kind, r.Agent, n.Cfg.Name))
@@ -273,7 +321,7 @@ func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liv
 }
 
 // sessionNote puts the harness's remark about the conversation on the card (slice-3 review, finding 1): a run woken to continue an earlier conversation that its harness did not hold started
-// a new one and says so in its report (session_note). The report is a file the agent could write, so only a short single line of text is taken.
+// a new one and says so in its report (session_note). The report is a file the agent could write, so only a single line of bounded length is taken.
 func (e *eng) sessionNote(tx Tx, c *card, r *liveRun, report json.RawMessage) {
 	var rep struct {
 		Note string `json:"session_note"`
@@ -282,10 +330,7 @@ func (e *eng) sessionNote(tx Tx, c *card, r *liveRun, report json.RawMessage) {
 		return
 	}
 	if note := strings.Join(strings.Fields(rep.Note), " "); note != "" {
-		if len(note) > 400 {
-			note = strings.ToValidUTF8(note[:400], "") + "..."
-		}
-		e.hist(tx, 0, "run", "run.session", c, r.ID, note)
+		e.hist(tx, 0, "run", "run.session", c, r.ID, cut.Keep(note))
 	}
 }
 
@@ -320,10 +365,10 @@ func (e *eng) hasOpenQuestion(tx Tx, r *liveRun, st contract.ContainerState, ask
 // park holds a card whose agent asked the owner and ended its turn (design 5.5): the run is `parked` (its slot is free, its container goes), the card waits for the owner in
 // waiting_owner with the question as its chip, and holds its WIP place. The engine does nothing with it until a person acts on it.
 func (e *eng) park(tx Tx, c *card, r *liveRun) {
-	var title string
-	tx.Q1(`SELECT title FROM ao.inbox_items WHERE run_id=$1 AND kind='question' AND status='open' ORDER BY id DESC LIMIT 1`, []any{r.ID}, &title)
+	var title, question string // the title is the chip, cut for the screen; the history row holds the whole question
+	tx.Q1(`SELECT title, coalesce(nullif(body,''), title) FROM ao.inbox_items WHERE run_id=$1 AND kind='question' AND status='open' ORDER BY id DESC LIMIT 1`, []any{r.ID}, &title, &question)
 	tx.X(`UPDATE ao.cards SET state='waiting_owner', state_detail=$2, waiting_since=coalesce(waiting_since, now()), due_at=NULL WHERE id=$1`, c.ID, "Waiting for you: "+title)
-	e.hist(tx, 0, "run", "run.parked", c, r.ID, "asked the owner: "+title)
+	e.hist(tx, 0, "run", "run.parked", c, r.ID, "asked the owner: "+question)
 }
 
 // seriesCount counts the history rows of one action in this card's series of runs: this placement, node and round, which a rate-limit wait or a Re-run adds runs to without

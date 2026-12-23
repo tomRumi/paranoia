@@ -72,10 +72,10 @@ features:
 
   cards:
     title: Cards, criteria, board, Inbox, Decisions; the web shell and sign-in (owner step 5)
-    code: [pkg/store/, pkg/blockfix/, web/screens/work/, web/core/, web/webtest/, web/static/, web/nav_test.go, cmd/ao/serve.go, cmd/ao/admin.go]
-    ui_tests: [ci/pw/t_board.js, ci/pw/t_settle.js, ci/pw/t_modals.js, ci/pw/t_auth.js, ci/pw/t_roles.js, ci/pw/t_m25.js, ci/pw/t_overflow.js, ci/pw/fixtures/, ci/pw/mockshot.js, ci/mockup/]
+    code: [pkg/store/, pkg/blockfix/, pkg/richtext/, pkg/decision/, web/screens/work/, web/core/, web/webtest/, web/static/, web/nav_test.go, cmd/ao/serve.go, cmd/ao/admin.go]
+    ui_tests: [ci/ui/, ci/pw/readable.js, ci/pw/t_readable.js, ci/pw/t_board.js, ci/pw/t_settle.js, ci/pw/t_modals.js, ci/pw/t_auth.js, ci/pw/t_roles.js, ci/pw/t_m25.js, ci/pw/t_decision.js, ci/pw/t_overflow.js, ci/pw/fixtures/, ci/pw/mockshot.js, ci/mockup/]
     backend:
-      go: [./pkg/store, ./web/screens/work, ./web/core, ./web]
+      go: [./pkg/store, ./pkg/richtext, ./pkg/decision, ./web/screens/work, ./web/core, ./web]
     ui:
       change:
         - ci/features/cards/board.sh
@@ -100,11 +100,11 @@ features:
 
   runs:
     title: Runs, the harness, skills and workspaces
-    code: [pkg/launcher/, pkg/render/, pkg/runlog/, pkg/agentfs/, pkg/ready/, pkg/skills/, pkg/gitsync/, harness/, cmd/sockfwd/, web/screens/runs/, images/tools/, pkg/boximages/, cmd/ao/boximages.go, ops/harness-stage.sh, ops/git/, ops/skills/, cmd/ao/gitcmd.go, cmd/ao/harness.go, cmd/ao/harness_autoload_test.go, cmd/ao/gitremote.go, cmd/ao/appsource.go, cmd/ao/appsource_test.go, cmd/ao/harness_subagent_test.go, cmd/ao/harness_prompt_test.go, cmd/ao/janitor.go, cmd/ao/janitor_test.go, cmd/ao/cleanup.go, cmd/ao/cleanup_test.go, cmd/ao/ready.go, cmd/ao/runskills.go, cmd/ao/skills.go, cmd/ao/skills_test.go, cmd/ao/skillproblem_test.go, cmd/ao/skillsources.go, cmd/ao/skillsources_test.go, cmd/ao/unwalled_test.go]
+    code: [pkg/cut/, pkg/launcher/, pkg/render/, pkg/runlog/, pkg/agentfs/, pkg/ready/, pkg/skills/, pkg/gitsync/, harness/, cmd/sockfwd/, web/screens/runs/, images/tools/, pkg/boximages/, cmd/ao/boximages.go, ops/harness-stage.sh, ops/git/, ops/skills/, cmd/ao/gitcmd.go, cmd/ao/harness.go, cmd/ao/harness_autoload_test.go, cmd/ao/gitremote.go, cmd/ao/appsource.go, cmd/ao/appsource_test.go, cmd/ao/harness_subagent_test.go, cmd/ao/harness_stream_test.go, cmd/ao/harness_mcp_test.go, cmd/ao/harness_prompt_test.go, cmd/ao/janitor.go, cmd/ao/janitor_test.go, cmd/ao/cleanup.go, cmd/ao/cleanup_test.go, cmd/ao/ready.go, cmd/ao/runskills.go, cmd/ao/skills.go, cmd/ao/skills_test.go, cmd/ao/skills_added_test.go, cmd/ao/skillproblem_test.go, cmd/ao/skillsources.go, cmd/ao/skillsources_test.go, cmd/ao/unwalled_test.go]
     tests: [ci/harness-contract/, ci/harness-proof/P1-pi-fake.sh, ci/harness-proof/P2-claude-fake.sh, ci/harness-proof/P3-mcp-fake.sh, ci/harness-proof/P3b-memory.sh, ci/harness-proof/P3c-mcp-tls.sh, ci/harness-proof/P4-browser.sh, ci/harness-proof/P5-pi-real.sh, ci/harness-proof/P6-claude-max.sh, ci/harness-proof/P7-vision.sh, ci/harness-proof/stage.sh, ci/harness-proof/prove-release.sh, ci/harness-proof/mcp_tools.py, ci/harness-proof/mkseccomp.py, ci/harness-bench/, ci/prod/t_exit.sh, ci/prod/t_verdict.sh, ci/prod/t_rerun.sh, ci/prod/t_ready.sh, ci/prod/t_janitor.sh, ci/prod/t01.sh, ci/prod/t02.sh, ci/prod/t10.sh, ci/fake/fake_provider.py]
     ui_tests: [ci/pw/t_m32.js]
     backend:
-      go: [./pkg/launcher, ./pkg/render, ./pkg/runlog, ./pkg/agentfs, ./pkg/ready, ./pkg/skills, ./pkg/gitsync, ./cmd/sockfwd, ./web/screens/runs]
+      go: [./pkg/cut, ./pkg/launcher, ./pkg/render, ./pkg/runlog, ./pkg/agentfs, ./pkg/ready, ./pkg/skills, ./pkg/gitsync, ./cmd/sockfwd, ./web/screens/runs]
       change:
         - ci/features/runs/harness-proofs.sh
         - ci/features/runs/harness-glue.sh
@@ -132,7 +132,7 @@ features:
   agents:
     title: Agents, permissions, providers, models
     code: [web/screens/setup/, pkg/domain/agents/, pkg/service/agents/, pkg/store/agents.go, pkg/store/agents_test.go, pkg/contract/perms.go, pkg/broker/perms_test.go, pkg/seed/, seed/agents/, seed/shared/, seed/base.json, seed/system.json, cmd/ao/seed.go]
-    ui_tests: [ci/pw/t_agentmodel.js, ci/pw/t_scroll.js]
+    ui_tests: [ci/pw/t_agentmodel.js, ci/pw/t_agentsettings.js, ci/pw/t_scroll.js]
     backend:
       go: [./web/screens/setup, ./pkg/seed, ./pkg/domain/agents, ./pkg/service/agents/...]
     ui:
@@ -154,7 +154,8 @@ features:
 
   deputy:
     title: Deputy, chat, alerts, health
-    code: [pkg/deputy/, pkg/chat/, pkg/schedule/, pkg/ops/, web/screens/chat/, web/screens/alerts/, web/screens/health/, ops/watchdog/, cmd/ao/chat.go, cmd/ao/ops.go, pkg/screen/, cmd/screen-eval/]
+    code: [pkg/deputy/, pkg/chat/, pkg/schedule/, pkg/ops/, web/screens/chat/, web/screens/alerts/, web/screens/health/, ops/watchdog/, cmd/ao/chat.go, cmd/ao/ops.go, cmd/ao/cardstays_test.go, pkg/screen/, cmd/screen-eval/]
+    ui_tests: [ci/pw/t_sessions.js, ci/pw/t_pane.js]
     backend:
       go: [./pkg/deputy, ./pkg/chat, ./pkg/schedule, ./pkg/ops, ./pkg/screen, ./web/screens/chat, ./web/screens/alerts, ./web/screens/health]
     ui:
@@ -162,7 +163,7 @@ features:
 
   publish:
     title: Publish and restore (connectors, site health)
-    code: [pkg/connector/, pkg/connlimit/, pkg/sitehealth/, pkg/engine/connector.go, pkg/broker/connector.go, pkg/broker/connector_test.go, connectors/, seed/connectors/, web/screens/setup/connector.go, web/screens/setup/connector_test.go, web/screens/setup/connector_form_test.go, ops/install-connectors.sh, cmd/ao/connhealth.go, cmd/ao/connhealth_test.go, cmd/ao/codehost.go, cmd/ao/connector_bind_test.go, cmd/ao/sitehealth.go]
+    code: [pkg/connector/, pkg/connlimit/, pkg/sitehealth/, pkg/engine/connector.go, pkg/engine/publishqueue.go, ci/engine/gate/publishqueue_test.go, ci/engine/gate/publishqueue_live_test.go, pkg/broker/connector.go, pkg/broker/connector_test.go, connectors/, seed/connectors/, web/screens/setup/connector.go, web/screens/setup/connector_test.go, web/screens/setup/connector_form_test.go, ops/install-connectors.sh, cmd/ao/connhealth.go, cmd/ao/connhealth_test.go, cmd/ao/codehost.go, cmd/ao/connector_bind_test.go, cmd/ao/sitehealth.go]
     tests: [ci/connector-contract]
     ui_tests: [ci/pw/t_m62.js, ci/pw/publish-ci.json, ci/pw/publish-ci-visitor.json]
     backend:
@@ -170,6 +171,7 @@ features:
       change:
         - ci/features/publish/connector-contract.sh
         - ci/features/publish/project-connectors.sh
+        - ci/features/publish/queue-forgejo.sh
     ui:
       change:
         - ci/features/publish/restore.sh

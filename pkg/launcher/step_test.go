@@ -48,10 +48,21 @@ func TestAHungPodmanCallIsEndedAtTheBoundTogetherWithItsChildren(t *testing.T) {
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	time.Sleep(200 * time.Millisecond)
-	if syscall.Kill(pid, 0) == nil {
+	if runs(pid) {
 		syscall.Kill(pid, syscall.SIGKILL)
 		t.Fatalf("the child of the hung call (pid %d) is still running after the bound", pid)
 	}
+}
+
+// runs says whether the process is there and has not ended. One that was killed stays listed as a zombie (state Z) until its parent collects it, and in a container whose first process
+// collects nothing (the CI job's is `tail`) that is for ever: signal 0 reaches it all the same.
+func runs(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	_, after, _ := strings.Cut(string(b), ") ") // "pid (name) S ..."
+	return !strings.HasPrefix(after, "Z")
 }
 
 // A hung call that is told nothing at all (a plain context with no deadline) is not this package's business; the engine always passes a bound.

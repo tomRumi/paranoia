@@ -19,14 +19,14 @@ const waitState=async(key,want,secs=90)=>{for(let i=0;i<secs;i++){await ask('sta
 // a new card is placed in Publish by the owner and approved at the Publish gate (the engine took the restore point before asking); what follows is the engine's
 const send=async title=>{const key=await newCard(title);const r=await op.request.post(B+`/cards/${key}/move`,{form:{to:'publish',cmd:'m62-'+key},headers:OH,maxRedirects:0});
   if(r.status()>=400)throw new Error('placing '+key+' answered '+r.status()+': '+(await r.text()).replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').slice(0,400));return key};
-const approve=async key=>{for(let i=0;i<90;i++){await op.goto(B+'/card/'+key);if(await op.locator('#gate-approve').count()){await op.click('#gate-approve');await op.waitForLoadState('load');return true}await L.sleep(1000)}return false};
+const approve=async key=>{for(let i=0;i<90;i++){await op.goto(B+'/card/'+key);if(await op.locator('[id^=gate-approve-]').count()){await op.click('[id^=gate-approve-]');await op.waitForLoadState('load');return true}await L.sleep(1000)}return false};
 const cardText=async key=>{await op.goto(B+'/card/'+key);return op.textContent('body')};
 const waitCard=async(key,re,secs=90)=>{let t='';for(let i=0;i<secs&&!re.test(t);i++){t=await cardText(key);if(!re.test(t))await L.sleep(1000)}return re.test(t)};
 // the Inbox item of a card, opened; waits until the engine has filed it
 const openItem=async(key,title,secs=120)=>{for(let i=0;i<secs;i++){await op.goto(B+'/inbox');
-    if(await op.locator(`.ili:has-text("${key}")`).filter({hasText:title}).count()){await op.locator(`.ili:has-text("${key}")`).filter({hasText:title}).first().click();await op.waitForSelector('.actbar');return true}
+    if(await op.locator(`.ili:has-text("${key}")`).filter({hasText:title}).count()){await op.locator(`.ili:has-text("${key}")`).filter({hasText:title}).first().click();await op.waitForSelector('.pane');return true}
     await L.sleep(1000)}return false};
-const button=text=>op.locator('.actbar button',{hasText:text});
+const button=text=>op.locator('.pane button',{hasText:text});
 
 // a1) unknown publish, mark done
 await ask('mode unknown');await ask('llm pass');
@@ -58,7 +58,7 @@ L.ok('b) with the buttons restore and keep',await button('restore').count()===1&
 const mctx=await b.newContext({viewport:{width:1440,height:900}});const mp=await mctx.newPage();
 const lr=await L.login(mp,process.env.MEMBER_PASSWORD,process.env.MEMBER_LOGIN);L.ok('member: signs in',lr.status()<400);
 await mp.goto(B+'/inbox');await mp.click(`.ili:has-text("${b1}")`);await mp.waitForSelector('#not-owner');
-L.ok('member: the question shows no buttons, only that the owner answers',await mp.locator('.actbar button').count()===0&&/Only the owner/.test(await mp.textContent('#not-owner')));
+L.ok('member: the question shows no buttons, only that the owner answers',await mp.locator('.pane button').count()===0&&/Only the owner/.test(await mp.textContent('#not-owner')));
 await button('keep').click();await L.sleep(1500);
 L.ok('b) keep: the change stays and the card is Done',await waitState(b1,'done',60)&&(await ask('restored '+b1).then(out))==='0');
 await ask('llm fail');

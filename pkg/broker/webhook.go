@@ -30,14 +30,14 @@ func (a *Admin) Webhook(mount string) http.Handler {
 	return mux
 }
 
-// wakeCard makes the card of a card branch due now, when it waits at its merge, and nudges the engine. Any other branch, or a card doing anything else, is left as it is.
+// wakeCard makes the card of a card branch due now, when it waits for its CI or its merge, and nudges the engine. Any other branch, or a card doing anything else, is left as it is.
 func wakeCard(ctx context.Context, q Querier, branch string) error {
 	key, ok := strings.CutPrefix(branch, "card/")
 	if !ok || key == "" {
 		return nil
 	}
 	_, err := q.Exec(ctx, `WITH w AS (UPDATE ao.cards c SET due_at=now() FROM ao.projects p WHERE p.id=c.project_id AND p.prefix||'-'||c.no=$1 AND c.state='ready' AND c.due_at > now()
-		AND EXISTS (SELECT 1 FROM ao.effects e WHERE e.card_id=c.id AND e.kind='publish' AND e.status='started') RETURNING c.id)
+		AND EXISTS (SELECT 1 FROM ao.effects e WHERE e.card_id=c.id AND e.kind IN ('publish','ci_checks') AND e.status='started') RETURNING c.id)
 		SELECT pg_notify('ao','') FROM w`, key)
 	return err
 }

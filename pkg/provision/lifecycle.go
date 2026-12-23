@@ -110,7 +110,25 @@ func setArchived(ctx context.Context, db *pgxpool.Pool, slug string, by int64, o
 	if _, err := tx.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, project_id, summary) VALUES ($1,'config',$2,$3,$4)`, by, action, p.id, summary); err != nil {
 		return err
 	}
+	if on {
+		if err := closeAlerts(ctx, tx, p.id, slug, "archived", by); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
+}
+
+// closeAlerts closes the open alerts of the project and of its cards (alerts.project_id), so the phone is not tried for them again, with one history line that says how many.
+// None is opened afterwards: ops.Store.Raise refuses an archived project.
+func closeAlerts(ctx context.Context, tx pgx.Tx, pid int64, slug, what string, by int64) error {
+	tag, err := tx.Exec(ctx, `UPDATE ao.alerts SET resolved_at=now(), resolved_by=(SELECT name FROM ao.actors WHERE id=$2), resolve_note=$3
+		WHERE project_id=$1 AND resolved_at IS NULL`, pid, by, "project "+slug+" "+what)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, project_id, summary, link) VALUES ($1,'infra','alert.resolved',$2,$3,'/health')`, by, pid,
+		fmt.Sprintf("closed %d open alert(s) of project %s", tag.RowsAffected(), slug))
+	return err
 }
 
 // Delete removes the project for good, once confirm is its slug and nothing of it is under way. It archives the project (so nothing starts), then asks the broker for each
@@ -185,6 +203,9 @@ func Delete(ctx context.Context, db *pgxpool.Pool, purge Purger, slug, confirm s
 		}
 		return out, err
 	}
+	if err := closeAlerts(ctx, tx, p.id, slug, "deleted", by); err != nil { // what an earlier version's archive left open
+		return out, err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM ao.projects WHERE id=$1`, p.id); err != nil {
 		return out, store.Words(err)
 	}
@@ -231,6 +252,9 @@ func archiveForDelete(ctx context.Context, db *pgxpool.Pool, slug string, by int
 		return 0, store.Words(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, project_id, summary) VALUES ($1,'config','project.archived',$2,$3)`, by, p.id, "project "+slug+" archived for its delete"); err != nil {
+		return 0, err
+	}
+	if err := closeAlerts(ctx, tx, p.id, slug, "archived for its delete", by); err != nil {
 		return 0, err
 	}
 	return p.id, tx.Commit(ctx)

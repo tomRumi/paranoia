@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/store"
@@ -122,6 +123,9 @@ func tileStart(u *core.User, g *graph.Graph) (to, cmd string) {
 	return to, randID()
 }
 
+// boardOrder: the Backlog (the idle cards) by priority; every column newest first.
+const boardOrder = `ORDER BY CASE WHEN c.state='idle' THEN ` + engine.PriorityRank + ` END DESC, c.id DESC`
+
 // cardsOf reads the cards of a project for the board.
 func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string) (*boardVM, error) {
 	g, err := w.graphByID(r, p.WFV)
@@ -131,7 +135,7 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 	rows, err := w.DB.Query(r.Context(), `SELECT p.prefix||'-'||c.no, c.title, c.body_md, c.stage_key, c.state, c.state_detail, c.priority, c.backlog_list, c.wip_held, c.updated_at, c.blocked_tag, coalesce(c.engine_node,''), coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''),
 		coalesce((SELECT a.name FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id WHERE r.card_id=c.id ORDER BY r.id DESC LIMIT 1),''),
 		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.kind='choice' AND d.status='decided' AND d.decided_at > coalesce((SELECT max(h.at) FROM ao.history h WHERE h.card_id=c.id AND h.action='card.blocked'), '-infinity'))
-		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.project_id=$1 ORDER BY c.id DESC`, p.ID)
+		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.project_id=$1 `+boardOrder, p.ID)
 	if err != nil {
 		return nil, err
 	}

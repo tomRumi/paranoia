@@ -86,10 +86,10 @@ func ciCode(db *pgxpool.Pool, adm broker.AdminClient) *ops.CICode {
 }
 
 // cardStays are the stays of every placed card (store.CardStageStays, by the graph of its workflow version) for card_slow: a card's open stay is judged only while it is being worked
-// (not in Backlog, Done or Blocked); its finished stays count toward the medians.
+// (not in Backlog, Done or Blocked); its finished stays count toward the medians. An archived project's cards are left out: nothing works them.
 func cardStays(ctx context.Context, db *pgxpool.Pool) ([]ops.Stay, error) {
 	rows, err := db.Query(ctx, `SELECT c.id, p.prefix||'-'||c.no, p.slug, c.state, c.workflow_version_id, w.graph FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id
-		JOIN ao.workflow_versions w ON w.id=c.workflow_version_id`)
+		JOIN ao.workflow_versions w ON w.id=c.workflow_version_id WHERE p.archived_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}

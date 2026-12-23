@@ -67,7 +67,7 @@ var queries = []string{
 	`SELECT ARRAY['agents', a.name || '.json'], jsonb_build_object('role_summary',a.role_summary,'move_role',a.move_role,'session_mode',a.session_mode,'archived',a.archived_at IS NOT NULL,
 		'version',(SELECT jsonb_build_object('instructions',v.instructions_md,'provider',p.name,'model',v.model,'subagent_model',v.subagent_model,'effort',v.effort,'harness',v.harness_name,
 			'default_env',e.name,'max_turns',v.max_turns,'skills',to_jsonb(v.skills),'skill_write',v.skill_write,'permissions',v.permissions,'open_web',v.open_web,'accept_token_exposure',v.accept_token_exposure,'no_tool_servers',v.no_tool_servers,'browser',v.browser,
-			'seed',` + bySeed("v.created_by", "") + `)
+			'seed',` + bySeed("v.created_by", "") + `) || CASE WHEN v.model_family IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('model_family', v.model_family) END
 			FROM ao.agent_versions v JOIN ao.providers p ON p.id=v.provider_id LEFT JOIN ao.envs e ON e.id=v.default_env_id WHERE v.id=a.current_version_id))
 		FROM ao.agents a`,
 	// MCP servers and the classes of their tools (mcp_servers, mcp_tools: unversioned): every row but the product's own install servers (Install), whoever wrote it. Since the seed
@@ -236,7 +236,7 @@ var KnownSettings = []string{"allow_unattended_oauth", "backoff_minutes", "backu
 	"deputy_may_updates", "deputy_may_workflows", "disk_stop_pct", "egress_never_hosts", "expected_keys", "forgejo_url", "gate_reminder_minutes", "image_build_cpus", "image_build_disk_gib",
 	"image_build_memory", "image_build_minutes", "image_build_pids", "max_agents_global", "never_alone", "new_project_env_slots", "no_progress_minutes", "notify_muted_causes", "ntfy_url", "paused",
 	"research_idle_hours", "research_scratch_mb", "research_wait_minutes", "restore_point_max_age_minutes", "run_horizon_hours", "screen_backend", "screen_provider", "screen_threshold",
-	"session_hours", "skills_repo", "source_project", "ssh_output_kib", "ssh_timeout_seconds"}
+	"session_delete_days", "session_hours", "session_idle_hours", "skills_repo", "source_project", "ssh_output_kib", "ssh_timeout_seconds"}
 
 // The parameters of an address that carry a credential (?api_key=..., ?token=...): by name, or a name that holds one of the words.
 var (

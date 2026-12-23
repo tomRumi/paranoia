@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -29,6 +30,9 @@ import (
 // LocalPort is the loopback port sockfwd listens on inside a run (role.json local_port).
 const LocalPort = 8900
 
+// sessionLine is what every chat turn is told, first or resumed: the words its user's screen has for it.
+const sessionLine = "You are talking with a person on the app's Chat page. Call this conversation a session, as the page does, and do not explain containers, folders or how you are run unless asked."
+
 // resumedLine tells a resumed run which kind of wake it is and where to look (rule 2 of the common rules).
 const resumedLine = "This is a resumed wake: read only /inbox/delta.md (what changed since your last run); do not re-read ready.md or recall, unless you lost the text of one or do not remember your earlier run on this card: then orient as on a first wake."
 
@@ -40,6 +44,8 @@ type Renderer struct {
 	Pool *pgxpool.Pool
 	// CardBranch gives the branch of a card (by project slug and card key) when the project keeps its work in git, empty when it does not; nil: no project does. An rw run of such a project is told to commit on that branch (ready.md). The caller owns the branch rule (gitsync.Branch).
 	CardBranch func(project, cardKey string) string
+	// Files is the store of evidence files (agentfs.Importer.Files), read to put a report into an inbox.
+	Files string
 }
 
 // usesSubagentModel: which harnesses give their subagents a model of their own. The harness manifest has no capability list yet (the harness name is all the data there is), so this is the ONE place
@@ -138,7 +144,7 @@ func (r *Renderer) Render(ctx context.Context, sp contract.WakeSpec) (map[string
 	if err != nil {
 		return nil, err
 	}
-	hist, err := r.historyText(ctx, x)
+	inbox, err := r.cardFiles(ctx, x, prev)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +177,12 @@ func (r *Renderer) Render(ctx context.Context, sp contract.WakeSpec) (map[string
 	if x.MaxTurns != nil { // a turn cap only when the agent has one set; no key, no cap
 		roleMap["max_turns"] = *x.MaxTurns
 	}
+	limit, err := store.ToolCallLimit(ctx, r.Pool)
+	if err != nil {
+		return nil, err
+	}
+	// a minute longer than the broker's own limit, so the broker is the one that gives up and records it
+	roleMap["tool_timeout_seconds"] = int((limit + time.Minute).Seconds())
 	role, _ := json.Marshal(roleMap)
 	rm, _ := json.Marshal(resolved)
 	if _, err := r.Pool.Exec(ctx, `UPDATE ao.runs SET resolved_models=$2 WHERE id=$1`, x.ID, rm); err != nil {
@@ -181,16 +193,10 @@ func (r *Renderer) Render(ctx context.Context, sp contract.WakeSpec) (map[string
 		return nil, err
 	}
 	text := r.wakeText(ctx, x, sp, prev != nil, note)
-	out := map[string][]byte{"config/role.json": role, "config/role.md": []byte(roleMD), "inbox/ready.md": []byte(readyMD), "inbox/history.md": []byte(hist)}
-	if prev != nil {
-		d, err := r.deltaText(ctx, x, prev)
-		if err != nil {
-			return nil, err
-		}
-		out["inbox/delta.md"] = []byte(d)
-		if !sp.Nudge {
-			text += " " + resumedLine
-		}
+	out := map[string][]byte{"config/role.json": role, "config/role.md": []byte(roleMD), "inbox/ready.md": []byte(readyMD)}
+	maps.Copy(out, inbox)
+	if prev != nil && !sp.Nudge {
+		text += " " + resumedLine
 	}
 	for rel, b := range pictures {
 		out[rel] = b
@@ -248,6 +254,9 @@ func (x *run) nodeName(r *Renderer, ctx context.Context) string {
 	return x.Node
 }
 
+const movesNote = "The project's workflow says which cards you may move (Who may move what): act with moves_move, moves_block, moves_unblock or moves_rerun. Move a card by yourself only when " +
+	"the owner told you to in chat, or a scheduled task of yours asks for it. Give the reason and say what you moved. A refusal is final. You still never decide for the owner."
+
 // roleText is design 9.1's order: the project's goals, the common rules, the agent's instructions, the project's instructions. A part that is empty is left out (readiness refuses a run
 // with empty goals, common rules or agent instructions before this is called).
 func roleText(x *run) string {
@@ -260,7 +269,14 @@ func roleText(x *run) string {
 	part("Project goals", x.Goals)
 	part("Common rules", x.CommonMD)
 	part("Your instructions ("+x.AgentName+")", x.AgentMD)
+	// Instructions the owner has edited are never re-seeded, so the old "never move a card" line would stay: the product says what holds now.
+	if x.AgentName == "deputy-owner" && !strings.Contains(x.AgentMD, "moves_move") {
+		part("Moving cards (this replaces any line above that says never to move a card)", movesNote)
+	}
 	part("Project instructions", x.ProjectMD)
+	if x.Kind == "chat" { // only here: a card run is in no session
+		b.WriteString("\n\n" + sessionLine + "\n")
+	}
 	return b.String()
 }
 
@@ -328,29 +344,11 @@ func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []str
 	if len(never) > 0 {
 		fmt.Fprintf(&b, "Never alone, the owner decides: %s. Before you decide one of these, call ask_owner with options and end your turn.\n\n", strings.Join(never, "; "))
 	}
-	for _, s := range servers {
-		if m, ok := mounts[s]; ok { // a memory mount: exactly the tools its grant lists, and its one line
-			fmt.Fprintf(&b, "MCP server %s (each tool is called as mcp__%s__ followed by its name): %s\n  %s\n", s, s, strings.Join(m.tools, ", "), m.note)
-			continue
-		}
-		rows, err := r.Pool.Query(ctx, `SELECT t.name, t.class FROM ao.mcp_tools t JOIN ao.mcp_servers m ON m.id=t.server_id WHERE m.name=$1 AND m.removed_at IS NULL ORDER BY t.name`, s)
-		if err != nil {
-			return "", err
-		}
-		var tools []string
-		for rows.Next() {
-			var n, c string
-			rows.Scan(&n, &c)
-			if x.Mode == "rw" || c == "read" {
-				tools = append(tools, n+" ("+c+")")
-			}
-		}
-		rows.Close()
-		fmt.Fprintf(&b, "MCP server %s (each tool is called as mcp__%s__ followed by its name): %s\n", s, s, orNone(strings.Join(tools, ", ")))
+	srv, err := r.serversText(ctx, x, servers, mounts)
+	if err != nil {
+		return "", err
 	}
-	if len(servers) > 0 {
-		b.WriteString("\n")
-	}
+	b.WriteString(srv)
 	b.WriteString(recallText(x.RecallStatus, x.RecallMD, x.CardID == 0))
 	rules, err := r.stepRules(ctx, x) // the verdict words, what the gate asks of the step and the tester's evidence rule: the same text a resumed wake's delta carries
 	if err != nil {
@@ -358,6 +356,13 @@ func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []str
 	}
 	b.WriteString(r.skillsText(x))
 	b.WriteString(rules)
+	if !resumed { // a resumed wake has it in the delta
+		ci, err := r.ciText(ctx, x)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(ci)
+	}
 	if len(mounts) == 0 {
 		b.WriteString("Memory: none is given in this run.\n")
 	}
@@ -442,15 +447,6 @@ func withThis(about string) string {
 	return about
 }
 
-// verdictText is the vocabulary of this step, read from the graph (store.RunVerdicts): the words the workflow routes on after this node. submit_result refuses any other (pkg/broker/result.go), so
-// the run is told them here. Nothing for a step that no verdict condition follows: the role's own words apply.
-func verdictText(words []string) string {
-	if len(words) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("Verdict words for submit_result at this step: %s. The workflow routes on these and a result with any other word is refused; if you cannot finish, submit could_not_finish.\n\n", strings.Join(words, ", "))
-}
-
 // mount is a memory mount as the grant describes it.
 type mount struct {
 	tools []string
@@ -487,7 +483,7 @@ func orNone(s string) string {
 }
 
 // historyText is /inbox/history.md: the card, its scope, what happened to it, and the earlier runs. Cut with a statement when it is long (design 9.1).
-func (r *Renderer) historyText(ctx context.Context, x *run) (string, error) {
+func (r *Renderer) historyText(ctx context.Context, x *run, w wholes) (string, error) {
 	const maxLines = 60
 	var b strings.Builder
 	if x.CardID == 0 {
@@ -510,20 +506,21 @@ func (r *Renderer) historyText(ctx context.Context, x *run) (string, error) {
 			} else if c.Passed != nil {
 				state = "failed, set by " + c.SetBy
 			}
-			fmt.Fprintf(&b, "- %s (%s): %s\n", c.ID, state, oneLine(c.Text, 2000))
+			fmt.Fprintf(&b, "- %s (%s): %s\n", c.ID, state, w.line("criterion-"+c.ID+".md", c.Text, 2000))
 		}
 		b.WriteString("\n")
 	}
-	rows, err := r.Pool.Query(ctx, `SELECT h.at, a.name, h.kind, h.summary FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id WHERE h.card_id=$1 AND h.kind IN ('comment','gate','card','run') ORDER BY h.id DESC LIMIT $2`, x.CardID, maxLines+1)
+	rows, err := r.Pool.Query(ctx, `SELECT h.id, h.at, a.name, h.kind, h.summary FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id WHERE h.card_id=$1 AND h.kind IN ('comment','gate','card','run') ORDER BY h.id DESC LIMIT $2`, x.CardID, maxLines+1)
 	if err != nil {
 		return "", err
 	}
 	var lines []string
 	for rows.Next() {
+		var id int64
 		var at time.Time
 		var who, kind, sum string
-		rows.Scan(&at, &who, &kind, &sum)
-		lines = append(lines, fmt.Sprintf("- %s %s (%s): %s", at.UTC().Format("2006-01-02 15:04"), who, kind, oneLine(sum, 600)))
+		rows.Scan(&id, &at, &who, &kind, &sum)
+		lines = append(lines, fmt.Sprintf("- %s %s (%s): %s", at.UTC().Format("2006-01-02 15:04"), who, kind, w.line(fmt.Sprintf("history-%d.md", id), sum, 600)))
 	}
 	rows.Close()
 	cut := len(lines) > maxLines
@@ -533,7 +530,11 @@ func (r *Renderer) historyText(ctx context.Context, x *run) (string, error) {
 	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
 		lines[i], lines[j] = lines[j], lines[i]
 	}
-	b.WriteString("## What has happened to the card\n\n")
+	found, err := r.saidSections(ctx, x, w)
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(found + "## What has happened to the card\n\n")
 	if cut {
 		fmt.Fprintf(&b, "(Cut: only the last %d entries are shown.)\n", maxLines)
 	}
@@ -550,21 +551,13 @@ func (r *Renderer) historyText(ctx context.Context, x *run) (string, error) {
 		var id int64
 		var who, node, st, reason, verdict, sum string
 		rr.Scan(&id, &who, &node, &st, &reason, &verdict, &sum)
-		b.WriteString("- " + runLine(id, who, node, st, verdict, sum, reason) + "\n")
+		b.WriteString("- " + w.runLine(id, who, node, st, verdict, sum, reason) + "\n")
 		n++
 	}
 	if n == 0 {
 		b.WriteString("None.\n")
 	}
 	return b.String(), nil
-}
-
-func oneLine(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > n {
-		s = s[:n] + "..."
-	}
-	return s
 }
 
 // proofText is the tester's evidence rule (pkg/proof, the one place that words it) for the project's declared evidence kind, with the pages the project's publish returned. Nothing for
@@ -579,20 +572,6 @@ func (r *Renderer) proofText(ctx context.Context, x *run) string {
 	d := proof.Parse(raw)
 	pages, _ := proof.PagesUnderTest(ctx, r.Pool, x.ID, d, visitor.Touched(out))
 	return proof.Brief(d, pages) + "\n"
-}
-
-// runLine words one run for history.md and delta.md: its id, agent, node and status, its verdict, and its summary or else the reason it ended.
-func runLine(id int64, who, node, st, verdict, sum, reason string) string {
-	l := fmt.Sprintf("R-%d %s at %s: %s", id, who, node, st)
-	if verdict != "" {
-		l += ", verdict " + verdict
-	}
-	if sum != "" {
-		l += ": " + oneLine(sum, 600)
-	} else if reason != "" {
-		l += " (" + oneLine(reason, 300) + ")"
-	}
-	return l
 }
 
 // FactoryHeading starts the factory tools' list in ready.md, at a line start. The fake harness (harness/fake/run) submits a result only when it finds it, so the two are tied by a test.

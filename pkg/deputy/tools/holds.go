@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/domain/config"
@@ -34,6 +35,22 @@ func (s *Server) holds(ctx context.Context, by deputy.Caller, name, args string)
 	}
 	on, err := s.AfterResearch(ctx, class)
 	return err != nil || !on
+}
+
+// widens is the second reason an act waits for Do it, in any chat run and whatever the switches say: a workflow change that gives the deputy-owner more than it has (actions Widening).
+// The words are what it could do then; "" for every other call.
+func (s *Server) widens(ctx context.Context, by deputy.Caller, tool, args string) (string, error) {
+	if tool != "act" || by.Kind != "chat" || s.Actions == nil {
+		return "", nil
+	}
+	var in struct {
+		Action string
+		Input  json.RawMessage
+	}
+	if json.NewDecoder(strings.NewReader(args)).Decode(&in) != nil { // act refuses what it cannot read
+		return "", nil
+	}
+	return s.Actions.Widening(ctx, in.Action, in.Input)
 }
 
 // readsOnly: the call is act of an action that only reads. act is one tool for every action, so the tool's class alone would hold a list; the action's own Read says it changes nothing.

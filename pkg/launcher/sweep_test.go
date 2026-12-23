@@ -80,6 +80,20 @@ func TestAnEndedRunKeepsOnlyItsOutbox(t *testing.T) {
 	}
 }
 
+// The folder of a run whose session was deleted goes to trash as soon as the run has ended, its transcript with it.
+func TestTheRunDirectoryOfADeletedSessionGoesToTrash(t *testing.T) {
+	root := t.TempDir()
+	mkTree(t, root, "ao-chat-gone/outbox/export/transcript.md", "ao-chat-live/outbox/x")
+	now := time.Now()
+	known := map[string]RunState{"ao-chat-gone": {Ended: true, EndedAt: now, Deleted: true}, "ao-chat-live": {Deleted: true}}
+	if _, err := SweepRunDirs(root, RunDirNames(root), known, now, 10*time.Minute, false); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk(root, "ao-chat-gone") || !onDisk(root, "ao-chat-live/outbox/x") {
+		t.Errorf("gone %v, live %v", onDisk(root, "ao-chat-gone"), onDisk(root, "ao-chat-live/outbox/x"))
+	}
+}
+
 func TestADryRunRemovesNothing(t *testing.T) {
 	root := t.TempDir()
 	mkTree(t, root, "ao-card-ended/config/a.json", "ao-card-ended/outbox/x", "ao-card-gone/outbox/x")
@@ -100,7 +114,7 @@ func TestAWorkspaceWhoseOwnerIsGoneGoesToTrash(t *testing.T) {
 		"ws-chat-7-deputy-owner/state/session", "ws-chat-8-deputy-owner/state/session", // chat 7 exists, 8 was deleted
 		"ws-check-"+uidA+"-deputy-owner/state/s", "ws-check-"+uidB+"-deputy-owner/state/s")
 	o := Owners{Cards: map[string]bool{uidA: true}, Chats: map[string]bool{"7": true}, Done: map[string]bool{uidA: true}, Busy: map[string]bool{}}
-	acts, err := SweepOwnerlessWorkspaces(root, o, time.Now(), false)
+	acts, err := SweepOwnerlessWorkspaces(root, dirs(root), o, time.Now(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +134,13 @@ func TestAWorkspaceWhoseOwnerIsGoneGoesToTrash(t *testing.T) {
 	// a check still running keeps its workspace
 	mkTree(t, root, "ws-check-"+uidA+"-deputy-owner2/state/s")
 	o.Busy[uidA] = true
-	SweepOwnerlessWorkspaces(root, o, time.Now(), false)
+	SweepOwnerlessWorkspaces(root, dirs(root), o, time.Now(), false)
 	if !onDisk(root, "ws-check-"+uidA+"-deputy-owner2/state/s") {
 		t.Error("the workspace of a check in flight was moved")
 	}
+}
+
+func dirs(root string) []string {
+	n, _ := WorkspaceNames(root)
+	return n
 }

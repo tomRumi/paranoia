@@ -42,16 +42,79 @@ type Connector struct {
 
 // CodeHost is the fake repository host behind a code connector: one merge request per card, its CI, the fence.
 type CodeHost struct {
-	CI          string // the CI of every request's head: pending, success or failure ("" = success)
-	Fence       bool   // the requests change a fence path: merge answers needs_owner until OwnerMerged
-	OwnerMerged bool   // the owner has merged the fence requests in the host
-	Pending     bool   // merge answers pending: the host has not finished checking whether the request can be merged
-	Refuse      string // merge answers refused with these words
-	merged      map[string]bool
+	CI string // the CI of every request's head: pending, success, failure, cancelled or none ("" = success)
+	// The branch and the request's head (PAR-57). Every call reads them.
+	Moved        string   // "" = the branch is at head-<card>; else the head Update answers with and the request shows
+	Stale        string   // non-empty: ci_status shows this commit, not the branch's head (an older commit's CI)
+	Conflict     []string // Update answers a conflict in these files
+	Diverged     bool     // Update answers that host and box both moved on
+	ConflictCard string   // "" = Conflict is every card's; else this card's only
+	Base         string   // the commit of main Update says it merged in; "" = none
+	BaseMoves    int      // the next merges answer base_moved, this many
+	FenceCard    string   // only this card's request changes a fence path
+	Silent       bool     // the host answers nothing: every verb but manifest fails, and Update too
+	Log          string   // ci_log's log
+	NoWork       bool     // the branch holds nothing beyond main
+	updates      int
+	Fence        bool   // the requests change a fence path: merge answers needs_owner until OwnerMerged
+	OwnerMerged  bool   // the owner has merged the fence requests in the host
+	Pending      bool   // merge answers pending: the host has not finished checking whether the request can be merged
+	Refuse       string // merge answers refused with these words
+	merged       map[string]bool
+}
+
+type conflictError []string
+
+func (e conflictError) Error() string           { return "conflict in " + strings.Join(e, ", ") }
+func (e conflictError) ConflictFiles() []string { return e }
+
+type divergedError struct{}
+
+func (divergedError) Error() string {
+	return "the card branch on the code host and the copy on this box have both moved on"
+}
+func (divergedError) Diverged() bool { return true }
+
+func (h *CodeHost) head(card string) string {
+	if h.Moved != "" {
+		return h.Moved
+	}
+	return "head-" + sum(card)
+}
+
+// Update is the engine's Branches over the fake host: the site profile has no branch.
+func (c *Connector) Update(_ context.Context, _, card string) (head, base string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := c.Code
+	switch {
+	case h == nil:
+		return "", "", nil
+	case h.Silent:
+		return "", "", fmt.Errorf("the host did not answer")
+	case h.Conflict != nil && (h.ConflictCard == "" || h.ConflictCard == card):
+		return "", "", conflictError(h.Conflict)
+	case h.Diverged:
+		return "", "", divergedError{}
+	case h.NoWork:
+		return "", "", nil
+	}
+	h.updates++
+	return h.head(card), h.Base, nil
+}
+
+// Updates says how often the branch was brought up to date.
+func (c *Connector) Updates() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Code.updates
 }
 
 // code answers the code profile's verbs for one card.
 func (h *CodeHost) code(verb, card string) ([]byte, error) {
+	if h.Silent {
+		return nil, fmt.Errorf("fake code host: %s: the host did not answer", verb)
+	}
 	if card == "" {
 		return nil, fmt.Errorf("fake code host: %s without a card", verb)
 	}
@@ -64,27 +127,38 @@ func (h *CodeHost) code(verb, card string) ([]byte, error) {
 		if st == "" {
 			st = "success"
 		}
-		return map[string]any{"state": st, "sha": "head-" + sum(card), "url": pr, "runs": []map[string]any{{"workflow": "ci.yml", "state": st, "url": "http://fake/runs/" + card}}, "detail": "ci.yml is " + st}
+		return map[string]any{"state": st, "sha": h.head(card), "url": pr, "runs": []map[string]any{{"workflow": "ci.yml", "state": st, "url": "http://fake/runs/" + card}}, "detail": "ci.yml is " + st}
 	}
 	var out map[string]any
 	switch verb {
+	case "ci_status":
+		out = ci()
+		if h.Stale != "" {
+			out["sha"] = h.Stale
+		}
+		out["merged"] = h.merged[card] || (h.Fence || h.FenceCard == card) && h.OwnerMerged
+	case "ci_log":
+		out = map[string]any{"check": "ci.yml / quick", "url": "http://fake/runs/" + card, "log": h.Log}
 	case "branch_open":
 		out = map[string]any{"branch": "card/" + card, "sha": "base-" + sum(card), "url": "http://fake/src/card/" + card}
 	case "mr_open":
-		out = map[string]any{"number": 1, "url": pr, "sha": "head-" + sum(card)}
+		out = map[string]any{"number": 1, "url": pr, "sha": h.head(card)}
 	case "merge":
 		c := ci()
 		switch {
-		case h.merged[card] || h.Fence && h.OwnerMerged:
+		case h.merged[card] || (h.Fence || h.FenceCard == card) && h.OwnerMerged:
 			h.merged[card] = true
 			out = map[string]any{"result": "merged", "already": true, "url": pr, "sha": "head-" + sum(card), "ci": c, "detail": "already merged"}
 		case c["state"] != "success":
 			out = map[string]any{"result": "ci_not_green", "url": pr, "ci": c, "detail": "not merged: the CI is " + h.CI}
+		case h.BaseMoves > 0:
+			h.BaseMoves--
+			out = map[string]any{"result": "base_moved", "url": pr, "ci": c, "detail": "not merged: main has moved since this branch was made"}
 		case h.Pending:
 			out = map[string]any{"result": "pending", "url": pr, "ci": c, "detail": "Forgejo is still checking whether pull request 1 can be merged."}
 		case h.Refuse != "":
 			out = map[string]any{"result": "refused", "url": pr, "ci": c, "detail": h.Refuse}
-		case h.Fence:
+		case h.Fence || h.FenceCard == card:
 			out = map[string]any{"result": "needs_owner", "url": pr, "ci": c, "detail": "the request changes a protected (fence) path, so only the owner can merge it: " + pr}
 		default:
 			h.merged[card] = true
@@ -210,7 +284,7 @@ func (c *Connector) call(ctx context.Context, project, verb string, in any) (out
 	}
 	if c.Code != nil {
 		if verb == "manifest" {
-			return []byte(`{"profile":"code","verbs":["manifest","health","branch_open","mr_open","ci_status","merge"]}`), nil
+			return []byte(`{"profile":"code","verbs":["manifest","health","branch_open","mr_open","ci_status","ci_log","merge"]}`), nil
 		}
 		card, _ := m["card"].(string)
 		return c.Code.code(verb, card)

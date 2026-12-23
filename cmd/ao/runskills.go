@@ -78,7 +78,7 @@ func skillProblem(err error) error {
 		return err
 	}
 	return &ready.ProblemError{Problem: ready.Problem{Code: "skill_missing", Class: ready.Configuration,
-		Text: rf.Text + " Take it off the agent's Config (Skills) or the project's Environment (Skills), or add the source on Resources → Skills, then Re-run."}}
+		Text: rf.Text + " Take it off the agent's Settings (Skills) or the project's Environment (Skills), or add the source on Resources → Skills, then Re-run."}}
 }
 
 // keepCommits gives a run that was placed before (skill_commits recorded) the same commits again: a source's head may have moved since, the run's skills do not.
@@ -123,7 +123,7 @@ func placeSkills(got []domain.ResolvedSkill) (launcher.SkillMounts, map[string]s
 func recordGiven(pool *pgxpool.Pool) func(context.Context, contract.WakeSpec, launcher.Given) error {
 	return func(ctx context.Context, sp contract.WakeSpec, g launcher.Given) error {
 		raw, _ := json.Marshal(g) // strings and lists of them
-		_, err := pool.Exec(ctx, `UPDATE ao.runs SET received=coalesce(received,'{}'::jsonb) || jsonb_build_object('launcher', $2::jsonb) WHERE run_key=$1`, sp.RunKey, string(raw))
+		_, err := pool.Exec(ctx, `UPDATE ao.runs SET received=coalesce(received,'{}'::jsonb) || jsonb_build_object('launcher', $2::jsonb) WHERE run_key=$1 AND log_deleted_at IS NULL`, sp.RunKey, string(raw))
 		return err
 	}
 }

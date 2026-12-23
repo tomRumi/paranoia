@@ -51,10 +51,13 @@ func cellsFor(g *rules.Graph, p rules.Position, card int64) []cellSpec {
 	for _, s := range senders(g) {
 		s := s
 		who := s.Who(&World{Owner: 1, Member: 2})
+		delegated := who.Move != "" && who.Move != "owner"
 		for _, to := range g.Columns() {
 			reasons := []string{""}
-			if to == blocked {
+			if to == blocked || delegated && to == g.Implicit["backlog"].Key {
 				reasons = []string{"", "because"}
+			} else if delegated { // with a reason, or the missing one hides every other rule
+				reasons = []string{"because"}
 			}
 			for _, reason := range reasons {
 				c := rules.Cell{Pos: p, Kind: "move", Role: who.Move, Decider: who.Decider, To: to, Reason: reason}
@@ -100,11 +103,18 @@ func cellsFor(g *rules.Graph, p rules.Position, card int64) []cellSpec {
 			}
 		}
 		out = append(out, cellSpec{fmt.Sprintf("%s: cancel", s.Name), rules.Cell{Pos: p, Kind: "cancel", Role: who.Move, Decider: who.Decider}, contract.Command{Kind: "cancel", Card: card}, s.Who})
-		for _, sees := range []string{"right", "wrong node"} {
+		reruns := []string{"right", "wrong node"}
+		if delegated {
+			reruns = append(reruns, "no reason")
+		}
+		for _, sees := range reruns {
 			c := rules.Cell{Pos: p, Kind: "rerun", Role: who.Move, Decider: who.Decider, SeesNode: p.Node}
 			cmd := contract.Command{Kind: "rerun", Card: card, Node: p.Node}
 			if sees == "wrong node" {
 				c.SeesNode, cmd.Node = "n99", "n99"
+			}
+			if delegated && sees != "no reason" {
+				c.Reason, cmd.Reason = "because", "because"
 			}
 			out = append(out, cellSpec{fmt.Sprintf("%s: rerun (%s)", s.Name, sees), c, cmd, s.Who})
 		}

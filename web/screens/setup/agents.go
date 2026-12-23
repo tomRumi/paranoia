@@ -60,7 +60,7 @@ func (s *S) showInstr(w http.ResponseWriter, r *http.Request, u *core.User, stat
 	if refusal != "" {
 		text = r.PostForm.Get("instructions")
 	}
-	s.page(w, r, u, status, name+" instructions", []core.Crumb{{Label: name}, {Label: "Instructions"}}, "agent_instructions", map[string]any{"Name": name, "Text": text, "Version": v.Version, "Versions": versionRows(vs), "Refusal": refusal, "Ok": ok, "Default": isDefaultText(vs, v.Version)})
+	s.page(w, r, u, status, name+" instructions", []core.Crumb{{Label: name}, {Label: "Instructions"}}, "agent_instructions", map[string]any{"Name": name, "Tab": "instructions", "Current": v.Version, "Text": text, "Version": v.Version, "Versions": versionRows(vs), "Refusal": refusal, "Ok": ok, "Default": isDefaultText(vs, v.Version)})
 }
 
 func (s *S) instrSave(w http.ResponseWriter, r *http.Request, u *core.User) {
@@ -80,6 +80,7 @@ func (s *S) showConfig(w http.ResponseWriter, r *http.Request, u *core.User, sta
 	if !found {
 		return
 	}
+	saved := v                                       // as stored: a refused save overwrites v with what was posted
 	if refusal != "" && r.PostForm.Has("open_web") { // a refused save of the switches: show them as they were posted
 		on := func(k string) bool { return slices.Contains(r.PostForm[k], "on") }
 		v.OpenWeb, v.AcceptTokenExposure, v.NoToolServers, v.Browser = on("open_web"), on("accept_token_exposure"), on("no_tool_servers"), on("browser")
@@ -104,8 +105,13 @@ func (s *S) showConfig(w http.ResponseWriter, r *http.Request, u *core.User, sta
 	for _, e := range agents.Efforts {
 		efforts = append(efforts, opt{e, e, e == v.Effort})
 	}
-	fields := modelFields{Name: name, Provider: v.Provider, Model: v.Model, Sub: v.SubagentModel, Models: ch.Models, Harnesses: harnessOpts(ch.Harnesses), CanEdit: u.CanDecide()}
-	s.page(w, r, u, status, name+" config", []core.Crumb{{Label: name}, {Label: "Config"}}, "agent_config", map[string]any{"Name": name, "V": v, "Providers": provs, "PermFields": permRows(v.Permissions, false), "PermActions": permRows(v.Permissions, true), "SubmitLabel": contract.SubmitLabel, "ToolTexts": toolTexts(v.Permissions), "GradeLine": gradeLine(v.Permissions), "Fields": fields, "Efforts": efforts, "Versions": versionRows(vs), "Refusal": refusal, "Ok": ok})
+	fields := modelFields{Name: name, Provider: v.Provider, Model: v.Choice(), Sub: v.SubagentModel, Models: ch.Models, Harnesses: harnessOpts(ch.Harnesses), CanEdit: u.CanDecide()}.holding(saved)
+	exposable, err := s.Agents.TokenInContainer(r.Context(), saved.ProviderID)
+	if err != nil {
+		http.Error(w, "database is not answering", 503)
+		return
+	}
+	s.page(w, r, u, status, name+" settings", []core.Crumb{{Label: name}, {Label: "Settings"}}, "agent_config", map[string]any{"Name": name, "ChatEnv": s.Agents.ChatEnv(r.Context()), "V": v, "Tab": "settings", "Current": saved.Version, "Exposable": exposable, "Providers": provs, "PermFields": permRows(v.Permissions, false), "PermActions": permRows(v.Permissions, true), "SubmitLabel": contract.SubmitLabel, "ToolTexts": toolTexts(v.Permissions), "GradeLine": gradeLine(v.Permissions), "Fields": fields, "Efforts": efforts, "Versions": versionRows(vs), "Refusal": refusal, "Ok": ok})
 }
 
 // modelFields is the Model and Subagent model selects: the models of ONE provider (the service's Choose). The page draws them, and the provider select redraws them when it changes (configModels).
@@ -114,6 +120,52 @@ type modelFields struct {
 	Models                     []string
 	Harnesses                  []opt // the proven harnesses; the one picked is the one the provider's sign-in works with (agents.PickHarness)
 	CanEdit                    bool
+	Kept, KeptSub              string // the model and subagent model the agent holds on this provider: listed also when older than the newest of their family
+}
+
+// holding marks what the saved version v holds, when the fields are of its provider.
+func (m modelFields) holding(v agents.Version) modelFields {
+	if m.Provider != v.Provider {
+		return m
+	}
+	m.KeptSub = v.SubagentModel
+	if v.ModelFamily == "" {
+		m.Kept = v.Model
+	}
+	return m
+}
+
+// List and SubList are the model ids of the two selects: the newest of each family and the one held (agents.Newest).
+func (m modelFields) List() []opt    { return listed(m.Models, m.Kept, m.Model) }
+func (m modelFields) SubList() []opt { return listed(m.Models, m.KeptSub, m.Sub) }
+
+func listed(offered []string, kept, on string) (out []opt) {
+	for _, x := range agents.Newest(offered, kept) {
+		label := x.ID
+		if x.Older {
+			label += " (older)"
+		}
+		out = append(out, opt{Value: x.ID, Label: label, On: x.ID == on})
+	}
+	return out
+}
+
+// Latest is the "Latest <family>" choices above the model ids: one for each family with a model switched on, and the one the agent holds even when its family has none, so that a save
+// never swaps it for another model unnoticed.
+func (m modelFields) Latest() (out []opt) {
+	families := agents.Families(m.Models)
+	if _, f := agents.ParseChoice(m.Model); f != "" && !slices.Contains(families, f) {
+		families = append(families, f)
+	}
+	for _, f := range families {
+		now := "none switched on"
+		if id := agents.LatestModel(f, m.Models); id != "" {
+			now = "now " + id
+		}
+		v := agents.LatestChoice(f)
+		out = append(out, opt{Value: v, Label: agents.LatestName(f) + " (" + now + ")", On: v == m.Model})
+	}
+	return out
 }
 
 // harnessOpts are the proven harnesses in plain words: the harness and its version (what it signs in with is on Setup).
@@ -131,7 +183,11 @@ func (s *S) configModels(w http.ResponseWriter, r *http.Request, u *core.User) {
 		http.Error(w, "database is not answering", 503)
 		return
 	}
-	s.Core.Plain(w, 200, s.render("agent_models", modelFields{Name: r.PathValue("name"), Provider: q.Get("provider"), Model: q.Get("model"), Sub: q.Get("subagent_model"), Models: ch.Models, Harnesses: harnessOpts(ch.Harnesses), CanEdit: u.CanDecide()}))
+	saved, _, found := s.agentOr404(w, r)
+	if !found {
+		return
+	}
+	s.Core.Plain(w, 200, s.render("agent_models", modelFields{Name: r.PathValue("name"), Provider: q.Get("provider"), Model: q.Get("model"), Sub: q.Get("subagent_model"), Models: ch.Models, Harnesses: harnessOpts(ch.Harnesses), CanEdit: u.CanDecide()}.holding(saved)))
 }
 
 func (s *S) configSave(w http.ResponseWriter, r *http.Request, u *core.User) {

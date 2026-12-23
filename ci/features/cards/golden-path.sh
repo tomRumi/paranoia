@@ -25,6 +25,8 @@ AO_WALLS=1 AO_LISTEN=127.0.0.1:$PORT AO_RUNDIR=$RD/runs AO_ARTIFACTS=$RD/art AO_
 for i in $(seq 1 40); do curl -fsS $BASE/healthz >/dev/null 2>&1 && break; sleep 0.5; done; curl -fsS $BASE/healthz >/dev/null 2>&1 && pass "ao serve is up with AO_WALLS=1" || { fail "serve did not start"; tail -n 5 $RD/serve.log; }
 ci/pw/run.sh t_m25.js 2>&1 | tee /srv/ao_ci/data/out-m25.log | sed 's/^/   /'
 [ "${PIPESTATUS[0]}" = 0 ] && pass "Playwright t_m25.js: a card goes Refinement, Build, QA, Done with both owner gates clicked" || fail "t_m25.js"
+ci/pw/run.sh t_decision.js 2>&1 | tee /srv/ao_ci/data/out-decision.log | sed 's/^/   /'
+[ "${PIPESTATUS[0]}" = 0 ] && pass "Playwright t_decision.js: the pane at 1440 and 375 px, by keyboard, a formatted scope, own words in the Inbox" || fail "t_decision.js"
 # the runs really were walled: three runs, each with a grant and a socket, on their own networks (the networks are gone now)
 n=$(psql -h $PGSOCK -U ao_ci -d $DB -qAt -c "select count(*) from ao.runs where status='ok' and grant_json is not null and socket_dir is not null"); [ "$n" -ge 3 ] && pass "$n runs finished ok, each with a broker grant and a socket" || fail "runs with a grant: $n"
 sleep 3; [ "$(podman ps -aq --filter label=ao.instance=$INST | wc -l)" = 0 ] && [ "$(podman network ls --filter label=ao.instance=$INST --format '{{.Name}}' | wc -l)" = 0 ] && pass "no container and no run network is left" || fail "left behind"

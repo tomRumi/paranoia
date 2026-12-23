@@ -260,45 +260,6 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, root string, opt Options) (s
 	return strings.Join(out, "; "), nil
 }
 
-// seedSystemProject makes the system project (AO itself, kind system, slug ao, design fn-projenv 2) when there is none: workflow skeleton, inactive (no card is placed in it, Q2),
-// hidden from the board. Its env is the one system.json names as system_env when that env exists and nobody owns it (the deputy's workplace), else a copy of the template.
-func seedSystemProject(ctx context.Context, tx pgx.Tx, root string, template, sys int64) (string, error) {
-	var pid int64
-	err := tx.QueryRow(ctx, `INSERT INTO ao.projects(slug,prefix,kind,description,workflow_id,active)
-		SELECT 'ao','AO','system','AO itself: the environment of chats and of the deputy (VPS and AO DevOps). Not a board.',w.id,false FROM ao.workflows w
-		WHERE w.slug='skeleton' AND w.kind='template' AND NOT EXISTS (SELECT 1 FROM ao.projects WHERE kind='system') RETURNING id`).Scan(&pid)
-	if err == pgx.ErrNoRows {
-		return "", nil
-	} else if err != nil {
-		return "", err
-	}
-	rf, err := readSystem(root)
-	if err != nil {
-		return "", err
-	}
-	if _, err := store.GiveProjectWorkflow(ctx, tx, pid, "skeleton", sys); err != nil { // its own copy, like every project (design fn-projenv 11)
-		return "", err
-	}
-	if rf.SystemEnv != "" {
-		var envID int64
-		err := tx.QueryRow(ctx, `UPDATE ao.envs SET kind='project', project_id=$2 WHERE name=$1 AND project_id IS NULL AND kind='retired' RETURNING id`, rf.SystemEnv, pid).Scan(&envID)
-		if err != nil && err != pgx.ErrNoRows {
-			return "", err
-		}
-		if err == nil {
-			// like every project's env (a copy of the template), the system env runs on the template's pinned image: without a digest chat and the deputy cannot start
-			if _, err := store.PinTemplateImageIfNone(ctx, tx, envID, template, sys); err != nil {
-				return "", err
-			}
-			return "system project ao (env " + rf.SystemEnv + ")", nil
-		}
-	}
-	if _, err := store.GiveProjectEnv(ctx, tx, pid, template, sys); err != nil {
-		return "", err
-	}
-	return "system project ao (env copied from the template)", nil
-}
-
 // seedProject creates one project from its project.json when it does not exist yet (an existing project is left alone: the GUI's values stand), with its env slots, bound to its workflow
 // now (a new project only) and in words (design 4.2: not when its first card blocks at a step), its never_hosts added to the setting, and its sample cards when it has no cards. It says what it made.
 func seedProject(ctx context.Context, tx pgx.Tx, f string, b *base, graphs map[string]*graph.Graph, env, sys int64) (string, error) {
@@ -451,82 +412,6 @@ func textOf(root, rel, fallback string) string {
 
 func shaOf(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// systemFile is seed/system.json (optional): what the product itself brings besides base.json. The tool images' environments, the install's own MCP servers, and the system
-// project's env. No provider, model or agent version: those are the owner's choice, made in the GUI or restored from the vps_config export.
-type systemFile struct {
-	// MCP: servers every project may use (a browser's), by the same shape as a project's mcp.json
-	MCP *mcpFile `json:"mcp"`
-	// SystemEnv names the env of Envs that is the system project's (the deputy's workplace, design fn-projenv 7); the others are kept as retired envs.
-	SystemEnv string `json:"system_env"`
-	Envs      []struct {
-		Name, Note string
-		ImageRef   string   `json:"image_ref"`
-		Tools      []string `json:"tools"`   // the stdio MCP servers the image carries
-		Browser    bool     `json:"browser"` // the browser's seccomp profile, and readiness starts the browser once
-		Memory     string   `json:"memory"`
-		Pids       int      `json:"pids"`
-	}
-}
-
-// readSystem reads root/system.json; a seed directory without one has nothing of it.
-func readSystem(root string) (systemFile, error) {
-	var sf systemFile
-	raw, err := os.ReadFile(filepath.Join(root, "system.json"))
-	if os.IsNotExist(err) {
-		return sf, nil
-	} else if err != nil {
-		return sf, err
-	}
-	if err := json.Unmarshal(raw, &sf); err != nil {
-		return sf, fmt.Errorf("system.json: %w", err)
-	}
-	return sf, nil
-}
-
-// applySystem adds the environments of the product's tool images (seed/system.json). It only adds: an environment that exists is left as the GUI has it. Its egress list starts empty:
-// the hosts follow the owner's providers. An environment's image digest is NOT known here (the image is built on the box); `ao admin env-image` records it as a new version.
-func applySystem(ctx context.Context, tx pgx.Tx, root string, sys int64) (string, error) {
-	rf, err := readSystem(root)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range rf.Envs {
-		var id int64
-		if err := tx.QueryRow(ctx, `WITH i AS (INSERT INTO ao.envs(name,description,kind) VALUES ($1,$2,'retired') ON CONFLICT (name) DO NOTHING RETURNING id) SELECT coalesce((SELECT id FROM i),(SELECT id FROM ao.envs WHERE name=$1))`, e.Name, e.Note).Scan(&id); err != nil {
-			return "", err
-		}
-		var have int
-		tx.QueryRow(ctx, `SELECT count(*) FROM ao.env_versions WHERE env_id=$1`, id).Scan(&have)
-		if have > 0 {
-			continue
-		}
-		tools, _ := json.Marshal(nz(e.Tools))
-		mem, pids := e.Memory, e.Pids
-		if mem == "" {
-			mem = "1g"
-		}
-		if pids == 0 {
-			pids = 512
-		}
-		var ev int64
-		ref, dig, err := contract.SplitImage(e.ImageRef, "")
-		if err != nil {
-			return "", fmt.Errorf("env %s: %w", e.Name, err)
-		}
-		if err := tx.QueryRow(ctx, `INSERT INTO ao.env_versions(env_id,version,image_ref,image_digest,egress,tools,browser,memory,pids,note,created_by) VALUES ($1,1,$2,nullif($3,''),'[]',$4,$5,$6,$7,$8,$9) RETURNING id`, id, ref, dig, tools, e.Browser, mem, pids, e.Note, sys).Scan(&ev); err != nil {
-			return "", err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE ao.envs SET current_version_id=$2 WHERE id=$1`, id, ev); err != nil {
-			return "", err
-		}
-	}
-	// the servers of system.json (rf.MCP) are the install phase's (installPhase)
-	if len(rf.Envs) == 0 {
-		return "", nil
-	}
-	return fmt.Sprintf("system: %d envs", len(rf.Envs)), nil
-}
-
 // stepper returns the two helpers a seed is written with: x runs a statement and q reads one row into dst (a pointer, or a []any for several columns). The first error is kept in *err and every
 // later call does nothing, so a run of steps reads straight down and the caller looks at the error once.
 func stepper(ctx context.Context, tx pgx.Tx, err *error) (x func(string, ...any), q func(string, any, ...any)) {
@@ -584,8 +469,8 @@ func seedTeam(ctx context.Context, tx pgx.Tx, b *base, root string, prov, env, s
 			// The role text moved from a placeholder to the seed's own file (M5.1): an agent whose current version was written by the system (the seed or `ao skills seed`, never the Setup page)
 			// and still holds an older seed text gets the new text as the next version. A version the owner saved is never touched.
 			x(`WITH cur AS (SELECT av.*, a.id AS aid FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.id=$1 AND av.created_by=$2 AND av.instructions_sha<>$4),
-				nv AS (INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by)
-				  SELECT aid,version+1,$3,$4,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,'seed: role text',created_by FROM cur RETURNING id,agent_id)
+				nv AS (INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by,model_family)
+				  SELECT aid,version+1,$3,$4,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,'seed: role text',created_by,model_family FROM cur RETURNING id,agent_id)
 				UPDATE ao.agents SET current_version_id=nv.id FROM nv WHERE ao.agents.id=nv.agent_id`, aid, sys, text, shaOf(text))
 		}
 	}

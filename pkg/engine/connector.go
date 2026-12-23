@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"agent_orchestrator/pkg/connlimit"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
 )
 
@@ -23,9 +25,13 @@ import (
 //
 // A connector of the code profile (manifest "profile": "code", pkg/connector code.go: a repository host) serves the same nodes with its own verbs; the engine asks the manifest which:
 //
-//	branch_open   -> {branch, sha, url}            the restore point of a code project: main changes only by the merge, so the card's branch made from it is the way back
-//	mr_open       -> {number, url, sha}            the publish, part 1: the card's merge request (asked again, it finds the same one)
-//	merge         -> {result, url, sha, ci, detail} the publish, part 2: the connector merges only once the request's CI is green, and answers with that CI (R20), recorded as ci_run
+//		branch_open   -> {branch, sha, url}            the restore point of a code project: main changes only by the merge, so the card's branch made from it is the way back
+//		mr_open       -> {number, url, sha}            the publish, part 1: the card's merge request (asked again, it finds the same one)
+//		merge         -> {result, url, sha, ci, detail} the publish, part 2: the connector merges only once the request's CI is green, and answers with that CI (R20), recorded as ci_run
+//	  ci_status     -> {state, sha, url, runs, merged, detail} the CI of the request's head (checks.go): success, pending, failure, cancelled or none
+//	  ci_log        -> {check, url, log}             the failed job of a commit and the end of its log
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
 type manifestOut struct {
 	Verbs         []string `json:"verbs"`
 	PublishIsNoop bool     `json:"publish_is_noop"`
@@ -219,8 +225,11 @@ type published struct {
 //
 // A crash between the outside call and the commit of `done` leaves `started`; the next tick asks effect_check, which says applied: nothing is published twice.
 func (e *eng) connectorTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
+	if n.Cfg.Action == "checks" {
+		return e.checksTick(tx, c, g, n)
+	}
 	if n.Cfg.Action != "publish" {
-		e.block(tx, c, "INFRA", fmt.Sprintf("The connector node %q has the action %q; this build knows only publish.", n.Cfg.Name, n.Cfg.Action))
+		e.block(tx, c, "INFRA", fmt.Sprintf("The connector node %q has the action %q; this build knows publish and checks.", n.Cfg.Name, n.Cfg.Action))
 		return nil
 	}
 	if c.Connector == nil || e.d.Connector == nil {
@@ -240,34 +249,31 @@ func (e *eng) connectorTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error
 	if status == "done" {
 		return e.afterPublish(tx, c, g, n, key, "already published")
 	}
-	slug, cardKey, uid, title := c.Slug, c.key(), c.UID, c.Title
+	if ahead := e.publishTurn(tx, c, key); ahead != "" {
+		e.recheck(tx, c, "Waiting for "+ahead+" to be published")
+		return nil
+	}
+	slug, cardKey, uid, title, head := c.Slug, c.key(), c.UID, c.Title, e.pushedHead(tx, key)
 	c.ask = &call{
-		bound: e.connectorBound(tx, c, 3), // manifest, then effect_check and publish (the guard's health looks are inside the publish call, within the one limit), or mr_open and merge
+		// manifest, then effect_check and publish (the guard's health looks are inside the publish call, within the one limit); a code project's look and merge are longer (checks.go)
+		bound: e.connectorBound(tx, c, 7) + gitTime,
 		do: func(ctx context.Context) (any, error) {
 			if code, err := e.codeProfile(ctx, slug); err != nil {
 				return nil, err
 			} else if code {
-				return e.mergeRequest(ctx, slug, cardKey, title)
+				return e.codePublish(ctx, slug, cardKey, title, head), nil
 			}
-			var pub published
-			if err := e.callConnector(ctx, slug, "effect_check", map[string]any{"key": key}, &pub); err != nil {
-				return nil, err
-			}
-			if pub.State == "not_applied" {
-				var done published
-				if err := e.callConnector(ctx, slug, "publish", map[string]any{"key": key, "card": cardKey, "ref": uid}, &done); err != nil {
-					return nil, err
-				}
-				pub.OK, pub.URL, pub.Summary, pub.Broken = done.OK, done.URL, done.Summary, done.Broken
-			}
-			return pub, nil
+			return e.publishTarget(ctx, slug, key, cardKey, uid)
 		},
 		apply: func(x Tx, c *card, res any, err error) error {
 			if err != nil {
 				return err // the attempt is counted; three failures Block the card with the reason
 			}
-			if m, ok := res.(merging); ok {
-				return e.afterMerge(x, c, g, n, key, m)
+			switch r := res.(type) {
+			case merging:
+				return e.afterMerge(x, c, g, n, key, r)
+			case ciLook:
+				return e.afterLook(x, c, g, n, key, r)
 			}
 			pub := res.(published)
 			switch {
@@ -301,6 +307,22 @@ func (e *eng) connectorTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error
 	return nil
 }
 
+// publishTarget is the outside half of any other target's publish: effect_check first, and publish only when nothing was applied.
+func (e *eng) publishTarget(ctx context.Context, slug, key, cardKey, uid string) (published, error) {
+	var pub published
+	if err := e.callConnector(ctx, slug, "effect_check", map[string]any{"key": key}, &pub); err != nil {
+		return pub, err
+	}
+	if pub.State == "not_applied" {
+		var done published
+		if err := e.callConnector(ctx, slug, "publish", map[string]any{"key": key, "card": cardKey, "ref": uid}, &done); err != nil {
+			return pub, err
+		}
+		pub.OK, pub.URL, pub.Summary, pub.Broken = done.OK, done.URL, done.Summary, done.Broken
+	}
+	return pub, nil
+}
+
 // liveCheckAfter is the read-only agent node the publish leads to (the graph's Live check), or nil.
 func liveCheckAfter(g *graph.Graph, publish *graph.Node) *graph.Node {
 	to, ok := g.NextOf(publish.ID)
@@ -321,7 +343,7 @@ func publishBefore(g *graph.Graph, cond *graph.Node) (publish, live *graph.Node)
 		}
 		for _, up := range g.Edges {
 			if up.To == ed.From && up.Kind == graph.Next {
-				if p := g.Node(up.From); p != nil && p.Type == graph.Connector && liveCheckAfter(g, p) != nil && liveCheckAfter(g, p).ID == ed.From {
+				if p := g.Node(up.From); p != nil && p.Type == graph.Connector && p.Cfg.Action == "publish" && liveCheckAfter(g, p) != nil && liveCheckAfter(g, p).ID == ed.From {
 					return p, g.Node(ed.From)
 				}
 			}
@@ -336,10 +358,7 @@ func (e *eng) unknownAfterLiveCheck(tx Tx, c *card, g *graph.Graph, publish, liv
 	v := e.lastVerdict(tx, c, live.ID)
 	saw := "The Live check (read-only) found no result."
 	if v.ok {
-		sum := strings.TrimSpace(v.summary)
-		if len(sum) > 1500 {
-			sum = strings.ToValidUTF8(sum[:1500], "") + "..."
-		}
+		sum := cut.Keep(strings.TrimSpace(v.summary))
 		saw = fmt.Sprintf("The Live check (read-only, run %d) reported %s: %s", v.run, v.v, sum)
 	}
 	if err := e.enter(tx, c, g, publish.ID); err != nil {
@@ -397,6 +416,7 @@ func (e *eng) ensureFreshRestorePoint(tx Tx, c *card, n *graph.Node) bool {
 func (e *eng) afterPublish(tx Tx, c *card, g *graph.Graph, n *graph.Node, key, how string) error {
 	tx.X(`UPDATE ao.effects SET status='done', ended_at=now() WHERE key=$1`, key)
 	e.hist(tx, 0, "gate", "connector.published", c, 0, n.Cfg.Name+": "+how)
+	e.wakeQueue(tx, c)
 	to, ok := g.NextOf(n.ID)
 	if !ok {
 		return fmt.Errorf("connector node %s has no next edge", n.ID)
@@ -483,21 +503,14 @@ type merging struct {
 		URL    string `json:"url"`
 	}
 	Merge struct {
-		Result string `json:"result"` // merged, needs_owner, ci_not_green, pending or refused (pkg/connector code.go)
-		URL    string `json:"url"`
-		SHA    string `json:"sha"`
-		Detail string `json:"detail"`
-		CI     *struct {
-			State  string `json:"state"`
-			SHA    string `json:"sha"`
-			Detail string `json:"detail"`
-			Runs   []struct {
-				Workflow string `json:"workflow"`
-				State    string `json:"state"`
-				URL      string `json:"url"`
-			} `json:"runs"`
-		} `json:"ci"`
+		Result string   `json:"result"` // merged, needs_owner, ci_not_green, pending, refused or base_moved (pkg/connector code.go)
+		URL    string   `json:"url"`
+		SHA    string   `json:"sha"`
+		Detail string   `json:"detail"`
+		CI     *ciState `json:"ci"`
 	}
+	head string // the head pushed at this visit
+	base string // the commit of main this look brought in, "" if none
 }
 
 // mergeRequest is the outside half of a code project's publish: the card's merge request (opened once), then the merge, which the connector does only when the request's CI is green.
@@ -516,34 +529,36 @@ func (e *eng) mergeRequest(ctx context.Context, slug, cardKey, title string) (me
 //
 //	merged        the publish is done; the workflow goes on (the owner's notice, if one was sent, is resolved)
 //	needs_owner   the request changes a fence path, so only the owner may merge it, in the code host (R17); one Inbox notice with the link, and the card looks again until it is merged
-//	ci_not_green  the CI is still running: the card looks again (the webhook wakes it sooner); the CI failed: Blocked, nothing merged
+//	ci_not_green  the CI is still running: the card looks again (the webhook wakes it sooner). A failed or cancelled CI never gets here (codePublish)
 //	pending       the host has not finished checking whether the request can be merged (Forgejo does it after a push): the card looks again, with the connector's words
+//	base_moved    main moved: the branch is brought up to date at the next look and waits for its checks, never Blocked
 //	refused       Blocked with the host's words, nothing merged
 func (e *eng) afterMerge(x Tx, c *card, g *graph.Graph, n *graph.Node, key string, m merging) error {
 	mg, owner := m.Merge, "merge:"+key
-	if ci := mg.CI; ci != nil && (ci.State == "success" || ci.State == "failure") && ci.SHA != "" { // a finished CI result, once per head and result
-		var runs strings.Builder
-		for _, r := range ci.Runs {
-			fmt.Fprintf(&runs, "%s: %s %s\n", r.Workflow, r.State, r.URL)
-		}
-		x.X(`INSERT INTO ao.evidence(card_id, kind, title, body, url, created_by) SELECT $1, 'ci_run', $2, $3, NULLIF($4,''), $5
-			WHERE NOT EXISTS (SELECT 1 FROM ao.evidence WHERE card_id=$1 AND kind='ci_run' AND title=$2)`,
-			c.ID, fmt.Sprintf("CI %s for %.12s (the code host's runs)", ci.State, ci.SHA), runs.String()+ci.Detail, mg.URL, e.sys)
+	if ci := mg.CI; ci != nil && ci.State == "success" && ci.SHA != "" { // once per head
+		e.greenEvidence(x, c, *ci, mg.URL)
 	}
+	e.broughtUp(x, c, m.head, m.base)
 	recheck := func(detail string) error {
-		x.X(`UPDATE ao.cards SET state_detail=$2, due_at=now()+$3::interval, waiting_since=coalesce(waiting_since, now()) WHERE id=$1`, c.ID, detail, secs(e.cfg.DecisionRecheck))
+		x.X(`UPDATE ao.effects SET output=coalesce(output,'{}')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": m.head}))
+		e.recheck(x, c, detail)
 		return nil
+	}
+	if err := e.resolve(x, noticeKey(key), "the checks have answered"); err != nil {
+		return err
 	}
 	switch mg.Result {
 	case "merged":
 		x.X(`UPDATE ao.effects SET output=$2 WHERE key=$1`, key, mustJSON(map[string]any{"url": mg.URL, "sha": mg.SHA}))
-		if e.d.Notify != nil {
-			if err := e.d.Notify.ResolveInbox(x.ctx, x.Tx, owner, "merged"); err != nil {
-				return err
-			}
+		if err := e.resolve(x, owner, "merged"); err != nil {
+			return err
 		}
 		return e.afterPublish(x, c, g, n, key, "merged "+mg.URL+": "+mg.Detail)
+	case "base_moved":
+		e.baseMoved(x, c, key)
+		return nil
 	case "needs_owner":
+		e.stepAside(x, c, key)
 		if e.d.Notify != nil {
 			if _, err := e.d.Notify.Inbox(x.ctx, x.Tx, contract.InboxItem{Key: owner, Kind: "notice", Card: c.ID, From: contract.ActorID(e.sys), GateNode: n.ID,
 				Title: "Merge " + c.key() + " in the code host", Sub: mg.URL, Body: mg.Detail + "\n\nThe card goes on by itself once it is merged."}); err != nil {
@@ -552,11 +567,6 @@ func (e *eng) afterMerge(x Tx, c *card, g *graph.Graph, n *graph.Node, key strin
 		}
 		return recheck("Waiting for the owner to merge " + mg.URL + " in the code host: it changes a fence path")
 	case "ci_not_green":
-		if mg.CI != nil && mg.CI.State == "failure" {
-			x.X(`UPDATE ao.effects SET status='failed', ended_at=now() WHERE key=$1`, key)
-			e.block(x, c, "INFRA", "The CI of the merge request "+mg.URL+" failed: "+sentence(mg.CI.Detail)+". Nothing was merged. Fix it on the card's branch, then Re-run.")
-			return nil
-		}
 		why := mg.Detail
 		if mg.CI != nil && mg.CI.Detail != "" {
 			why = mg.CI.Detail
@@ -566,6 +576,7 @@ func (e *eng) afterMerge(x Tx, c *card, g *graph.Graph, n *graph.Node, key strin
 		return recheck(mg.Detail)
 	}
 	x.X(`UPDATE ao.effects SET status='failed', output=$2, ended_at=now() WHERE key=$1`, key, mustJSON(map[string]any{"url": mg.URL, "detail": mg.Detail}))
+	e.wakeQueue(x, c)
 	e.block(x, c, "INFRA", "The code host refused the merge of "+mg.URL+": "+sentence(mg.Detail)+". Nothing was merged. Fix it, then Re-run.")
 	return nil
 }

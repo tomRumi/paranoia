@@ -5,11 +5,13 @@ import (
 	"fmt"
 )
 
-// ReportStatsSet is the ONE SQL for what a run did, as the harness's own report says it (its result.json: turns and tokens; ReportStop is why it stopped): the SET fragment of an UPDATE of ao.runs whose
+// ReportStatsSet is the ONE SQL for what a run did, as the harness's own report says it (its result.json: turns, tokens and the model that answered; ReportStop is why it stopped): the SET fragment of an UPDATE of ao.runs whose
 // parameter $n is the report as JSON. The report is a file the agent could write, so a value of the wrong type or size is not stored (the column keeps what it had) and the run ends all the
 // same. A card run (pkg/engine endRun) and a chat or check run (pkg/chat) both end through it, so a run's page counts the same for each.
 func ReportStatsSet(n int) string {
-	return fmt.Sprintf("turns=coalesce(%s, turns), input_tokens=coalesce(%s, input_tokens), output_tokens=coalesce(%s, output_tokens), cache_tokens=coalesce(%s, cache_tokens)",
+	// the model that answered joins what the run already holds in resolved_models (the subagent model, set when it was rendered)
+	answered := fmt.Sprintf("resolved_models=CASE WHEN jsonb_typeof($%d::jsonb->'answered_model')='string' THEN coalesce(resolved_models,'{}'::jsonb) || jsonb_build_object('answered', left($%d::jsonb->>'answered_model', 200)) ELSE resolved_models END", n, n)
+	return answered + ", " + fmt.Sprintf("turns=coalesce(%s, turns), input_tokens=coalesce(%s, input_tokens), output_tokens=coalesce(%s, output_tokens), cache_tokens=coalesce(%s, cache_tokens)",
 		reportStat(n, "turns", 1e6), reportStat(n, "input_tokens", 1e12), reportStat(n, "output_tokens", 1e12), reportStat(n, "cache_tokens", 1e12))
 }
 
@@ -29,6 +31,6 @@ func RecordReport(ctx context.Context, q Execer, run int64, report []byte) error
 	if len(report) == 0 {
 		return nil
 	}
-	_, err := q.Exec(ctx, `UPDATE ao.runs SET `+ReportStatsSet(2)+`, stop_reason=`+ReportStop(2)+` WHERE id=$1`, run, report)
+	_, err := q.Exec(ctx, `UPDATE ao.runs SET `+ReportStatsSet(2)+`, stop_reason=`+ReportStop(2)+` WHERE id=$1 AND log_deleted_at IS NULL`, run, report)
 	return err
 }

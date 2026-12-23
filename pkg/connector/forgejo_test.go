@@ -75,6 +75,7 @@ type fakeForgejo struct {
 	workflows []string               // workflow files in the repository (".forgejo/workflows/ci.yml"): what GET /contents/<dir> lists
 	noActions bool                   // the repository has Actions turned off (has_actions false)
 	checks    map[string][]fakeCheck // sha -> the commit statuses on it (the combined status)
+	comments  []map[string]any       // the comments of every merge request
 }
 
 type fakePR struct {
@@ -271,6 +272,8 @@ func (f *fakeForgejo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		say(200, map[string]any{"total_commits": n})
+	case r.Method == "GET" && strings.HasPrefix(p, "/issues/") && strings.HasSuffix(p, "/comments"):
+		say(200, append([]map[string]any{}, f.comments...))
 	case r.Method == "GET" && p == "/actions/runs":
 		list := tmpl(f.t, "runs")
 		one := list["workflow_runs"].([]any)[0].(map[string]any)
@@ -631,19 +634,23 @@ func TestAReworkPushToAnOldRequestWaits(t *testing.T) {
 	}
 }
 
-// The merge is fast-forward-only: when the base has moved past the branch point it cannot go, however old the request: a refusal in plain words, nothing is waited for without end.
-func TestARequestWhoseBaseMovedIsRefusedInPlainWords(t *testing.T) {
-	f := newFakeForgejo(t)
-	_, call := f.runner(t)
-	card := map[string]any{"card": "P1-3"}
-	call("branch_open", card)
-	f.push("card/P1-3", "c3")
-	call("mr_open", card)
-	f.prs[0].created, f.prs[0].state, f.prs[0].moved = time.Now(), "conflict", true
-	m, err := call("merge", card)
-	d, _ := m["detail"].(string)
-	if err != nil || m["result"] != MergeRefused || !strings.Contains(d, "main has moved since this branch was made; bring the branch up to date, then Re-run.") || f.branches["main"] != "m0" {
-		t.Fatalf("merge of a request whose base moved: %v %v", m, err)
+// The merge is fast-forward-only: when the base has moved past the branch point it cannot go. Whatever Forgejo answers then (405 for ever, or HTTP 500), git is asked and the answer is base_moved.
+func TestARefusedMergeAtAMovedBaseIsBaseMoved(t *testing.T) {
+	for name, answer := range map[string]*fakeAnswer{"405": nil, "500": {500, map[string]any{"message": "Internal Server Error"}}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeForgejo(t)
+			_, call := f.runner(t)
+			card := map[string]any{"card": "P1-3"}
+			call("branch_open", card)
+			f.push("card/P1-3", "c3")
+			call("mr_open", card)
+			f.prs[0].created, f.prs[0].state, f.prs[0].moved, f.mergeErr = time.Now(), "conflict", true, answer
+			m, err := call("merge", card)
+			d, _ := m["detail"].(string)
+			if err != nil || m["result"] != BaseMoved || !strings.Contains(d, "main has moved since this branch was made") || f.branches["main"] != "m0" {
+				t.Fatalf("merge of a request whose base moved: %v %v", m, err)
+			}
+		})
 	}
 }
 

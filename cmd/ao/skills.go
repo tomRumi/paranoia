@@ -16,7 +16,7 @@ import (
 
 // skillsCmd: `ao skills seed` puts the shared skills (seed/shared/skills/<name>/) and every project's own (<seed-dir>/projects/<slug>/skills/<name>/; the product seed ships none) on the main branch of skills.git, then makes the
 // lists the GUI shows: each agent's Config lists the skills of its role (seed/shared/skills/roles.json) and each project lists the skills of its own folder. A list is only set where it is empty,
-// as a new agent version like any Config save, so a list the owner has edited is never put back. Safe to run again.
+// as a new agent version like any Config save, so a list the owner has edited is never put back; a skill the product adds for a role (added.json) is added to it once. Safe to run again.
 func skillsCmd(ctx context.Context, args []string) int {
 	if len(args) < 1 || args[0] != "seed" {
 		fmt.Fprintln(os.Stderr, "usage: ao skills seed [--seed-dir seed]   (AO_DSN, AO_SKILLS_DIR, AO_SKILLS_SCRIPT)")
@@ -61,15 +61,16 @@ func skillsCmd(ctx context.Context, args []string) int {
 	sort.Strings(names)
 	for _, agent := range names {
 		// a role with no skills changes nothing: no version (it was a new, identical version at every deploy)
-		tag, err := db.Exec(ctx, `WITH cur AS (SELECT av.*, a.id AS aid FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.name=$1 AND cardinality(av.skills)=0 AND cardinality($2::text[])>0),
-			nv AS (INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by)
-			  SELECT aid,version+1,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,$2::text[],skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,'skills of the role (ao skills seed)',created_by FROM cur RETURNING id,agent_id)
-			UPDATE ao.agents SET current_version_id=nv.id FROM nv WHERE ao.agents.id=nv.agent_id`, agent, roles[agent])
+		set, err := giveSkills(ctx, db, agent, roles[agent], "cardinality(av.skills)=0", "skills of the role (ao skills seed)")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "skills seed:", err)
 			return 1
 		}
-		fmt.Printf("agent %-10s skills %v: %s\n", agent, roles[agent], map[bool]string{true: "set (new version)", false: "left as it is"}[tag.RowsAffected() == 1])
+		fmt.Printf("agent %-10s skills %v: %s\n", agent, roles[agent], map[bool]string{true: "set (new version)", false: "left as it is"}[set])
+	}
+	if err := addNewSkills(ctx, db, filepath.Join(*dir, "shared", "skills", "added.json")); err != nil {
+		fmt.Fprintln(os.Stderr, "skills seed:", err)
+		return 1
 	}
 	for _, p := range proj {
 		slug := filepath.Base(filepath.Dir(p))
@@ -88,6 +89,52 @@ func skillsCmd(ctx context.Context, args []string) int {
 		fmt.Printf("project %-12s skills %v: %s\n", slug, list, map[bool]string{true: "set (new environment version)", false: "left as it is (no such project, or it already lists skills)"}[ver > 0])
 	}
 	return 0
+}
+
+// giveSkills adds to the agent's list the skills it does not hold, as a new agent version, when where holds for its current version (av); false: nothing to do.
+func giveSkills(ctx context.Context, db *pgxpool.Pool, agent string, skills []string, where, note string) (bool, error) {
+	tag, err := db.Exec(ctx, `WITH cur AS (SELECT av.*, a.id AS aid FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.name=$1 AND NOT av.skills @> $2::text[] AND `+where+`),
+		nv AS (INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by,model_family)
+		  SELECT aid,version+1,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills || ARRAY(SELECT x FROM unnest($2::text[]) x WHERE x <> ALL(cur.skills)),skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,$3,created_by,model_family FROM cur RETURNING id,agent_id)
+		UPDATE ao.agents SET current_version_id=nv.id FROM nv WHERE ao.agents.id=nv.agent_id`, agent, skills, note)
+	return tag.RowsAffected() == 1, err
+}
+
+// addNewSkills gives an installed agent the skills the product has since added for its role (added.json: agent to skill names), each once: the history row says it was given,
+// so a skill the owner takes away again stays away.
+func addNewSkills(ctx context.Context, db *pgxpool.Pool, file string) error {
+	b, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	var added map[string][]string
+	if err == nil {
+		err = json.Unmarshal(b, &added)
+	}
+	if err != nil {
+		return fmt.Errorf("added.json: %w", err)
+	}
+	for agent, skills := range added {
+		for _, skill := range skills {
+			given := agent + " was given the skill " + skill
+			var done bool
+			if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.history WHERE kind='config' AND action='skills.added' AND summary=$1)
+				OR NOT EXISTS (SELECT 1 FROM ao.agents WHERE name=$2 AND current_version_id IS NOT NULL)`, given, agent).Scan(&done); err != nil {
+				return err
+			}
+			if done {
+				continue
+			}
+			if _, err := giveSkills(ctx, db, agent, []string{skill}, "true", "a skill new in this version (ao skills seed)"); err != nil {
+				return err
+			}
+			if _, err := db.Exec(ctx, `INSERT INTO ao.history(actor_id,kind,action,summary) VALUES ((SELECT id FROM ao.actors WHERE name='system' LIMIT 1),'config','skills.added',$1)`, given); err != nil {
+				return err
+			}
+			fmt.Println(given)
+		}
+	}
+	return nil
 }
 
 // setProjectSkills gives the project's environment the skills list, as a new version, only when its current version lists none and list is not empty.

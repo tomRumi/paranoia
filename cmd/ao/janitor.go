@@ -65,7 +65,7 @@ func janitorCmd(ctx context.Context, args []string) int {
 	if len(acts) == 0 {
 		fmt.Println("no container to remove")
 	}
-	c := &cleaner{pool: pool, w: w, runDir: envOr("AO_RUNDIR", "/srv/ao_app/runs")}
+	c := &cleaner{pool: pool, w: w, runDir: envOr("AO_RUNDIR", "/srv/ao_app/runs"), git: gitStore()}
 	lines, rc := c.all(cctx, minAge, dry)
 	for _, l := range lines {
 		fmt.Println(l)

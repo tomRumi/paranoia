@@ -381,8 +381,6 @@ func TestReachIsItsOwnVersionWithItsOwnHistoryAndAConfigSaveKeepsIt(t *testing.T
 	}
 	_, err = s.SaveReach(ctx, actor, "engineer", agents.Reach{OpenWeb: true, AcceptTokenExposure: true, NoToolServers: true, Browser: true})
 	refused(t, err, 422, "Nothing changed")
-	_, err = s.SaveReach(ctx, actor, "engineer", agents.Reach{AcceptTokenExposure: true})
-	refused(t, err, 422, "needs open web")
 	// the 9A rule (Fable on #131): the exposure is accepted only for an agent that can change nothing, so never with tool servers (the deputy-owner)
 	_, err = s.SaveReach(ctx, actor, "engineer", agents.Reach{OpenWeb: true, AcceptTokenExposure: true})
 	refused(t, err, 422, "no tool servers")
@@ -401,5 +399,40 @@ func TestACopyStartsWithNoReach(t *testing.T) {
 	}
 	if cp := m.Versions("engineer-2")[0]; cp.OpenWeb || cp.AcceptTokenExposure || cp.NoToolServers || cp.Browser {
 		t.Errorf("a copy took the source's reach: %+v", cp)
+	}
+}
+
+// An acceptance that means nothing is stored as off: the form hides the box then, and a hidden box is still posted.
+func TestAnExposureThatMeansNothingIsStoredAsOff(t *testing.T) {
+	s, m := fixture(t)
+	ctx := context.Background()
+	all := agents.Reach{OpenWeb: true, AcceptTokenExposure: true, NoToolServers: true}
+	if _, err := s.SaveReach(ctx, actor, "engineer", all); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveReach(ctx, actor, "engineer", agents.Reach{AcceptTokenExposure: true, NoToolServers: true}); err != nil {
+		t.Fatal(err)
+	}
+	if v := m.Versions("engineer")[2]; v.OpenWeb || v.AcceptTokenExposure {
+		t.Errorf("open web off kept the acceptance: %+v", v)
+	}
+	if h := m.History(); strings.Contains(h[1].Summary, "exposed") {
+		t.Errorf("history says it was accepted: %q", h[1].Summary)
+	}
+	m.AddAgent("keyed", "router", "gpt", "pi", "Work.")
+	if _, err := s.SaveReach(ctx, actor, "keyed", agents.Reach{OpenWeb: true, AcceptTokenExposure: true}); err != nil {
+		t.Fatalf("a broker-held key needs no acceptance, so no tool servers is not asked for: %v", err)
+	}
+	if v := m.Versions("keyed")[1]; !v.OpenWeb || v.AcceptTokenExposure {
+		t.Errorf("a broker-held key: %+v", v)
+	}
+	list, err := s.UoW.Read().Agents().List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range list {
+		if a.TokenExposed {
+			t.Errorf("%s is marked", a.Name)
+		}
 	}
 }

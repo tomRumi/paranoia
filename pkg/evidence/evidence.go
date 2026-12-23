@@ -164,7 +164,7 @@ func Published(ctx context.Context, q Querier, card int64, newest string) (strin
 	return newest, rows.Err()
 }
 
-// ChangeCut is the length, in bytes, a reader is shown of a published change; a longer one is cut (Change.Cut) and no pass rests on a part of it.
+// ChangeCut is the length, in bytes, a reader is shown of a published change at once; a longer one is cut (Change.Cut) and read in Change.Parts. No pass rests on a part of it.
 const ChangeCut = 12000
 
 // Change is the card's published change: what PublishedChange found, and why when it found none.
@@ -173,11 +173,10 @@ type Change struct {
 	At        time.Time // when the product recorded that diff
 	Published bool      // the diff is held and a done publish effect started after it was recorded
 	Cut       bool      // the diff is longer than ChangeCut
+	Parts     []string  // the whole record, in pieces of at most ChangeCut bytes; nil when there is no published change
+	Capped    bool      // the record itself holds only the start of the change (CappedLine)
 	Why       string    // when Published is false: in words, what the product's record lacks
 }
-
-// Judgeable says a pass may rest on this change: a diff that landed and is shown whole.
-func (c Change) Judgeable() bool { return c.Published && !c.Cut }
 
 // PublishedChange is the ONE reading of the change a card landed, for every reader that rests a pass on it (the deputy-owner's files check and the get_card it reads): the newest diff the product
 // recorded of the card (of any of its runs: a run after the publish, such as the Live check, records only "no change"), if a publish effect of the card is done after it was recorded; "no change" records after a merge are passed over (the branch is main then). A diff that was
@@ -199,7 +198,7 @@ func PublishedChange(ctx context.Context, q Querier, card int64) (Change, error)
 		}
 		switch {
 		case Changed(body) && pub:
-			c = Change{Body: body, At: at, Published: true}
+			c = Change{Body: body, At: at, Published: true, Parts: parts(body), Capped: strings.HasSuffix(strings.TrimRight(body, "\n"), "\n"+CappedLine)}
 			if len(body) > ChangeCut {
 				c.Body, c.Cut = body[:ChangeCut]+"\n... (cut)", true
 			}

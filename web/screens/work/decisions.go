@@ -1,22 +1,47 @@
 package work
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"agent_orchestrator/pkg/decision"
 	"agent_orchestrator/web/core"
 )
 
-// The Decisions screen (mockup "Decisions"): the questions put to the owner as Decisions, the engine's and the agents' (kinds engine and choice; a gate outcome is a Decision row
-// too, and lives on its card). A filtered list, open or decided; an open one is answered in its Inbox item, the one place an answer is given (the decide command).
+// The Decisions screen (mockup "Decisions"): what was put to the owner, open or decided: the Decisions of the engine and the agents, the gates a person answered and the answered
+// questions, each with what was offered. An open one is answered in its Inbox item (or at the top of its card page).
 type decisionRow struct {
 	ID, Item                                   int64
 	Title, Why, Card, By, Status, Chosen, When string
-	Project, DecidedBy                         string // DecidedBy: "owner <login>" or "DO <agent>", "" for a row decided before the column was filled (shown as a dash)
-	Options                                    []string
+	Project, DecidedBy                         string   // DecidedBy: "owner <login>" or "DO <agent>", "" for a row decided before the column was filled (shown as a dash)
+	Options                                    []string // the labels offered
+	Answer                                     string   // the owner's words: a note with the option, or an answer of their own
+	Gate                                       bool     // a gate's outcome: Chosen is approve or send_back and Why holds the person's words
 	At                                         time.Time
+}
+
+// offer reads what a row offered and what was picked: a gate's pick is named in its reason, a question's in the first line of its answer.
+func (d *decisionRow) offer(raw []byte) {
+	o := decision.Parse(raw)
+	d.Options = o.Labels()
+	if o.Why != "" && d.Why == "" {
+		d.Why = o.Why
+	}
+	said := d.Answer
+	if d.Gate {
+		said = strings.TrimPrefix(d.Why, "Chose: ")
+		d.Answer, d.Why = d.Why, o.Why
+		d.Chosen = map[string]string{"approve": "Approve", "send_back": "Send back"}[d.Chosen]
+	}
+	first, _, _ := strings.Cut(said, "\n")
+	if _, ok := o.Option(first); ok {
+		d.Chosen = first
+	}
+	if d.Answer == d.Chosen {
+		d.Answer = ""
+	}
 }
 
 type decisionsVM struct {
@@ -62,10 +87,20 @@ const deciderWords = `CASE db.kind WHEN 'user' THEN 'owner '||db.name WHEN 'agen
 const (
 	waitingSQL = `SELECT coalesce(i.decision_id,0), i.id, coalesce(d.title,i.title), coalesce(nullif(d.why,''), split_part(i.body, E'\n', 1)), coalesce((SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=i.card_id),''),
 		CASE WHEN a.kind='system' THEN 'system' ELSE a.name END, i.status, '', coalesce(d.options,i.options), i.created_at,
-		coalesce((SELECT p.slug FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=i.card_id),''), '' FROM ao.inbox_items i LEFT JOIN ao.decisions d ON d.id=i.decision_id JOIN ao.actors a ON a.id=i.from_actor WHERE ` + ownerOpen + ` ORDER BY i.id DESC LIMIT 200`
-	decidedSQL = `SELECT d.id, 0, d.title, d.why, coalesce((SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=d.card_id),''),
-		CASE WHEN a.kind='system' THEN 'system' ELSE a.name END, d.status, coalesce(d.chosen,''), d.options, coalesce(d.decided_at, d.created_at),
-		coalesce((SELECT p.slug FROM ao.projects p WHERE p.id=d.project_id),''), coalesce(` + deciderWords + `,'') FROM ao.decisions d JOIN ao.actors a ON a.id=d.raised_by LEFT JOIN ao.actors db ON db.id=d.decided_by WHERE d.kind IN ('engine','choice') AND d.status<>'waiting' ORDER BY d.id DESC LIMIT 200`
+		coalesce((SELECT p.slug FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=i.card_id),''), '', '', false FROM ao.inbox_items i LEFT JOIN ao.decisions d ON d.id=i.decision_id JOIN ao.actors a ON a.id=i.from_actor WHERE ` + ownerOpen + ` ORDER BY i.id DESC LIMIT 200`
+	decidedSQL = `SELECT * FROM (
+		SELECT d.id, 0::bigint, d.title, d.why, coalesce((SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=d.card_id),''),
+			CASE WHEN a.kind='system' THEN 'system' ELSE a.name END, d.status, coalesce(d.chosen,''), d.options, coalesce(d.decided_at, d.created_at) AS at,
+			coalesce((SELECT p.slug FROM ao.projects p WHERE p.id=d.project_id),''), coalesce(` + deciderWords + `,''),
+			coalesce((SELECT i.answer FROM ao.inbox_items i WHERE i.decision_id=d.id AND d.kind<>'gate' ORDER BY i.id DESC LIMIT 1),''), d.kind='gate'
+			FROM ao.decisions d JOIN ao.actors a ON a.id=d.raised_by LEFT JOIN ao.actors db ON db.id=d.decided_by
+			WHERE d.status<>'waiting' AND (d.kind IN ('engine','choice') OR (d.kind='gate' AND db.kind='user'))
+		UNION ALL
+		SELECT 0, 0, i.title, i.body, coalesce((SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=i.card_id),''),
+			a.name, 'decided', '', i.options, coalesce(i.resolved_at, i.created_at),
+			coalesce((SELECT p.slug FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=i.card_id),''), '', i.answer, false
+			FROM ao.inbox_items i JOIN ao.actors a ON a.id=i.from_actor WHERE i.kind='question' AND i.status='resolved' AND coalesce(i.answer,'')<>''
+		) x ORDER BY at DESC LIMIT 200`
 )
 
 func (w *W) decisionsPage(wr http.ResponseWriter, r *http.Request, u *core.User) {
@@ -87,11 +122,11 @@ func (w *W) decisionsPage(wr http.ResponseWriter, r *http.Request, u *core.User)
 		}
 		var d decisionRow
 		var opts []byte
-		if err := rows.Scan(&d.ID, &d.Item, &d.Title, &d.Why, &d.Card, &d.By, &d.Status, &d.Chosen, &opts, &d.At, &d.Project, &d.DecidedBy); err != nil {
+		if err := rows.Scan(&d.ID, &d.Item, &d.Title, &d.Why, &d.Card, &d.By, &d.Status, &d.Chosen, &opts, &d.At, &d.Project, &d.DecidedBy, &d.Answer, &d.Gate); err != nil {
 			http.Error(wr, err.Error(), 500)
 			return
 		}
-		json.Unmarshal(opts, &d.Options)
+		d.offer(opts)
 		d.When = agoWords(d.At)
 		list = append(list, d)
 	}

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 
 	"agent_orchestrator/pkg/blockfix"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/ready"
@@ -90,11 +90,7 @@ func classify(s seen) outcome {
 		if errors.As(s.tookBack, &af) && af.AgentFault() {
 			return stopped("failed", "AGENT", "work not committed: "+s.tookBack.Error(), "The agent did not commit its work: "+s.tookBack.Error()+". The files are still in the agent's own copy. Re-run asks the agent again, and the delta tells it what was left.")
 		}
-		why := "The agent's work could not be taken back into the project's repository: " + s.tookBack.Error() + ". It is still in the agent's own copy. Fix the cause, then Re-run: the work is taken back again."
-		if errors.Is(s.tookBack, context.DeadlineExceeded) {
-			why = "The agent's work could not be taken back into the project's repository in time. It is still in the agent's own copy. Re-run takes it back again."
-		}
-		return stopped("failed", "INFRA", "work not taken back", why)
+		return stopped("failed", "INFRA", notTakenBack, takeBackWords(s.tookBack, accepted(code, st.Result), s.question))
 	}
 	switch {
 	case code == 0 && s.question: // the turn ended, and it ended by asking: no verdict is expected (design 4.5 exit table, 5.5)
@@ -125,6 +121,9 @@ func classify(s seen) outcome {
 			o.fix = s.refusal.Fix
 			return o
 		}
+		if code == 13 && blockfix.SaidUnknownModel(st.Report) {
+			return unknownModel(r.Provider, r.Model)
+		}
 		if code == 13 {
 			return outcome{end: &ending{"failed", "INFRA", "harness crash (exit 13)"}, exit: true, then: thenRetry, tag: "INFRA", why: "The harness failed (exit 13) and the retries are used up.",
 				note: "infrastructure failure (exit 13), trying again"}
@@ -136,6 +135,13 @@ func classify(s seen) outcome {
 		return stopped("failed", "INFRA", "out of memory", "The container ran out of memory; raise the env's memory limit.")
 	}
 	return stopped("failed", "INFRA", fmt.Sprintf("unknown exit %d", code), fmt.Sprintf("The harness ended with exit %d, which is not in the exit table.", code))
+}
+
+// unknownModel stops the card at once: the same name gets the same answer, so there is no retry.
+func unknownModel(provider, model string) outcome {
+	why := blockfix.UnknownModel(provider, model)
+	href, label := blockfix.ModelsPage(provider)
+	return outcome{end: &ending{"failed", "INFRA", why}, exit: true, then: thenBlock, tag: "INFRA", why: why, fix: &ready.Fix{Href: href, Label: label}}
 }
 
 // reported is the typed result a harness that exited 0 left: the verdict and, for could_not_finish, the cause, what is needed and the programs the environment lacks.
@@ -217,10 +223,7 @@ func capWords(report json.RawMessage) string {
 	}
 	w += "."
 	if s := strings.Join(strings.Fields(r.Summary), " "); s != "" {
-		if len(s) > 300 {
-			s = s[:300] + "..."
-		}
-		w += " Last statement: " + strings.TrimRight(s, ". ") + "."
+		w += " Last statement: " + strings.TrimRight(cut.Keep(s), ". ") + "."
 	}
 	return w + " Re-run continues it."
 }

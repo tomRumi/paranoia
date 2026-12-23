@@ -33,6 +33,7 @@ echo "$h0" | grep -q '/proc/[0-9]*/environ' && fail "control: the search matched
 echo "== P2.4 exit-code table on the fake (401, rate limit forever, cap)"
 runcc p2c oneshell 401; [ $RC = 11 ] && pass "401 from the provider -> exit 11" || fail "401 gave exit $RC"
 runcc p2d oneshell 429always; [ $RC = 12 ] && pass "429 forever -> exit 12" || fail "429 gave exit $RC"
+runcc p2f oneshell 404model; [ $RC = 13 ] && [ "$(jq -r .stop_reason $RUNS/p2f/outbox/result.json)" = model_not_found ] && pass "model unknown to the provider -> exit 13, stop_reason model_not_found" || fail "unknown model gave exit $RC, stop_reason $(jq -r .stop_reason $RUNS/p2f/outbox/result.json 2>/dev/null)"
 runcc p2e turns ok '{"max_turns":3}'; ls $RUNS/p2e/outbox/capped.json >/dev/null 2>&1 && [ $RC = 15 ] && pass "turn cap 3 -> final no-tools report, capped.json, exit 15" || fail "cap gave exit $RC"
 unset ANTHROPIC_API_KEY
 finish

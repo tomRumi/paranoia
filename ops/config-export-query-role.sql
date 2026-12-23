@@ -11,6 +11,7 @@
 --   ao.users           password_hash (argon2id), ntfy_topic (the owner's phone-push topic: whoever knows it can read and write it)
 --   ao.auth_sessions   the whole table (session token hashes)
 --   ao.first_run_tokens the whole table (first-run token hashes)
+--   ao.file_trash      the whole table (the queue of deleted sessions' files: nothing a reader asks about)
 --   ao.secret_refs     bao_path, bao_field (where a secret is in the vault)
 --   ao.mcp_servers     cred_path, cred_field (the vault location of a credential), url and command (free text an owner may paste a token into)
 --   ao.alerts          push_config (the push server and topic an alert went out with)
@@ -27,13 +28,13 @@ GRANT SELECT ON ao.actors, ao.agent_sessions, ao.agent_versions, ao.agents, ao.a
   ao.run_networks, ao.schedules, ao.schema_version, ao.settings, ao.skill_sources, ao.tool_calls, ao.workflow_bound_0704, ao.workflow_copy_0704, ao.workflow_versions, ao.workflows TO ao_query;
 GRANT SELECT (id, login, display_name, role, notify, disabled_at) ON ao.users TO ao_query;
 GRANT SELECT (id, name, last_used_at, last_used_by, connector_only, kind, label, created_by, removed_at) ON ao.secret_refs TO ao_query;
-GRANT SELECT (id, key, episode, cause, text, opened_at, resolved_at, resolved_by, resolve_note, acked_by, acked_at, pushed_at, attempts, next_try_at, push_error) ON ao.alerts TO ao_query;
+GRANT SELECT (id, key, episode, cause, text, opened_at, resolved_at, resolved_by, resolve_note, acked_by, acked_at, pushed_at, attempts, next_try_at, push_error, project_id) ON ao.alerts TO ao_query;
 GRANT SELECT (id, name, transport, rw_secret_ref_id, ro_secret_ref_id, ro_strategy, require_tools, last_check_at, last_check_ok, last_check_text, auth_scheme, user_secret_ref_id, probe,
   tools, all_runs, keeps, note, written_by, agent_id, project_id, last_check_class, last_check_detail, removed_at) ON ao.mcp_servers TO ao_query;
 GRANT SELECT (id, run_key, kind, project_id, card_id, chat_id, session_id, agent_id, node_id, stage_key, attempt, phase, status, fail_tag, reason, mode, agent_version_id,
   common_version_id, project_instr_ver_id, workflow_version_id, env_version_id, image_digest, harness_version_id, skills_commit, provider_id, model, effort, container_name,
   network_name, subnet_octet, slot_pool, socket_dir, exit_code, stop_reason, cancel_requested_at, log_offset, model_calls, input_tokens, output_tokens, cache_tokens, turns, result,
-  created_at, started_at, ended_at, role_hashes, goals_version_id, work_back_at, recall_status, recall_md, resolved_models, skill_commits, plan, received, research_marked, open_egress) ON ao.runs TO ao_query;
+  created_at, started_at, ended_at, role_hashes, goals_version_id, work_back_at, recall_status, recall_md, resolved_models, skill_commits, plan, received, research_marked, open_egress, log_deleted_at) ON ao.runs TO ao_query;
 
 -- Research text is not readable by ao_query (slice 10C): research() and the late-answer note, which both research-mark the deputy-owner's turn, are the only ways it reaches the
 -- deputy-owner. Rows, not columns, carry it, so it is closed by row-level security: a permissive policy keeps every row for every other role (the app, the broker, the export), and a

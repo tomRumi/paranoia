@@ -98,7 +98,7 @@ func (w *Watch) Once(ctx context.Context) {
 func (w *Watch) apply(ctx context.Context, cause string, s Signal) error {
 	if s.Firing {
 		w.clear[s.Key] = 0
-		return w.Alerts.Raise(ctx, s.Key, s.Text, cause)
+		return w.Alerts.Raise(ctx, 0, s.Key, s.Text, cause)
 	}
 	w.clear[s.Key]++
 	if w.clear[s.Key] < ClearRounds {

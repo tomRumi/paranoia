@@ -5,7 +5,7 @@
   "source":"mockup index.html:1537 (the diagonal cells are `td class=x`, with no button)"},
  {"id":"M3","text":"A card in Blocked may go back only to the stage it was blocked in, or to Backlog. It may not go to any other stage.",
   "source":"owner, via slices/1-state.md: 'Deviation from the mockup, on the owner's words: Blocked returns ONLY to the stage it came from (or Backlog)'; fix list item 4"},
- {"id":"M4","text":"A move forward to a later work stage needs the EXIT gates of the stage the card is leaving (the stage it was blocked in, for a card in Blocked; Backlog has no gates, so Backlog to Build or QA is allowed where the matrix has it) to have a CURRENT approval; a move to Done needs every gate with a rule (kind not 'none') from that stage through the last one before Done. A refusal names the gate; the card does not land at the gate. A card still has to pass the gates of the stages it works in: no way to Done without QA's gates (the invariant gate-needs-approval).",
+ {"id":"M4","text":"A move forward to a later work stage needs the EXIT gates of the stage the card is leaving (the stage it was blocked in, for a card in Blocked; Backlog has no gates, so Backlog to Build or QA is allowed where the matrix has it) to have a CURRENT approval; a move to Done needs every gate with a rule (kind not 'none') from that stage through the last one before Done. For any role but the owner every gate that lies before the target counts for every forward move, from the Backlog too (PAR-121). A refusal names the gate; the card does not land at the gate. A card still has to pass the gates of the stages it works in: no way to Done without QA's gates (the invariant gate-needs-approval).",
   "source":"design 4.9 move rows 'exit gates passed' (:1058-1061) and Done 'every gate on the way passed' (:1062), 4.4 'Gates still apply' (:1103); coordinator decision 2026-11-05 citing design :1281, :2495 and Appendix A (leaving a stage needs that stage's exit gates; Backlog has none); slices/1-state.md R6 (approvals are void when a card re-enters a stage)"},
  {"id":"M5","text":"A move to Blocked needs a reason in words; without one it is refused.",
   "source":"design 4.9 command table, 'move to Blocked ... reason required' (:1060)"},
@@ -30,5 +30,13 @@
  {"id":"M15","text":"decide with an option the question does not offer is refused (400); the card is unchanged.",
   "source":"design 4.9 'Engine Decisions in the MVP' (factory-app-design-2026-11-04.md:1298): the Inbox item has its options as buttons ('rounds exceeded: continue, stop')"},
  {"id":"M16","text":"A card that waits in front of Done for its acceptance criteria (waiting_gate at the Done node) has no work to send back: send_back there is refused. approve there makes the card look again: Done when every criterion has passed, else it waits again.",
-  "source":"owner ruling M2 (functional/state.md 'RULING M2 REVISED', 2026-11-14): the hold before Done is an owner wait like any other, one Inbox item, the waiting_gate state; Fable review 2026-11-14 M2 (docs/factory-app-review-fable-2026-11-14.md)"}
+  "source":"owner ruling M2 (functional/state.md 'RULING M2 REVISED', 2026-11-14): the hold before Done is an owner wait like any other, one Inbox item, the waiting_gate state; Fable review 2026-11-14 M2 (docs/factory-app-review-fable-2026-11-14.md)"},
+ {"id": "M17", "text": "A move or a re-run by any role but the owner needs a reason in words; without one it is refused.",
+  "source":"owner, 2026-12-23, card PAR-121 (acceptance lines A3 to A9: the deputy-owner starts and moves cards within the moves table, never past a gate, an open question or a restore, and never to Done)"},
+ {"id": "M18", "text": "While a question waits for the owner's answer (the agent's or the engine's) or a restore of the card's target is open, only the owner moves or re-runs the card.",
+  "source":"owner, 2026-12-23, card PAR-121 (acceptance lines A3 to A9: the deputy-owner starts and moves cards within the moves table, never past a gate, an open question or a restore, and never to Done)"},
+ {"id": "M19", "text": "Only the owner moves a card to Done, whatever the moves table says.",
+  "source":"owner, 2026-12-23, card PAR-121 (acceptance lines A3 to A9: the deputy-owner starts and moves cards within the moves table, never past a gate, an open question or a restore, and never to Done)"},
+ {"id": "M20", "text": "The deputy-owner moves and re-runs cards and does nothing else to them: it does not cancel a run.",
+  "source":"owner, 2026-12-23, card PAR-121 (acceptance lines A3 to A9: the deputy-owner starts and moves cards within the moves table, never past a gate, an open question or a restore, and never to Done)"}
 ]

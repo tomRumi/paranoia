@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,4 +28,9 @@ func (s settingsRepo) Lookup(ctx context.Context, name string) ([]byte, bool, er
 // Get reads the setting k on q (a pool or a transaction) by config.Get's rule: a missing row is k's default, a wrong type an error.
 func Get[T any](ctx context.Context, q DBTX, k config.Key[T]) (T, error) {
 	return config.Get(ctx, settingsRepo{q: q}, k)
+}
+
+// ToolCallLimit is config.ToolCallLimit on q.
+func ToolCallLimit(ctx context.Context, q DBTX) (time.Duration, error) {
+	return config.ToolCallLimit(ctx, settingsRepo{q: q})
 }

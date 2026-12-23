@@ -70,7 +70,7 @@ type alerts struct {
 	gone   []string
 }
 
-func (a *alerts) Raise(_ context.Context, key, text, cause string) error {
+func (a *alerts) Raise(_ context.Context, _ int64, key, text, cause string) error {
 	a.mu.Lock()
 	a.raised = append(a.raised, key+"|"+cause+"|"+text)
 	a.mu.Unlock()

@@ -334,6 +334,10 @@
     "build"
    ],
    [
+    "refine",
+    "done"
+   ],
+   [
     "blocked",
     "qa"
    ]

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 )
 
 // script runs ops/git/gitsync.sh itself (no helper container: pull and push touch only the bare repositories). The "host" here is a bare repository addressed by path; the product
@@ -169,5 +170,30 @@ func TestPullDoesNotFollowARedirectOfTheCodeHost(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("the redirect target got %d requests", n)
+	}
+}
+
+// The record of a card's changes is capped. A change over the cap is a shorter record that says so, never an error: the error kept a finished card Blocked after every take-back
+// (PAR-53, 214 KB). The cap counts bytes, so it may fall inside a letter: what comes back is still text the database takes.
+func TestTheRecordOfALargeChangeIsCutAndSaysSo(t *testing.T) {
+	dir := t.TempDir()
+	host := hostWithCard(t)
+	os.Rename(host, filepath.Join(dir, "p.git"))
+	w := t.TempDir()
+	git(t, w, "clone", "-q", "-b", "card/C-1", filepath.Join(dir, "p.git"), ".")
+	os.WriteFile(filepath.Join(w, "big.txt"), []byte(strings.Repeat(strings.Repeat("é", 40)+"\n", 20000)), 0o644) // 1.6 MB: more than a pipe holds
+	git(t, w, "add", "big.txt")
+	git(t, w, "commit", "-qm", "big")
+	git(t, w, "push", "-q", "origin", "card/C-1")
+	sc, _ := filepath.Abs("../../ops/git/gitsync.sh")
+	d, err := (&Store{Script: sc, Dir: dir}).Diff(context.Background(), "p", "C-1")
+	if err != nil {
+		t.Fatalf("a large change is an error: %v", err)
+	}
+	if !strings.Contains(d, "+++ b/big.txt") || len(d) < 199000 || len(d) > 200300 || !utf8.ValidString(d) {
+		t.Fatalf("the record is not the change's first 200000 bytes as text: %d bytes, valid %v", len(d), utf8.ValidString(d))
+	}
+	if !strings.HasSuffix(d, "[cut: this record holds the first 200000 bytes of the change; the branch holds all of it]") {
+		t.Fatalf("the record does not say that it is cut: %q", d[len(d)-120:])
 	}
 }

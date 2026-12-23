@@ -17,10 +17,13 @@ func TestTheFakeHarnessFindsTheFactoryToolsByTheHeadingRenderWrites(t *testing.T
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`grep -q '\^([^']+)' /inbox/ready\.md`).FindAllStringSubmatch(string(src), -1)
-	if len(m) != 1 {
-		t.Fatalf("the fake harness has %d ready.md heading checks, want 1: %v", len(m), m)
+	want := []string{render.FactoryHeading, render.DecisionHeading} // the second makes the fake hand in the owner's decision
+	if len(m) != len(want) {
+		t.Fatalf("the fake harness has %d ready.md heading checks, want %d: %v", len(m), len(want), m)
 	}
-	if !strings.HasPrefix(render.FactoryHeading, m[0][1]) || strings.TrimSpace(m[0][1]) == "" {
-		t.Errorf("the fake harness looks for %q at a line start; render writes %q", m[0][1], render.FactoryHeading)
+	for i, w := range want {
+		if !strings.HasPrefix(w, m[i][1]) || strings.TrimSpace(m[i][1]) == "" {
+			t.Errorf("the fake harness looks for %q at a line start; render writes %q", m[i][1], w)
+		}
 	}
 }

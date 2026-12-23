@@ -8,8 +8,8 @@ import (
 	"agent_orchestrator/pkg/engine/fakes"
 )
 
-// A graph the real software workflow cannot stand in for (ci/engine/graphs/gt-moves.json): three working stages with a gate in two of them, a moves table that lets a reviewer move
-// by hand from Refine or Build straight to Done, a back edge to a node INSIDE a stage, and a rework path that only a back edge leads to. Moves are editable in the GUI and the
+// A graph the real software workflow cannot stand in for (ci/engine/graphs/gt-moves.json): three working stages with a gate in two of them, a moves table that lets the owner and a reviewer move
+// by hand from Refine straight to Done, a back edge to a node INSIDE a stage, and a rework path that only a back edge leads to. Moves are editable in the GUI and the
 // validator allows all of this, so the engine's rules have to hold on it: the real graph has only one stage that leads to Done, and a back edge that always lands on a stage node.
 
 const movesGraph = "../graphs/gt-moves.json"
@@ -57,12 +57,16 @@ func TestAHandMoveToDoneFromAnEarlyStageNeedsEveryGateOnTheWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Settle()
-	_, err := w.Cmd(reviewer(w), contract.Command{Kind: "move", Card: id, ToStage: "done"})
+	_, err := w.Cmd(w.AsOwner(), contract.Command{Kind: "move", Card: id, ToStage: "done"})
 	if err == nil {
 		t.Fatalf("a card in Refine was moved to Done past two gates nobody passed: %s", w.View(id))
 	}
 	if !strings.Contains(err.Error(), "Build gate") {
 		t.Fatalf("the refusal must name the first gate that is not passed: %v", err)
+	}
+	// Done is the owner's, also where the table ticks it for another role (PAR-121)
+	if _, err := w.Cmd(reviewer(w), contract.Command{Kind: "move", Card: id, ToStage: "done", Reason: "looks finished"}); err == nil || !strings.Contains(err.Error(), "only the owner moves") {
+		t.Fatalf("a reviewer moved a card to Done, or was refused in other words: %v; %s", err, w.View(id))
 	}
 	if v := w.View(id); v.State == "done" {
 		t.Fatalf("%s", v)

@@ -49,3 +49,4 @@ skip pkg/memory TestProjectsOnARealHMS box: a real hms binary (AO_TEST_HMS_BIN; 
 skip pkg/seed TestSeedProjectsWithAConnectorUseTheirOwnSecretsOnly everywhere: the seed ships no project with a connector, so the test has nothing to check (it guards a future one)
 skip pkg/skills TestTakebackBringsTheBranchBackAndNeverMain box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
 skip web/screens/workflows TestCanvasSnapshot tool: not a test; it writes the canvas snapshots when WF_SNAPSHOT names a directory
+skip ci/engine/gate TestTwoApprovedCardsArePublishedOnARealForgejo external: a scratch Forgejo, made by ci/features/publish/queue-forgejo.sh

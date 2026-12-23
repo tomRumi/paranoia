@@ -166,3 +166,12 @@ func setPasswordTx(ctx context.Context, tx pgx.Tx, login, role, hash string) (in
 		ON CONFLICT (id) DO UPDATE SET password_hash=EXCLUDED.password_hash, disabled_at=NULL`, id, login, hash, role)
 	return id, err
 }
+
+// OwnerName is the login name a text for or about the owner uses, so that no sentence says I or you; "the owner" on a box that has none yet.
+func OwnerName(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) string {
+	name := "the owner"
+	q.QueryRow(ctx, `SELECT login FROM ao.users WHERE role='owner' AND disabled_at IS NULL ORDER BY id LIMIT 1`).Scan(&name)
+	return name
+}

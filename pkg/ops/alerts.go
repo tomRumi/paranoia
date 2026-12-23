@@ -43,7 +43,7 @@ func (a Alert) Open() bool { return a.ResolvedAt == nil }
 
 // Alerts is what other packages code against (the deputy-owner's checks raise through it).
 type Alerts interface {
-	Raise(ctx context.Context, key, text, cause string) error
+	Raise(ctx context.Context, project int64, key, text, cause string) error
 	Resolve(ctx context.Context, key string) error
 	List(ctx context.Context) ([]Alert, error)
 	Ack(ctx context.Context, id int64, who string) error
@@ -64,16 +64,28 @@ const (
 var ErrNoAlert = errors.New("no such alert")
 
 // Raise opens the key's next episode with text, unless the key is open already (then nothing changes, not even the text: the problem was stated once).
-func (s Store) Raise(ctx context.Context, key, text, cause string) error {
+// project is the project the problem belongs to (a card's: the card's project), 0 for the box: archiving or deleting the project closes its alerts, and none is opened for a
+// project that is archived or gone.
+func (s Store) Raise(ctx context.Context, project int64, key, text, cause string) error {
 	if key == "" || text == "" {
 		return fmt.Errorf("ops.Raise: a key and a text are required")
 	}
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		// ON CONFLICT DO NOTHING covers both unique rules: the open one (the key is open) and (key, episode) (two raises after a resolve computed the same next number).
 		var id int64
-		err := tx.QueryRow(ctx, `INSERT INTO ao.alerts(key, episode, cause, text)
-			SELECT $1, coalesce((SELECT max(episode) FROM ao.alerts WHERE key=$1),0)+1, $3, $2
-			ON CONFLICT DO NOTHING RETURNING id`, key, text, cause).Scan(&id)
+		if project != 0 {
+			// the lock holds an archive or delete off until this alert is committed (it then closes it), and makes a raise that comes during one wait and see the project archived
+			err := tx.QueryRow(ctx, `SELECT id FROM ao.projects WHERE id=$1 AND archived_at IS NULL FOR SHARE`, project).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+		err := tx.QueryRow(ctx, `INSERT INTO ao.alerts(key, episode, cause, text, project_id)
+			SELECT $1, coalesce((SELECT max(episode) FROM ao.alerts WHERE key=$1),0)+1, $3, $2, nullif($4::bigint, 0)
+			ON CONFLICT DO NOTHING RETURNING id`, key, text, cause, project).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

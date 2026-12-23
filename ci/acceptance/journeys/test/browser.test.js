@@ -53,9 +53,11 @@ function serve(withForm) {
       if (req.method === 'POST' && u.pathname === '/cards/JR-1/move') { state.stage = 'refinement'; res.writeHead(303, { location: '/card/JR-1' }); return res.end(); }
       if (req.method === 'POST' && u.pathname === '/cards/JR-1/gate' && state.refuse) return req.socket.destroy();   // no answer at all
       if (req.method === 'POST' && u.pathname === '/cards/JR-1/gate') { state.stage = state.stage === 'refinement' ? 'build' : 'done'; state.approved = (state.approved || 0) + 1; res.writeHead(303, { location: '/card/JR-1' }); return res.end(); }
-      if (u.pathname === '/urlrow') return send(200, page('<div style="width:200px;font:12px monospace;overflow-wrap:anywhere">main changes only by the merge http://127.0.0.1:3030/bot/repo/src/branch/card/A-1</div>'));
+      if (u.pathname === '/urlrow') return send(200, page('<div style="width:200px;font:13px monospace;overflow-wrap:anywhere">main changes only by the merge http://127.0.0.1:3030/bot/repo/src/branch/card/A-1</div>'));
       if (u.pathname === '/token') return send(200, page('<table style="width:160px;table-layout:fixed;border-collapse:collapse"><tr><td style="width:90px">Part</td><td style="width:70px;font:12px monospace;overflow-wrap:anywhere">add_criterion, edit_criterion</td></tr></table>'));
-      if (u.pathname === '/token-ok') return send(200, page('<table style="width:300px;table-layout:fixed;border-collapse:collapse"><tr><td style="width:300px;font:12px monospace;overflow-wrap:anywhere">add_criterion, edit_criterion</td></tr></table><p style="width:200px;overflow-wrap:anywhere;font:12px monospace">0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</p>'));
+      if (u.pathname === '/token-ok') return send(200, page('<table style="width:300px;table-layout:fixed;border-collapse:collapse"><tr><td style="width:300px;font:13px monospace;overflow-wrap:anywhere">add_criterion, edit_criterion</td></tr></table><p style="width:200px;overflow-wrap:anywhere;font:13px monospace">0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</p>'));
+      if (u.pathname === '/tiny') return send(200, page('<p style="font:12px sans-serif">small print</p>'));
+      if (u.pathname === '/faint') return send(200, page('<p style="color:#bbb;background:#fff">hard to see</p>'));
       if (u.pathname === '/refuse') return req.method === 'POST' ? send(422, page('<p>Refused: the repository cannot be read.</p>')) : send(200, page('<form method="post" action="/refuse"><button id="go">Save</button></form>'));
       if (u.pathname === '/badimg') return send(200, page('<p>x</p><img src="/nope.png" alt="">'));
       if (u.pathname === '/boom') return send(200, page('<p>x</p><script>console.error("boom")</script>'));
@@ -128,6 +130,10 @@ function serve(withForm) {
       expect('ux: results record that MAX_STATES stopped re-auditing it', audit.capped.map(k => [k.path, k.audited, k.skipped]), [['/churn', 6, 3]]);
       await c.go('/crushed'); await audit.check('crushed');
       expect('ux: the shared measure finds crushed text (t_overflow rules)', audit.findings().some(x => x.path === '/crushed' && /crushed text/.test(x.finding)), true);
+      await c.go('/tiny'); await audit.check('tiny');
+      await c.go('/faint'); await audit.check('faint');
+      expect('ux: 12 px text is a finding (readable.js), light and dark', ['light', 'dark'].map(s => audit.findings().some(x => x.path === '/tiny' && new RegExp(`${s}: .*under 13 px`).test(x.finding))), [true, true]);
+      expect('ux: weak contrast is a finding', audit.findings().some(x => x.path === '/faint' && /contrast|faint|:1/.test(x.finding)), true);
       await c.go('/token'); await audit.check('token');
       await c.go('/urlrow'); await audit.check('urlrow');
       expect('ux: a URL that wraps anywhere (app.css: a code-like value) is not crushed text', audit.findings().filter(x => x.path === '/urlrow' && /crushed/.test(x.finding)).map(x => x.finding.slice(0, 140)), []);

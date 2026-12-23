@@ -346,6 +346,10 @@ func TestRoleTextsAreSeededAndTheOwnersEditsStand(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.Exec(ctx, `UPDATE ao.agents SET current_version_id=$1 WHERE name='tester'`, tv)
+	// the architect is on "Latest Opus": the version the seed writes over it keeps that
+	if _, err := pool.Exec(ctx, `UPDATE ao.agent_versions SET model_family='opus' WHERE agent_id=(SELECT id FROM ao.agents WHERE name='architect')`); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ { // the real seed, twice: the second run changes nothing
 		if _, err := seed.Apply(ctx, pool, "../../seed", seed.Options{ProjectsDir: "../../ci/fixtures/projects", HarnessDir: t.TempDir(), ContractOK: true}); err != nil {
 			t.Fatal(err)
@@ -360,6 +364,10 @@ func TestRoleTextsAreSeededAndTheOwnersEditsStand(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT max(version) FROM ao.agent_versions v JOIN ao.agents a ON a.id=v.agent_id WHERE a.name='architect'`).Scan(&versions)
 	if versions != 2 {
 		t.Fatalf("the architect has %d versions: placeholder, then the role text once", versions)
+	}
+	var family string
+	if pool.QueryRow(ctx, `SELECT coalesce(v.model_family,'') FROM ao.agent_versions v JOIN ao.agents a ON a.current_version_id=v.id WHERE a.name='architect'`).Scan(&family); family != "opus" {
+		t.Fatalf("the new role text dropped the architect's Latest setting: %q", family)
 	}
 	if got := text("tester"); got != "MY OWN TESTER TEXT" {
 		t.Fatalf("the owner's saved tester text was replaced: %q", got)
@@ -781,6 +789,47 @@ func TestSeededProjectsOwnTheirEnv(t *testing.T) {
 	}
 	if e, v := n(`SELECT count(*) FROM ao.envs`), n(`SELECT count(*) FROM ao.env_versions`); e != envs || v != vers {
 		t.Errorf("a second seed changed the envs: %d -> %d envs, %d -> %d versions", envs, e, vers, v)
+	}
+}
+
+// A fresh install's system project has goals, so a run with no project (a chat) has something to work for. Only the making writes them: the owner's text, and goals the
+// owner cleared, survive a later seed.
+func TestTheSystemProjectStartsWithGoals(t *testing.T) {
+	ctx := context.Background()
+	pool, err := store.Open(ctx, dbtest.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	apply := func() (goals string, versions int) {
+		t.Helper()
+		if _, err := seed.Apply(ctx, pool, "../../seed", seed.Options{HarnessDir: t.TempDir(), ContractOK: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT p.goals, (SELECT count(*) FROM ao.goals_versions g WHERE g.project_id=p.id) FROM ao.projects p WHERE p.kind='system'`).Scan(&goals, &versions); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if g, v := apply(); strings.TrimSpace(g) == "" || v != 1 {
+		t.Fatalf("a fresh install: goals %q, %d versions, want text and 1", g, v)
+	}
+	for i, own := range []string{"the owner's own goals", ""} {
+		if _, err := pool.Exec(ctx, `UPDATE ao.projects SET goals=$1 WHERE kind='system'`, own); err != nil {
+			t.Fatal(err)
+		}
+		var before int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ao.goals_versions`).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		g, _ := apply()
+		var after int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ao.goals_versions`).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		if g != own || after != before {
+			t.Errorf("case %d: a second seed wrote over %q: goals %q, versions %d -> %d", i, own, g, before, after)
+		}
 	}
 }
 

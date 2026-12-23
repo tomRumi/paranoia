@@ -48,7 +48,7 @@ func (c *C) afterResearchSave(w http.ResponseWriter, r *http.Request, u *core.Us
 var afterTplText = strings.Join([]string{
 	`{{define "after_research"}}<div class="mt-4" id="after-research"><h2 class="h6 mb-1">Allowed after research without confirmation</h2>`,
 	`<p class="small text-body-secondary mb-2">Once the deputy-owner has received a research answer in a chat session, every later turn of that session is research-marked, until New session. `,
-	`In a marked turn the actions below wait for your Do it in the thread, unless you allow them here. Its comments, proposals, checks, alert acks and Backlog triage stay free. `,
+	`In a marked turn the actions below wait for your Do it in the thread, unless you allow them here; a card move always waits. Its comments, proposals, checks, alert acks and Backlog triage stay free. `,
 	`A switch here never widens the delegation above: an action of a class that is off stays refused.</p>`,
 	`<div class="table-responsive"><table class="table align-middle stk" id="after-switches"><thead><tr><th scope="col">After research</th><th scope="col">What waits for Do it</th>`,
 	`<th scope="col">State</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead><tbody>`,

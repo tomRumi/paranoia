@@ -42,7 +42,7 @@ func TestCreateCardNamesAnotherProjectOnlyWithTheRight(t *testing.T) {
 	}
 
 	out, isErr := createIn(t, w, map[string]any{"title": "Elsewhere", "project": "second"})
-	if !isErr || !strings.Contains(out, "Create cards in any project is off for engineer") || !strings.Contains(out, "Config page (Agents, engineer, Config)") {
+	if !isErr || !strings.Contains(out, "Create cards in any project is off for engineer") || !strings.Contains(out, "Settings tab (Agents, engineer, Settings)") {
 		t.Fatalf("another project without the right: %v %q, want the refusal naming the row and where it is set", isErr, out)
 	}
 	if n := inSecond(); n != "0" {

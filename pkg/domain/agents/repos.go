@@ -42,6 +42,8 @@ type AgentRepo interface {
 	ProviderByID(ctx context.Context, id int64) (Provider, bool, error)
 	// EnabledProviders are the enabled providers by name.
 	EnabledProviders(ctx context.Context) ([]Provider, error)
+	// ChatEnv is the name of the environment every chat session runs in (pkg/chat Runner.Env), empty when there is none.
+	ChatEnv(ctx context.Context) (string, error)
 	// EnabledModels is the one list of models a provider gives an agent, sorted.
 	EnabledModels(ctx context.Context, provider string) ([]string, error)
 	// ModelOwners names, comma separated, the providers that list the model; "" = none.

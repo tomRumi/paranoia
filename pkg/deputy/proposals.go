@@ -26,7 +26,7 @@ const HeldWords = "proposed; waiting for the owner. Nothing was done. The owner 
 type Proposal struct {
 	ID, ChatID, RunID int64
 	Source            string
-	Name, Tool        string // deputy: the tool in Name; toolserver: the server in Name and its tool in Tool
+	Name, Tool        string // deputy: the tool in Name, and in Tool the words of what a widening change would allow; toolserver: the server in Name and its tool in Tool
 	Args              json.RawMessage
 	Status, Result    string
 	At                time.Time
@@ -37,6 +37,8 @@ func (p Proposal) Full() string {
 	what := p.Name
 	if p.Source == SourceToolServer {
 		what = p.Name + " / " + p.Tool
+	} else if p.Tool != "" {
+		what = p.Tool + "\n\n" + p.Name
 	}
 	var buf bytes.Buffer
 	if json.Indent(&buf, p.Args, "", "  ") != nil {
@@ -56,6 +58,9 @@ func (p Proposal) Line() string {
 	if len(a) > 600 {
 		a = a[:600] + "..."
 	}
+	if p.Source == SourceDeputy && p.Tool != "" {
+		what = p.Tool + " " + what
+	}
 	return what + " " + a
 }
 
@@ -66,13 +71,14 @@ type Proposals struct {
 	Exec func(ctx context.Context, p Proposal) (string, error)
 }
 
-// Propose stores one held write of the run's chat and returns its id. Only a run whose writes are held proposes: open egress (an attended turn), or research-marked (slice 10C).
+// Propose stores one held write of the run's chat and returns its id. Only a run whose writes are held proposes: open egress (an attended turn), or research-marked (slice 10C); a
+// change that widens the deputy-owner's rights (its words in tool) is held in any chat run.
 func (s *Proposals) Propose(ctx context.Context, runID int64, source, name, tool string, args json.RawMessage) (int64, error) {
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
 	var id int64
-	err := s.DB.QueryRow(ctx, `INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args) SELECT r.chat_id, r.id, $2, $3, $4, $5::jsonb FROM ao.runs r WHERE r.id=$1 AND (r.open_egress OR r.research_marked) AND r.chat_id IS NOT NULL RETURNING id`,
+	err := s.DB.QueryRow(ctx, `INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args) SELECT r.chat_id, r.id, $2, $3, $4, $5::jsonb FROM ao.runs r WHERE r.id=$1 AND (r.open_egress OR r.research_marked OR ($2='deputy' AND $4<>'')) AND r.chat_id IS NOT NULL RETURNING id`,
 		runID, source, name, tool, string(args)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("run R-%d has no open egress, no research mark or no chat: nothing to propose", runID)
@@ -104,13 +110,28 @@ func (s *Proposals) Pending(ctx context.Context, chatID int64) ([]Proposal, erro
 func (s *Proposals) claim(ctx context.Context, id, chatID, by int64, to string) (Proposal, error) {
 	var p Proposal
 	var a []byte
-	err := s.DB.QueryRow(ctx, `UPDATE ao.proposals SET status=$4, decided_by=$3, decided_at=now() WHERE id=$1 AND chat_id=$2 AND status='pending'
+	gone := fmt.Errorf("this proposal is already decided, or is not in this session")
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback(ctx)
+	// the session's row is locked as pkg/chat locks it, so a session is never deleted under a write being carried out
+	var chat int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM ao.chats WHERE id=$1 FOR NO KEY UPDATE`, chatID).Scan(&chat); errors.Is(err, pgx.ErrNoRows) {
+		return p, gone
+	} else if err != nil {
+		return p, err
+	}
+	err = tx.QueryRow(ctx, `UPDATE ao.proposals SET status=$4, decided_by=$3, decided_at=now() WHERE id=$1 AND chat_id=$2 AND status='pending'
 		RETURNING id, chat_id, run_id, source, name, tool, args, status, result, created_at`, id, chatID, by, to).Scan(&p.ID, &p.ChatID, &p.RunID, &p.Source, &p.Name, &p.Tool, &a, &p.Status, &p.Result, &p.At)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return p, fmt.Errorf("this proposal is already decided, or is not in this chat")
+		return p, gone
+	} else if err != nil {
+		return p, err
 	}
 	p.Args = a
-	return p, err
+	return p, tx.Commit(ctx)
 }
 
 // DoIt runs a pending proposal as the deputy-owner, confirmed by the owner `by`: the history says so under the owner's name, the action itself is recorded by its own service under the

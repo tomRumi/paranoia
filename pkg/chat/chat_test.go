@@ -34,6 +34,7 @@ type fake struct {
 	removed []string
 	inv     []contract.ContainerInfo
 	answer  string
+	exit    int       // the exit code the container ends with
 	report  string    // the harness's result.json the exited container reports ("" = none)
 	got     string    // the harness's /outbox/received.json the exited container reports ("" = none)
 	vols    *fakeVols // the scratch volumes a run with ScratchVolume has (nil: none are kept)
@@ -76,7 +77,7 @@ func (f *fake) Start(_ context.Context, sp contract.WakeSpec) error {
 }
 
 func (f *fake) Inspect(_ context.Context, name string) (contract.ContainerState, error) {
-	st := contract.ContainerState{Exists: true, Status: "exited"}
+	st := contract.ContainerState{Exists: true, Status: "exited", ExitCode: f.exit}
 	if f.got != "" {
 		st.Received = json.RawMessage(f.got)
 	}
@@ -85,6 +86,8 @@ func (f *fake) Inspect(_ context.Context, name string) (contract.ContainerState,
 	}
 	return st, nil
 }
+
+func (f *fake) Stop(context.Context, string, time.Duration) error { return nil }
 
 func (f *fake) Remove(_ context.Context, name string) error {
 	f.mu.Lock()
@@ -501,5 +504,38 @@ func TestAgentsAreReadFromTheDatabaseAndAUserHasManySessions(t *testing.T) {
 		if err := cs.Owns(ctx, c.id, c.agent, c.by, "owner"); !errors.Is(err, chat.ErrNotYours) {
 			t.Errorf("%s: %v, want ErrNotYours", name, err)
 		}
+	}
+}
+
+// A message sent beside a page: the turn reads what the app says of the page in front of the owner's words, the stored body stays the owner's, and a message without a page is told as it is.
+func TestAMessageSentBesideAPageTellsTheTurnWhichPage(t *testing.T) {
+	ctx := context.Background()
+	pool := site(t)
+	f := &fake{runDir: t.TempDir(), rd: &render.Renderer{Pool: pool}, answer: "ok"}
+	cs := &chat.Chats{R: &chat.Runner{DB: pool, L: f, RunDir: f.runDir, Instance: "t-chat", Poll: 10 * time.Millisecond}}
+	var owner int64
+	pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='system'`).Scan(&owner)
+	id, err := cs.Open(ctx, "deputy-owner", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := &chat.PageRef{Path: "/decisions", Title: "Decisions", Told: "[page /decisions]\n\n"}
+	if _, _, err := cs.SendFrom(ctx, id, owner, "p1", "What is this?", page); err != nil {
+		t.Fatal(err)
+	}
+	cs.Wait()
+	if _, _, err := cs.Send(ctx, id, owner, "p2", "And now?"); err != nil {
+		t.Fatal(err)
+	}
+	cs.Wait()
+	if len(f.msgs) != 2 || f.msgs[0] != "[page /decisions]\n\nWhat is this?" || f.msgs[1] != "And now?" {
+		t.Fatalf("the agent was told %q", f.msgs)
+	}
+	ms, err := cs.Messages(ctx, id)
+	if err != nil || len(ms) != 4 {
+		t.Fatalf("thread %+v %v", ms, err)
+	}
+	if ms[0].Body != "What is this?" || ms[0].Page == nil || ms[0].Page.Path != "/decisions" || ms[0].Page.Told != "" || ms[2].Page != nil {
+		t.Errorf("stored %+v and %+v", ms[0], ms[2])
 	}
 }

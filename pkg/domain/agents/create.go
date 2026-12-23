@@ -39,4 +39,7 @@ type Summary struct {
 	Name, RoleSummary, MoveRole string
 	Provider, Model, Harness    string
 	Version                     int
+	ModelFamily                 string // "" or the family of a "Latest" choice; Model is then the id a run would take now
+	Label                       string // the model as a page shows it (ModelLabel)
+	TokenExposed                bool   // the owner accepted that its sign-in token is exposed, and its provider puts one into the container
 }

@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/domain/integrations"
@@ -17,7 +18,7 @@ const (
 type nameIn struct{ Name string }
 
 func integrationActions(s Services) []Action {
-	return append(append(providerActions(s), append(toolServerActions(s), skillSourceActions(s)...)...), memoryActions(s)...)
+	return append(append(providerActions(s), append(toolServerActions(s), append(skillSourceActions(s), skillActions(s)...)...)...), memoryActions(s)...)
 }
 
 // memoryActions attach the memory service harness-memory (hms), a product of its own that Paranoia works without (owner, 2026-12-17): the deputy-owner suggests it and connects it
@@ -149,6 +150,60 @@ func toolServerActions(s Services) []Action {
 				}
 			}),
 	}
+}
+
+// skillActions read the skills of every source and save one of the local source. A read aims at the skills as a whole; a save aims at the one it names, which the policy judges.
+func skillActions(s Services) []Action {
+	const c = classInt
+	all := Target{Kind: KindSetting, Name: "skills"}
+	return []Action{
+		read("skills_list", c, "skillsources.List", "List the skill sources and every skill in them with its description. A skill is named as an agent's or a project's list holds it: <skill> for local, <source>/<skill> for another source.", `{"type":"object","properties":{}}`,
+			func(struct{}) (Target, runFn) {
+				return all, func(ctx context.Context, _ contract.ActorID) (Done, error) {
+					ls, err := s.SkillSources.List(ctx)
+					if err != nil {
+						return Done{}, err
+					}
+					var out []listedSource
+					for _, l := range ls {
+						src := listedSource{Source: l.Source.Name, EveryRunGetsAll: l.Source.AllSkills, Unread: l.Words}
+						for _, k := range l.Skills {
+							src.Skills = append(src.Skills, listedSkill{k.Qualified(), k.Description})
+						}
+						out = append(out, src)
+					}
+					return Done{Summary: fmt.Sprintf("%d skill source(s)", len(out)), Result: out, Path: "/integrations/skills"}, nil
+				}
+			}),
+		read("skills_get", c, "skillsources.Skill", "Read one skill's SKILL.md; name it as skills_list does.", schemaName,
+			func(in nameIn) (Target, runFn) {
+				return all, func(ctx context.Context, _ contract.ActorID) (Done, error) {
+					source, name, named := strings.Cut(in.Name, "/")
+					if !named {
+						source, name = integrations.LocalSource, in.Name
+					}
+					k, text, err := s.SkillSources.Skill(ctx, source, name)
+					return Done{Summary: "skill " + in.Name, Result: map[string]string{"name": k.Qualified(), "description": k.Description, "SKILL.md": text}}, err
+				}
+			}),
+		act("skills_save", c, "skills.Save", "Write a skill of the local source: a new one (name in lower-case letters, digits and hyphens) or a new version of one that is there, which it replaces (read it with skills_get first). text is the whole SKILL.md, with a description line in its front matter (a new skill without one is refused). A skill the deputy-owner is given itself is refused. Saving a skill gives it to no agent: add it to the agent's or the project's skills.",
+			`{"type":"object","properties":{"name":{"type":"string"},"text":{"type":"string"}},"required":["name","text"]}`,
+			func(in struct{ Name, Text string }) (Target, runFn) {
+				return Target{Kind: KindSkill, Name: in.Name}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+					a, err := s.Skills.Save(ctx, int64(by), DeputyAgent, in.Name, in.Text, svc.SkillNewOrEdit)
+					return Done{Summary: fmt.Sprintf("saved skill %s (version %d)", in.Name, a.Version), Path: "/skills/" + in.Name}, err
+				}
+			}),
+	}
+}
+
+type listedSkill struct{ Name, Description string }
+
+type listedSource struct {
+	Source          string
+	EveryRunGetsAll bool
+	Skills          []listedSkill
+	Unread          string `json:",omitempty"`
 }
 
 func skillSourceActions(s Services) []Action {

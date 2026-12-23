@@ -3,7 +3,7 @@
 # (ci/features/features.py: it prints the steps in $T/steps) and for ci/chain.sh (runs each step with bash, writes the done file, stops at the first red). The fixture holds one passing gate.
 #   red    an unformatted .go file       -> exit 1, "RED gofmt", the suites named as skipped
 #   red    a gate script that exits 1    -> exit 1, "RED ci/gates/bad.sh"
-#   red    a selected step that exits 1  -> exit 1, "RED fast", its failing tests' names and output (also when passing packages follow them), its log tail, the step after it not run
+#   red    a selected step that exits 1  -> exit 1, "RED fast", its failing tests' names and output (also when passing packages follow them; a browser test's FAIL line too), its log tail, the step after it not run
 #   green  a clean tree                  -> exit 0, "all gates green"; with steps selected, they are named; with none, "no suite selected"
 # The last part is features.py itself, on synthetic file lists in the real tree (what a change selects).
 # After every run, red or green, nothing the script made is left in its TMPDIR (logs, clones, the job's Go cache: owner rule 2026-11-23), the gates ran on the job's own Go cache (AO_JOB_GOCACHE,
@@ -47,6 +47,10 @@ printf '# 1 files changed: fast\nfast|60|pass|printf "%%s\\n" "--- FAIL: TestHid
 want "a red step's failing test name is printed" 1 '^--- FAIL: TestHidden'
 want "a red step's failing test output is printed" 1 'HIDDEN-REASON'
 want "a red step's failing package line is printed" 1 'FAIL.*fixture/pkg/ops'
+# a browser test's own FAIL line, far above the tail, is printed too, and only that line (2026-12-23: three pages too wide, and the log showed 40 passes)
+printf '# 1 files changed: cards-ui\ncards-ui|60|pass|echo "      FAIL  390px /health: HIDDEN-PAGE"; seq 1 60 | sed "s/^/      PASS  page /"; exit 1\n' > "$T/steps"
+want "a browser test's failing line is printed" 1 '^      FAIL  390px /health: HIDDEN-PAGE'
+[ "$(run | grep -c 'PASS  page 1$')" = 0 ] || { echo "FAIL merge-gates-selftest: the passes after a browser test's failing line are printed with it"; exit 1; }
 printf '# 1 files changed: odd\nodd|60|weird|true\n' > "$T/steps"
 want "a step with a bad expect field (BAD-STEPFILE) is red" 1 '^RED odd '
 printf '# 1 files changed: lost\nlost|60|pass|true\n' > "$T/steps"

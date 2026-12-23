@@ -99,7 +99,7 @@ func TestAnOwnerGateHasApproveOnTheCardPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	pg := get(t, c, base+"/card/"+key)
-	if !strings.Contains(pg, `id="gate-approve"`) || !strings.Contains(pg, fmt.Sprintf(`name="item" value="%d"`, item)) {
+	if !strings.Contains(pg, `id="gate-approve-`) || !strings.Contains(pg, fmt.Sprintf(`name="item" value="%d"`, item)) {
 		t.Errorf("the gate that waits on the owner has no Approve on the card:\n%s", pg)
 	}
 }

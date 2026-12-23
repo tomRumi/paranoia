@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/ready"
 )
@@ -291,7 +292,7 @@ func (e *eng) readyCall(l *launching) *call {
 			switch {
 			case err != nil:
 				l.found = &ready.Report{}
-				l.found.Add(ready.Problem{Code: "check_failed", Class: ready.Environment, Text: "The readiness check could not be run (" + firstLine(err.Error()) + "). It is asked again by itself."})
+				l.found.Add(ready.Problem{Code: "check_failed", Class: ready.Environment, Text: "The readiness check could not be run (" + cut.Keep(err.Error()) + "). It is asked again by itself."})
 			case len(rep.Problems) > 0:
 				l.found = &rep
 			case !rep.Ready:
@@ -393,8 +394,12 @@ func (e *eng) notReadyInARow(x Tx, c *card, run int64) int {
 // recordFix records the page that fixes a stop with the block (block clears the one before it): the one link the card, its board tile and the run page share. No finding names one: none.
 func (e *eng) recordFix(x Tx, c *card, rep ready.Report) {
 	if fix := rep.FixOf(); fix != nil {
-		x.X(`UPDATE ao.cards SET blocked_fix=jsonb_build_object('href',$2::text,'label',$3::text) WHERE id=$1`, c.ID, fix.Href, fix.Label)
+		e.blockedFix(x, c, *fix)
 	}
+}
+
+func (e *eng) blockedFix(x Tx, c *card, fix ready.Fix) {
+	x.X(`UPDATE ao.cards SET blocked_fix=jsonb_build_object('href',$2::text,'label',$3::text) WHERE id=$1`, c.ID, fix.Href, fix.Label)
 }
 
 // notReadyStreak is notReadyInARow and how old its first run is.

@@ -8,8 +8,11 @@
 #   gitsync.sh takeback <bare> <work> <image> <branch>  AFTER an rw wake: in a helper (<work> read-only) bundle <branch>; then, here, fetch THAT ONE ref from the bundle into the bare repository
 #                                                    (a bundle is data: no hook runs, objects are checked, nothing else in it is taken). Work that is NOT on <branch> (uncommitted or untracked files, commits on another branch, an unreadable /work)
 #                                                    is an error, exit 7, in words: the run's work is not taken back, and the engine blocks the card with that sentence.
-#   gitsync.sh diff <bare> <branch>                  what <branch> changes against main, read from the bare repository only (no agent tree, no external diff or text conversion; output capped at 200000 bytes).
+#   gitsync.sh diff <bare> <branch>                  what <branch> changes against main, read from the bare repository only (no agent tree, no external diff or text conversion; output capped at 200000 bytes, and then its last line says so).
 #                                                    With no such branch yet, nothing: the card has changed no file. The product's own record of the changed files (design 6.6 evidence kind files).
+#   gitsync.sh update <bare> <branch>                before the code host's CI is read, and before a publish: main brought into <branch>, on the bare repository only (git merge-tree: no tree
+#                                                    on disk). Prints the branch's head; nothing when the branch is missing or holds nothing beyond main. A conflict: exit 3, "CONFLICT" and then
+#                                                    one file per line, and the branch stays as it was.
 #   gitsync.sh has <bare> <rev>                      exit 0 when the bare repository holds the commit <rev> (the product asks before it goes to the code host for it).
 #   gitsync.sh snapshot <bare> <work> <image> [<rev>]  an agent's /work with no card (a chat, a check): in a helper, clone the repository into <work> if it is empty and put the tree at <rev> (a full
 #                                                    commit id), with no <rev> at main, as a detached head. The tree is reset every time (nothing in it is kept, nothing is ever taken back). A <rev> the repository does not hold: exit 10.
@@ -19,6 +22,11 @@
 #   gitsync.sh pull <bare> <url> <branch> [<base>]   BEFORE prepare: make <bare> if missing; main from the host's <base> (default main; the host is main's one source); the host's <branch>, when it has one, brought
 #                                                    into <bare> if it is ahead (a <bare> that is ahead keeps its commits: the next push sends them). Both moved on: exit 8, in words. An empty <branch>: main only.
 #   gitsync.sh push <bare> <url> <branch> [<base>]   AFTER takeback: <branch> to the host, never forced (a host that moved on refuses it, in git's words).
+# A push the host refused leaves the box's branch kept under refs/unpushed/ (this box only, never pushed):
+#   gitsync.sh keep <bare> <branch> <ref>           <ref> := what <branch> holds
+#   gitsync.sh setaside <bare> <branch> <ref>       drop <branch> while it is exactly what <ref> keeps, so the next pull takes the host's
+#   gitsync.sh kept <bare>                          the kept refs
+#   gitsync.sh forget <bare> <ref>                  drop one kept ref (its card is Done)
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 G() { git -c http.followRedirects=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.file.allow=always -c transfer.fsckObjects=true "$@"; }
@@ -34,7 +42,7 @@ helper() { # <podman run arguments after the flags: mounts, -e, the image, the c
 # a helper image that is not on this box is exit 9 (prepare and takeback), said in words before podman is asked to start it: podman would try to pull a localhost image and fail on the network
 needimage() { podman image exists "$1" || { echo "the image $1 is not built on this box" >&2; exit 9; }; }
 mkbare() { [ -d "$1" ] || { mkdir -p "$1"; G init -q --bare -b main "$1"; G --git-dir="$1" config core.hooksPath /dev/null; G --git-dir="$1" config transfer.fsckObjects true; }; }
-cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|has|diff|pull|push ...}; shift
+cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
 case $cmd in
 init)
   bare=$1; src=${2:-}
@@ -94,6 +102,23 @@ takeback)
     fi
     git bundle create /out/x.bundle "refs/heads/$B" >/dev/null 2>/out/err || { echo "cannot bundle $B: $(tr "\n" " " </out/err)" >&2; exit 6; }'
   G --git-dir="$bare" fetch -q "$out/x.bundle" "refs/heads/$branch:refs/heads/$branch"; echo "$branch" ;;
+update)
+  bare=$1; branch=$2
+  h=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch^{commit}") || exit 0
+  m=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/main^{commit}")
+  if G --git-dir="$bare" merge-base --is-ancestor "$h" "$m"; then exit 0; fi   # nothing beyond main
+  # printed: the head, and after it the commit of main that this update brought in, if it did
+  if G --git-dir="$bare" merge-base --is-ancestor "$m" "$h"; then
+    b=""   # our own merge at the tip (its push may have failed last time) is still said
+    if [ "$(G --git-dir="$bare" log -1 --format='%ce %s' "$h")" = "paranoia@localhost Merge main into $branch" ]; then b=$(G --git-dir="$bare" rev-parse -q --verify "$h^2") || b=""; fi
+    echo "$h $b"; exit 0
+  fi
+  rc=0; out=$(G --git-dir="$bare" merge-tree --write-tree --name-only --no-messages "$h" "$m") || rc=$?
+  if [ "$rc" = 1 ]; then echo CONFLICT; printf '%s\n' "$out" | tail -n +2; exit 3; fi
+  [ "$rc" = 0 ] || exit "$rc"
+  c=$(G --git-dir="$bare" -c user.name=agent_orchestrator -c user.email=paranoia@localhost commit-tree "$out" -p "$h" -p "$m" -m "Merge main into $branch")
+  G --git-dir="$bare" update-ref "refs/heads/$branch" "$c" "$h"
+  echo "$c $m" ;;
 has)
   [[ $2 =~ ^[0-9a-f]{7,40}$ ]] || exit 1
   G --git-dir="$1" cat-file -e "$2^{commit}" 2>/dev/null ;;
@@ -110,7 +135,10 @@ snapshot)
 diff)
   bare=$1; branch=$2
   G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1 || exit 0
-  G --git-dir="$bare" diff --no-ext-diff --no-textconv --no-color --binary "refs/heads/main...refs/heads/$branch" | head -c 200000 ;;
+  G --git-dir="$bare" diff --no-ext-diff --no-textconv --no-color --binary "refs/heads/main...refs/heads/$branch" | {
+    # the rest is read too: git must not meet a closed pipe, which pipefail makes a failure of the whole record
+    head -c 200000; more=$(head -c 1 | wc -c); cat >/dev/null
+    [ "$more" -eq 0 ] || printf '\n[cut: this record holds the first 200000 bytes of the change; the branch holds all of it]\n'; } ;;
 pull)
   bare=$1; url=$2; branch=$3; base=${4:-main}; mkbare "$bare"
   G --git-dir="$bare" fetch -q --no-tags "$url" "+refs/heads/$base:refs/heads/main"   # the host's base branch is main here
@@ -129,5 +157,14 @@ pull)
 push)
   bare=$1; url=$2; branch=$3
   G --git-dir="$bare" push -q --no-verify "$url" "refs/heads/$branch:refs/heads/$branch"; echo "$branch" ;;
+keep)     # <bare> <branch> <ref>: remember in <ref> what <branch> holds (the host refused its push)
+  G --git-dir="$1" update-ref "$3" "refs/heads/$2" ;;
+setaside) # <bare> <branch> <ref>: drop <branch> only while it is still what <ref> keeps
+  G --git-dir="$1" update-ref -d "refs/heads/$2" "$3" ;;
+kept)     # <bare>
+  G --git-dir="$1" for-each-ref --format='%(refname)' refs/unpushed ;;
+forget)   # <bare> <ref>: nothing outside refs/unpushed/
+  [[ $2 == refs/unpushed/* ]] || { echo "$2 is not a kept ref" >&2; exit 2; }
+  G --git-dir="$1" update-ref -d "$2" ;;
 *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac

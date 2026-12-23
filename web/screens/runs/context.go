@@ -201,6 +201,18 @@ func (r *R) sizeOf(f *runFacts, path string) string {
 	return ""
 }
 
+// wholeFiles are the inbox files the lines of history.md and delta.md name (pkg/render whole.go).
+func (r *R) wholeFiles(f *runFacts) []string {
+	var out []string
+	for _, kind := range []string{"report-*", "run-*", "history-*", "criterion-*"} {
+		found, _ := filepath.Glob(filepath.Join(r.RunDir, f.container, "inbox", kind+".md"))
+		for _, p := range found {
+			out = append(out, "/inbox/"+filepath.Base(p))
+		}
+	}
+	return out
+}
+
 // contextSources is the run's context rows, in load order.
 func (r *R) contextSources(ctx context.Context, id int64) ([]sourceRow, error) {
 	f, err := r.facts(ctx, id)
@@ -221,7 +233,7 @@ func (r *R) contextSources(ctx context.Context, id int64) ([]sourceRow, error) {
 	part("Common rules", f.common, f.commonV, "/agents/common")
 	part("Agent instructions ("+f.agent+")", f.mine, f.agentV, "/agents/"+f.agent+"/instructions")
 	part("Project instructions", f.project, f.projectV, "/projects/"+f.slug+"/instructions")
-	for _, p := range []string{"/inbox/ready.md", "/inbox/history.md", "/inbox/delta.md"} {
+	for _, p := range append([]string{"/inbox/ready.md", "/inbox/history.md", "/inbox/delta.md"}, r.wholeFiles(f)...) {
 		if s := r.sizeOf(f, p); s != "" {
 			out = append(out, sourceRow{Path: p, Owner: "AO", Size: s, Note: "written for this run"})
 		}

@@ -54,7 +54,7 @@ func (c *Collector) Run(ctx context.Context) {
 
 // Once makes one pass over the runs that have lines to collect.
 func (c *Collector) Once(ctx context.Context) {
-	rows, err := c.DB.Query(ctx, `SELECT id, container_name, log_offset FROM ao.runs WHERE status IN ('starting','running') OR ended_at > now() - $1::interval ORDER BY id DESC LIMIT $2`, grace.String(), perPass)
+	rows, err := c.DB.Query(ctx, `SELECT id, container_name, log_offset FROM ao.runs WHERE log_deleted_at IS NULL AND (status IN ('starting','running') OR ended_at > now() - $1::interval) ORDER BY id DESC LIMIT $2`, grace.String(), perPass)
 	if err != nil {
 		return
 	}
@@ -82,23 +82,48 @@ func (c *Collector) collect(ctx context.Context, id int64, name string, off int6
 		return
 	}
 	defer tree.Close()
-	b, err := tree.ReadAt("events.jsonl", off, chunk)
-	if err != nil || len(b) == 0 {
+	// One byte before the offset says whether this read starts inside a line: the offset always follows a newline, except after a line longer than one read, whose head is already a row.
+	start, extra := off, int64(0)
+	if off > 0 {
+		start, extra = off-1, 1
+	}
+	b, err := tree.ReadAt("events.jsonl", start, int64(chunk)+extra)
+	if err != nil || int64(len(b)) <= extra {
 		return
 	}
-	end := strings.LastIndexByte(string(b), '\n')
-	if end < 0 {
-		return // no whole line yet
+	var skipped int64 // bytes of the rest of a long line, which have no row
+	if extra == 1 && b[0] != '\n' {
+		i := strings.IndexByte(string(b[1:]), '\n')
+		if i < 0 {
+			i = len(b) - 1 // all of it is the long line's rest; its newline is still to come
+		} else {
+			i++ // the newline itself
+		}
+		skipped, b = int64(i), b[1+i:]
+	} else {
+		b = b[extra:]
 	}
-	b = b[:end]
-	consumed := int64(end + 1)
+	consumed := skipped
+	if end := strings.LastIndexByte(string(b), '\n'); end >= 0 {
+		consumed += int64(end + 1)
+		b = b[:end]
+	} else if len(b) == chunk {
+		consumed += int64(len(b)) // a line longer than one read: its start is one row (parse cuts it), its rest is skipped above on the next passes
+	} else {
+		b = nil // no whole line yet
+		if consumed == 0 {
+			return
+		}
+	}
 	tx, err := c.DB.Begin(ctx)
 	if err != nil {
 		return
 	}
 	defer tx.Rollback(ctx)
 	var cur int64
-	if tx.QueryRow(ctx, `SELECT log_offset FROM ao.runs WHERE id=$1 FOR UPDATE`, id).Scan(&cur) != nil || cur != off {
+	var gone bool
+	// the mark is read under the row lock: a session deleted since the list above was read takes no line more
+	if tx.QueryRow(ctx, `SELECT log_offset, log_deleted_at IS NOT NULL FROM ao.runs WHERE id=$1 FOR UPDATE`, id).Scan(&cur, &gone) != nil || gone || cur != off {
 		return // another pass moved on
 	}
 	var seq int64

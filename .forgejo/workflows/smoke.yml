@@ -1,4 +1,4 @@
-# Smoke check on every push: vet and build in the pinned Go image, offline (vendored modules, no proxy, no toolchain download).
+# Smoke check on every push (and, on a card's branch, the quick check below): vet and build in the pinned Go image, offline (vendored modules, no proxy, no toolchain download).
 # Plain git instead of actions/checkout, which needs node. The job token reaches git through its environment, not argv.
 name: smoke
 on: push
@@ -9,7 +9,7 @@ jobs:
   vet-build:
     runs-on: docker
     container:
-      image: docker.io/library/golang@sha256:fd9a91f0ece5664556f4851d06dce5e5b505a71166dffd385a03ba9d200b6983   # = IMG_GOLANG in ops/pins.txt
+      image: docker.io/library/golang@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045   # = IMG_GOLANG in ops/pins.txt
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: "off"
@@ -36,3 +36,49 @@ jobs:
         run: |
           go build -o /tmp/ao ./cmd/ao
           ls -l /tmp/ao
+  # A card's one quick check: what Paranoia waits for before the reviewer (ci/card-check.sh). The `if` is on each step, not on the job: a skipped job on next or main would read as not green.
+  quick:
+    runs-on: docker
+    timeout-minutes: 60
+    container:
+      image: docker.io/library/golang@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045   # = IMG_GOLANG in ops/pins.txt
+    services:
+      postgres:
+        image: docker.io/library/postgres@sha256:3a4264520e121176619f54ff867d12774bc81e95e7b84db58d63bccdb6144b81   # = IMG_PG in ops/pins.txt
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust   # a throwaway server on the job's own network
+    env:
+      GOFLAGS: -mod=vendor
+      GOPROXY: "off"
+      GOTOOLCHAIN: local
+      CARD: ${{ startsWith(forgejo.ref, 'refs/heads/card/') }}
+    steps:
+      - name: checkout, with history
+        if: env.CARD == 'true'
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.extraHeader
+          GIT_CONFIG_VALUE_0: "Authorization: token ${{ forgejo.token }}"
+        run: |
+          git init -q .
+          git fetch -q "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" '+refs/heads/*:refs/remotes/origin/*'
+          git checkout -q "${{ forgejo.sha }}"
+      - name: quick gates and the tests of what changed
+        if: env.CARD == 'true'
+        run: |
+          useradd -m -d /var/card card && chown -R card .   # tests of permissions pass wrongly as root
+          until (exec 3<>/dev/tcp/postgres/5432) 2>/dev/null; do sleep 1; done
+          set -o pipefail
+          runuser -u card -- env PATH="$PATH" HOME=/var/card AO_TEST_DSN="host=postgres user=postgres dbname=postgres sslmode=disable" \
+            ci/card-check.sh origin/next 2>&1 | tee /tmp/card-check.log
+      - name: the end of a red log goes on the merge request
+        if: failure() && env.CARD == 'true'
+        env:
+          TOKEN: ${{ forgejo.token }}
+          FJ_URL: ${{ forgejo.server_url }}
+          REPO: ${{ forgejo.repository }}
+          BRANCH: ${{ forgejo.ref_name }}
+          SHA: ${{ forgejo.sha }}
+          JOB: quick
+          GOCACHE: /var/card/.cache/go-build   # what the check compiled; a cold build took 5 minutes
+        run: go run -buildvcs=false ./ci/cardlog /tmp/card-check.log

@@ -83,11 +83,15 @@ func (x *Research) Ask(ctx context.Context, caller int64, question string) (Answ
 		return Answer{}, fmt.Errorf("research is not available: this box keeps no workspace for the researcher")
 	}
 	var chat *int64
-	if err := x.R.DB.QueryRow(ctx, `SELECT chat_id FROM ao.runs WHERE id=$1`, caller).Scan(&chat); err != nil {
+	var going bool // not cancelled: a stopped turn starts nothing
+	if err := x.R.DB.QueryRow(ctx, `SELECT chat_id, status<>'cancelled' FROM ao.runs WHERE id=$1`, caller).Scan(&chat, &going); err != nil {
 		return Answer{}, fmt.Errorf("the run that asks (R-%d) cannot be read: %w", caller, err)
 	}
 	if chat == nil {
 		return Answer{}, fmt.Errorf("research is for a chat: the researcher's workspace and session belong to the chat that asks, and this run has none")
+	}
+	if !going {
+		return Answer{}, fmt.Errorf("the run that asks (R-%d) was stopped, so no research is started for it", caller)
 	}
 	volume, err := x.open(ctx, *chat)
 	if err != nil {
@@ -96,7 +100,7 @@ func (x *Research) Ask(ctx context.Context, caller int64, question string) (Answ
 	var n int
 	x.R.DB.QueryRow(ctx, `SELECT count(*) FROM ao.runs WHERE run_key LIKE $1`, fmt.Sprintf("research:%d:%%", caller)).Scan(&n)
 	t := Turn{Kind: "chat", RunKey: fmt.Sprintf("research:%d:%d", caller, n+1), Agent: Researcher, Mode: "ro", ScratchVolume: volume, Message: question} // the key names the asking run: liveRun reads it
-	runID, _, err := x.R.Insert(ctx, t)
+	runID, _, err := x.R.Insert(ctx, t, func(tx pgx.Tx, _ int64) error { return notStopped(ctx, tx, *chat, caller) })
 	if err != nil {
 		return Answer{}, fmt.Errorf("the researcher could not be started: %w", err)
 	}
@@ -128,6 +132,21 @@ func (x *Research) Ask(ctx context.Context, caller int64, question string) (Answ
 	return Answer{RunID: runID, Pending: true}, nil
 }
 
+// notStopped keeps a research run from being made for a run that was stopped meanwhile: under the session's lock, which Stop holds while it ends both.
+func notStopped(ctx context.Context, tx pgx.Tx, chat, caller int64) error {
+	if err := lockChat(ctx, tx, chat); err != nil {
+		return err
+	}
+	var going bool // not cancelled: a stopped turn starts nothing
+	if err := tx.QueryRow(ctx, `SELECT status<>'cancelled' FROM ao.runs WHERE id=$1`, caller).Scan(&going); err != nil {
+		return err
+	}
+	if !going {
+		return fmt.Errorf("the run that asks (R-%d) was stopped, so no research is started for it", caller)
+	}
+	return nil
+}
+
 // Wait waits for the research runs in flight and their answers (tests).
 func (x *Research) Wait() { x.wg.Wait() }
 
@@ -137,6 +156,11 @@ func (x *Research) Wait() { x.wg.Wait() }
 func (x *Research) deliver(ctx context.Context, chat, runID int64, o Outcome, late bool) (string, string, error) {
 	x.R.DB.Exec(ctx, `UPDATE ao.research_scratch SET last_used=now() WHERE chat_id=$1 AND ended_at IS NULL`, chat)
 	text := strings.TrimSpace(Text(o.Reply))
+	if o.Status == "cancelled" { // stopped by a person: said, and not as a failure
+		msg := fmt.Sprintf("Research stopped: run R-%d was %s.", runID, Text(o.Reason))
+		_, err := x.R.DB.Exec(ctx, `INSERT INTO ao.messages(chat_id, role, body, run_id, created_by, stopped) SELECT id, 'system', $2, $3, agent_id, true FROM ao.chats WHERE id=$1`, chat, msg, runID)
+		return "", "", errors.Join(errors.New(msg), err)
+	}
 	if o.Status != "ok" || text == "" {
 		why := o.Reason
 		if o.Status == "ok" {
@@ -252,7 +276,7 @@ func (x *Research) open(ctx context.Context, chat int64) (string, error) {
 	name := x.ScratchName(chat)
 	if n, err := x.V.ScratchBytes(ctx, name); err == nil {
 		if limit := x.setting(ctx, ScratchSetting, DefaultScratch) << 20; n > limit {
-			return "", fmt.Errorf("the research workspace of this chat holds %d MB, over the limit of %d MB (Limits): press End research in the thread to delete it and start fresh", n>>20, limit>>20)
+			return "", fmt.Errorf("the research workspace of this session holds %d MB, over the limit of %d MB (Limits): press End research in the thread to delete it and start fresh", n>>20, limit>>20)
 		}
 	}
 	if _, err := x.R.DB.Exec(ctx, `INSERT INTO ao.research_scratch(chat_id, volume) VALUES ($1,$2)
@@ -292,7 +316,7 @@ func (x *Research) End(ctx context.Context, chat int64, why string) error {
 		return err
 	}
 	if err := x.V.RemoveScratchVolume(ctx, volume); err != nil {
-		return fmt.Errorf("the research workspace of chat %d could not be removed: %w", chat, err)
+		return fmt.Errorf("the research workspace of session %d could not be removed: %w", chat, err)
 	}
 	_, err := x.R.DB.Exec(ctx, `UPDATE ao.research_scratch SET ended_at=now(), ended_why=$2 WHERE chat_id=$1`, chat, why)
 	return err

@@ -124,8 +124,8 @@ func TestNegativeCases(t *testing.T) {
 		{"unknown evidence kind", func(m map[string]any) { node(m, "n4")["evidence"].([]any)[0].(map[string]any)["kind"] = "vibes" }, "evidence kind"},
 		{"agent gate consuming a node a card can skip", func(m map[string]any) {
 			for _, x := range m["edges"].([]any) {
-				if xm := x.(map[string]any); xm["from"] == "n8" && xm["to"] == "n10" {
-					xm["to"] = "n11" // n8 now leads straight to the gate: n10 can be left out
+				if xm := x.(map[string]any); xm["from"] == "n22" && xm["to"] == "n10" {
+					xm["to"] = "n11" // n22 now leads straight to the gate: n10 can be left out
 				}
 			}
 		}, "can reach the gate without running it"},

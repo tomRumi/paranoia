@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"agent_orchestrator/web/core"
 )
 
 // F17: "now ago" is not English. The Inbox detail printed the list's short form ("now", "5m") followed by the word "ago".
@@ -30,9 +28,9 @@ func TestAgoWordsReadAsEnglish(t *testing.T) {
 // F12: the question of the engine (a waiting Decision) is drawn with its options as buttons for the owner, and without them for anyone else.
 func TestADecisionItemShowsItsOptionsAsButtonsToTheOwnerOnly(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	item := func(canDecide bool) string {
-		vm := &inboxVM{Item: &inboxItem{ID: 7, Kind: "decision", Title: "DEMO-3: the spec needs a person", Card: "DEMO-3", Project: "demo", CanDecide: canDecide, Cmd: "inbox7", Options: []string{"continue", "stop"}}}
+		vm := &inboxVM{Item: &inboxItem{ID: 7, Kind: "decision", Title: "DEMO-3: the spec needs a person", Card: "DEMO-3", Project: "demo", CanDecide: canDecide, Cmd: "inbox7", Pane: paneOf(paneRequest{id: 7, kind: "decision", decisionKind: "engine", title: "DEMO-3: the spec needs a person", raw: []byte(`["continue","stop"]`)}, nil, canDecide)}}
 		return string(w.render("inbox_page", vm))
 	}
 	owner := item(true)
@@ -44,14 +42,17 @@ func TestADecisionItemShowsItsOptionsAsButtonsToTheOwnerOnly(t *testing.T) {
 	if member := item(false); strings.Contains(member, "decide-continue") || !strings.Contains(member, "Only the owner can answer") {
 		t.Errorf("a member must see no buttons and be told why:\n%s", member)
 	}
+	if strings.Contains(owner, `value="words"`) {
+		t.Error("an engine question is answered with one of its options, not in words alone")
+	}
 }
 
 // fn-decisions: an agent's Decision that offers no options is answered in words, through the same decide route; one with options keeps its buttons.
 func TestADecisionWithNoOptionsIsAnsweredInWords(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
-	page := string(w.render("inbox_page", &inboxVM{Item: &inboxItem{ID: 9, Kind: "decision", Title: "Which wording?", Card: "DEMO-4", Project: "demo", CanDecide: true, Cmd: "inbox9"}}))
-	for _, want := range []string{`id="decide-box"`, `action="/inbox/9/decide"`, `name="option"`, `href="/card/DEMO-4"`} {
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
+	page := string(w.render("inbox_page", &inboxVM{Item: &inboxItem{ID: 9, Kind: "decision", Title: "Which wording?", Card: "DEMO-4", Project: "demo", CanDecide: true, Cmd: "inbox9", Pane: paneOf(paneRequest{id: 9, kind: "decision", title: "Which wording?", raw: []byte(`[]`)}, nil, true)}}))
+	for _, want := range []string{`id="decide-box"`, `action="/inbox/9/decide"`, `name="reason"`, `value="words"`, `href="/card/DEMO-4"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the words form lacks %s:\n%s", want, page)
 		}
@@ -64,7 +65,7 @@ func TestADecisionWithNoOptionsIsAnsweredInWords(t *testing.T) {
 // The Decisions list links an open Decision to its Inbox item (the one place it is answered) and to its card; a decided one shows the answer.
 func TestTheDecisionsListLinksToTheInbox(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	open := string(w.render("decisions_page", &decisionsVM{Open: true, Table: w.decisionsTable(true, []decisionRow{{ID: 5, Item: 12, Title: "Keep the buttons?", Card: "DEMO-2", Status: "waiting", Options: []string{"yes", "no"}}})}))
 	for _, want := range []string{`href="/inbox/12"`, `href="/card/DEMO-2"`, "D-5 Keep the buttons?"} {
 		if !strings.Contains(open, want) {

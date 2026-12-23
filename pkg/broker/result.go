@@ -10,6 +10,7 @@ package broker
 //   - a result that passes or approves cannot carry a failed criterion;
 //   - a tester's pass on a project that declares an evidence kind is accepted only with that kind's proof (pkg/proof): for `web`, the visitor evidence (pkg/visitor:
 //     two screenshots stored as images), and, when the project has a connector, the target's own `health` (Broker.Health, below);
+//   - a verdict that leads to an owner gate carries the owner's decision, whole (decision.go);
 //   - embedded_instructions_seen opens an Inbox notice for the owner (the text was data, the agent did not follow it).
 
 import (
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"agent_orchestrator/pkg/decision"
 	"agent_orchestrator/pkg/evidence"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/proof"
@@ -45,6 +47,8 @@ type typedResult struct {
 	RuledOut                 []string     `json:"ruled_out,omitempty"`
 	EmbeddedInstructionsSeen bool         `json:"embedded_instructions_seen,omitempty"`
 	UxIdeas                  []uxIdea     `json:"ux_ideas,omitempty"`
+
+	Decision *decision.Decision `json:"decision,omitempty"` // what the owner decides at the gate this verdict leads to (decision.go)
 }
 
 // uxIdea is an idea a run had that is not part of its card (design 4.3): the broker files it as a linked Backlog card when the result is recorded (submitResult).

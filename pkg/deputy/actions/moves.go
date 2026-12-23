@@ -1,0 +1,67 @@
+package actions
+
+import (
+	"context"
+	"strings"
+
+	"agent_orchestrator/pkg/contract"
+)
+
+// ClassMoves is the class of the card moves. It has no switch of its own: who may move what is set per project in the workflow, and the engine holds every move to it. After web research
+// the moves wait for Do it like every class that is not free after research.
+const ClassMoves = "moves"
+
+func moveActions(s Services) []Action {
+	const where = " The workflow's Who may move what table for the role deputy-owner decides whether this move is allowed; it never passes or skips a gate, never ends a card and never touches the system project. " +
+		"Say why in reason: it stands in the card's history and the owner is told."
+	const oneStep = `{"type":"object","properties":{"card":{"type":"string","description":"the card key, like PARA-3"},"reason":{"type":"string","maxLength":1000}},"required":["card","reason"]}`
+	// one makes a move that takes only the card and why
+	one := func(name, calls, desc, did string, do func(ctx context.Context, by contract.ActorID, card, reason string) (string, error)) Action {
+		return act(ClassMoves+"_"+name, ClassMoves, calls, desc+where, oneStep, func(in struct{ Card, Reason string }) (Target, runFn) {
+			return Target{Kind: KindMove, Name: in.Card}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+				reason, err := reasonOf(in.Reason)
+				if err != nil {
+					return Done{}, err
+				}
+				out, err := do(ctx, by, in.Card, reason)
+				return Done{Summary: did + " " + in.Card + " (" + out + "): " + reason, Path: "/cards/" + in.Card}, err
+			}
+		})
+	}
+	return []Action{
+		act(ClassMoves+"_move", ClassMoves, "moves.Move", "Start a Backlog card (its first stage, or a later one the table allows) or move a card back to an earlier stage or to the Backlog. stage is a stage key as list_cards shows it."+where,
+			`{"type":"object","properties":{"card":{"type":"string","description":"the card key, like PARA-3"},"stage":{"type":"string","description":"the stage key to move to, or backlog"},"reason":{"type":"string","maxLength":1000}},"required":["card","stage","reason"]}`,
+			func(in struct{ Card, Stage, Reason string }) (Target, runFn) {
+				return Target{Kind: KindMove, Name: in.Card}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+					reason, err := reasonOf(in.Reason)
+					if err != nil {
+						return Done{}, err
+					}
+					out, err := s.Moves.Move(ctx, by, in.Card, in.Stage, reason)
+					return Done{Summary: "moved " + in.Card + " (" + out + "): " + reason, Path: "/cards/" + in.Card}, err
+				}
+			}),
+		one("block", "moves.Block", "Block a card.", "blocked", s.moveBlock),
+		one("unblock", "moves.Unblock", "Unblock a Blocked card: back to the stage it was blocked in.", "unblocked", s.moveUnblock),
+		one("rerun", "moves.Rerun", "Re-run the step a Blocked card stopped at.", "re-ran a step of", s.moveRerun),
+	}
+}
+
+func (s Services) moveBlock(ctx context.Context, by contract.ActorID, card, reason string) (string, error) {
+	return s.Moves.Block(ctx, by, card, reason)
+}
+
+func (s Services) moveUnblock(ctx context.Context, by contract.ActorID, card, reason string) (string, error) {
+	return s.Moves.Unblock(ctx, by, card, reason)
+}
+
+func (s Services) moveRerun(ctx context.Context, by contract.ActorID, card, reason string) (string, error) {
+	return s.Moves.Rerun(ctx, by, card, reason)
+}
+
+func reasonOf(reason string) (string, error) {
+	if reason = strings.TrimSpace(reason); reason == "" {
+		return "", contract.Refuse(400, "a reason is required to move or re-run a card")
+	}
+	return reason, nil
+}

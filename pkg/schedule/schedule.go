@@ -150,7 +150,7 @@ func (l *Loop) alert(ctx context.Context, id int64, f dom.Finished, res dom.Resu
 	var err error
 	switch {
 	case res.Status == dom.Failed && f.Streak >= FailuresBeforeAlert:
-		err = l.Alerts.Raise(ctx, dom.AlertKey(id), fmt.Sprintf("The scheduled task %q failed %d times in a row. Last time: %s", f.Name, f.Streak, res.Note), "schedule_failed")
+		err = l.Alerts.Raise(ctx, 0, dom.AlertKey(id), fmt.Sprintf("The scheduled task %q failed %d times in a row. Last time: %s", f.Name, f.Streak, res.Note), "schedule_failed")
 	case res.Status == dom.OK:
 		err = l.Alerts.Resolve(ctx, dom.AlertKey(id))
 	}

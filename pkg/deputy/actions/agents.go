@@ -17,7 +17,7 @@ func agentActions(s Services) []Action {
 
 // configOf is an agent's saved version in the shape agents_save_config takes, so a read can be edited and written back.
 func configOf(v dagents.Version) svc.Config {
-	c := svc.Config{Provider: v.Provider, Model: v.Model, Effort: v.Effort, Harness: v.Harness, SubagentModel: v.SubagentModel,
+	c := svc.Config{Provider: v.Provider, Model: v.Choice(), Effort: v.Effort, Harness: v.Harness, SubagentModel: v.SubagentModel,
 		Perms: dagents.PermsForm{Fields: v.Permissions.Fields, Actions: map[string][]string{}}}
 	if v.MaxTurns > 0 {
 		c.MaxTurns = strconv.Itoa(v.MaxTurns)

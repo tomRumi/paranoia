@@ -54,9 +54,9 @@ func (a agentRepo) Current(ctx context.Context, name string) (agents.Version, er
 	if a.readOnly {
 		lock = ""
 	}
-	err := a.q.QueryRow(ctx, `SELECT a.id, a.name, av.version, av.instructions_md, av.provider_id, pr.name, av.model, coalesce(av.subagent_model,''), av.effort, av.harness_name, coalesce(av.max_turns,0), av.skills, av.skill_write, av.permissions, av.open_web, av.accept_token_exposure, av.no_tool_servers, av.browser, av.note
+	err := a.q.QueryRow(ctx, `SELECT a.id, a.name, av.version, av.instructions_md, av.provider_id, pr.name, av.model, coalesce(av.model_family,''), coalesce(av.subagent_model,''), av.effort, av.harness_name, coalesce(av.max_turns,0), av.skills, av.skill_write, av.permissions, av.open_web, av.accept_token_exposure, av.no_tool_servers, av.browser, av.note
 		FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id JOIN ao.providers pr ON pr.id=av.provider_id WHERE a.name=$1 AND a.archived_at IS NULL`+lock, name).
-		Scan(&v.AgentID, &v.Name, &v.Version, &v.Instructions, &v.ProviderID, &v.Provider, &v.Model, &v.SubagentModel, &v.Effort, &v.Harness, &v.MaxTurns, &v.Skills, &v.SkillWrite, &v.Permissions, &v.OpenWeb, &v.AcceptTokenExposure, &v.NoToolServers, &v.Browser, &v.Note)
+		Scan(&v.AgentID, &v.Name, &v.Version, &v.Instructions, &v.ProviderID, &v.Provider, &v.Model, &v.ModelFamily, &v.SubagentModel, &v.Effort, &v.Harness, &v.MaxTurns, &v.Skills, &v.SkillWrite, &v.Permissions, &v.OpenWeb, &v.AcceptTokenExposure, &v.NoToolServers, &v.Browser, &v.Note)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, contract.Refuse(404, "There is no agent %q.", name)
 	}
@@ -77,9 +77,9 @@ func (a agentRepo) Save(ctx context.Context, v agents.Version, by int64) error {
 		return err
 	}
 	var id int64 // default_env_id is no agent setting (a run's env is its project's, the engine resolves it: design fn-projenv 7); the column is carried from the previous version untouched until 0702 drops it, so the 0701 reverse still finds it
-	err = w.QueryRow(ctx, `INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,(SELECT av.default_env_id FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.id=$1),NULLIF($10,0),$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`, v.AgentID, v.Version, v.Instructions, hashOf(v.Instructions), v.ProviderID, v.Model, nullIfEmpty(v.SubagentModel), v.Effort, v.Harness,
-		v.MaxTurns, v.Skills, v.SkillWrite, v.Permissions, v.OpenWeb, v.AcceptTokenExposure, v.NoToolServers, v.Browser, v.Note, by).Scan(&id)
+	err = w.QueryRow(ctx, `INSERT INTO ao.agent_versions(agent_id,version,instructions_md,instructions_sha,provider_id,model,subagent_model,effort,harness_name,default_env_id,max_turns,skills,skill_write,permissions,open_web,accept_token_exposure,no_tool_servers,browser,note,created_by,model_family)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,(SELECT av.default_env_id FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.id=$1),NULLIF($10,0),$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`, v.AgentID, v.Version, v.Instructions, hashOf(v.Instructions), v.ProviderID, v.Model, nullIfEmpty(v.SubagentModel), v.Effort, v.Harness,
+		v.MaxTurns, v.Skills, v.SkillWrite, v.Permissions, v.OpenWeb, v.AcceptTokenExposure, v.NoToolServers, v.Browser, v.Note, by, nullIfEmpty(v.ModelFamily)).Scan(&id)
 	if err != nil {
 		return err
 	}
@@ -110,13 +110,18 @@ func (a agentRepo) Create(ctx context.Context, name, roleSummary, moveRole strin
 }
 
 func (a agentRepo) List(ctx context.Context) ([]agents.Summary, error) {
-	rows, err := a.q.Query(ctx, `SELECT a.name, a.role_summary, a.move_role, pr.name, av.model, av.harness_name, av.version
+	rows, err := a.q.Query(ctx, `SELECT a.name, a.role_summary, a.move_role, pr.name, av.model, av.harness_name, av.version, coalesce(av.model_family,''), av.accept_token_exposure, pr.auth, `+OfferedModelsSQL+`
 		FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id JOIN ao.providers pr ON pr.id=av.provider_id WHERE a.archived_at IS NULL ORDER BY a.name`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (x agents.Summary, err error) {
-		err = row.Scan(&x.Name, &x.RoleSummary, &x.MoveRole, &x.Provider, &x.Model, &x.Harness, &x.Version)
+		var offered []string
+		var accepted bool
+		var auth string
+		err = row.Scan(&x.Name, &x.RoleSummary, &x.MoveRole, &x.Provider, &x.Model, &x.Harness, &x.Version, &x.ModelFamily, &accepted, &auth, &offered)
+		x.TokenExposed = accepted && integrations.TokenInContainer(integrations.AuthKind(auth))
+		x.Label, x.Model = agents.ModelLabel(x.Model, x.ModelFamily, offered), agents.Effective(x.Model, x.ModelFamily, offered)
 		return
 	})
 }
@@ -173,6 +178,15 @@ func (a agentRepo) EnabledProviders(ctx context.Context) ([]agents.Provider, err
 		err = row.Scan(&p.ID, &p.Name, &p.Auth, &p.Enabled)
 		return
 	})
+}
+
+func (a agentRepo) ChatEnv(ctx context.Context) (string, error) {
+	name, err := environmentRepo{q: a.q}.OfSystem(ctx)
+	var refused *contract.Refusal
+	if errors.As(err, &refused) {
+		return "", nil
+	}
+	return name, err
 }
 
 func (a agentRepo) EnabledModels(ctx context.Context, provider string) ([]string, error) {

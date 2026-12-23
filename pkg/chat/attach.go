@@ -127,24 +127,36 @@ func (c *Chats) wakeAttachments(ctx context.Context, msg int64) ([]contract.Atta
 }
 
 // insertMessage stores the user's message once per client key, with its pictures. A key stored already is the same message (dup true) and gets no picture twice.
-func (c *Chats) insertMessage(ctx context.Context, chatID, by int64, key, text string, pics []picture) (id int64, dup bool, err error) {
+func (c *Chats) insertMessage(ctx context.Context, chatID, by int64, key, text string, page *PageRef, pics []picture) (id int64, dup bool, err error) {
 	tx, err := c.R.DB.Begin(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `INSERT INTO ao.messages(chat_id, role, body, client_key, created_by) VALUES ($1,'user',$2,$3,$4) ON CONFLICT (chat_id, client_key) DO NOTHING RETURNING id`,
-		chatID, text, key, by).Scan(&id)
+	if err := lockChat(ctx, tx, chatID); err != nil {
+		return 0, false, err
+	}
+	id, dup, err = addMessage(ctx, tx, chatID, by, key, text, page, pics)
+	if err != nil || dup {
+		return id, dup, err
+	}
+	return id, false, tx.Commit(ctx)
+}
+
+// addMessage writes the user's message into the transaction that holds the session's lock. Writing in an ended session opens it again, in the same transaction.
+func addMessage(ctx context.Context, tx pgx.Tx, chatID, by int64, key, text string, page *PageRef, pics []picture) (id int64, dup bool, err error) {
+	err = tx.QueryRow(ctx, `INSERT INTO ao.messages(chat_id, role, body, client_key, created_by, page) VALUES ($1,'user',$2,$3,$4,$5) ON CONFLICT (chat_id, client_key) DO NOTHING RETURNING id`,
+		chatID, text, key, by, page).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = c.R.DB.QueryRow(ctx, `SELECT id FROM ao.messages WHERE chat_id=$1 AND client_key=$2`, chatID, key).Scan(&id)
+		err = tx.QueryRow(ctx, `SELECT id FROM ao.messages WHERE chat_id=$1 AND client_key=$2`, chatID, key).Scan(&id)
 		return id, true, err
 	} else if err != nil {
 		return 0, false, err
 	}
-	if err := link(ctx, tx, id, pics); err != nil {
+	if err := reopen(ctx, tx, chatID); err != nil {
 		return 0, false, err
 	}
-	return id, false, tx.Commit(ctx)
+	return id, false, link(ctx, tx, id, pics)
 }
 
 // withAttachments gives each message its pictures.

@@ -101,7 +101,7 @@ func TestTheCheckOfAServerRecordsItsOfferedToolsBeforeAnyRunAndAReadOnlyRunGetsT
 }
 
 func TestTheCheckOfAServerThatRefusesOrDoesNotAnswerSaysSoInWords(t *testing.T) {
-	w, tt, check := siteWorld(t)
+	w, _, check := siteWorld(t)
 	c, _ := w.admin(t, false)
 	w.bao.set("projects", "demo/site-mcp", map[string]any{"username": targetUser, "password": "a wrong password"})
 	code, a := check()
@@ -109,7 +109,9 @@ func TestTheCheckOfAServerThatRefusesOrDoesNotAnswerSaysSoInWords(t *testing.T) 
 		t.Fatalf("a server that refuses the credential: %d %+v", code, a)
 	}
 	w.bao.set("projects", "demo/site-mcp", map[string]any{"username": targetUser, "password": targetPass})
-	tt.srv.Close()
+	if _, err := w.pool.Exec(context.Background(), `UPDATE ao.mcp_servers SET url='http://127.0.0.1:1/mcp' WHERE name='site'`); err != nil { // not the port of a server just closed: another test's server gets it
+		t.Fatal(err)
+	}
 	if code, a = check(); code != 200 || len(a.Tools) != 0 || !strings.Contains(a.Problem, "does not answer") {
 		t.Fatalf("a server that is down: %d %+v", code, a)
 	}

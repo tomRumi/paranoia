@@ -9,8 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	pkgchat "agent_orchestrator/pkg/chat"
 	"agent_orchestrator/pkg/deputy"
@@ -35,6 +38,12 @@ import (
 )
 
 func navServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	ts, _ := navServerDB(t)
+	return ts
+}
+
+func navServerDB(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dbtest.New(t))
@@ -73,7 +82,7 @@ func navServer(t *testing.T) *httptest.Server {
 	envscreen.Register(envscreen.Deps{Core: srv, Env: &envsvc.Service{UoW: uow, Credentials: creds, ToolServers: tools}}) // Defaults for new projects opens the template's page
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return ts
+	return ts, pool
 }
 
 // The sidebar holds no label without a working target: with every screen registered as cmd/ao registers them, each link of the rendered nav answers 200 for the owner and for a member,
@@ -185,10 +194,10 @@ func TestTheMarkedNavItemIsTheOneOfTheRoute(t *testing.T) {
 	}
 }
 
-// The chat routes end to end: the picker lists every agent, /chat/{agent} opens the newest session, "New session" makes another and opens it, a session of one agent is not
-// reachable under another agent's name, and a member is refused.
+// The chat routes end to end: the picker lists every agent, /chat/{agent} without a session is an empty chat that stores nothing (a session starts with its
+// first message), with sessions it opens the newest, a session of one agent is not reachable under another agent's name, and a member is refused.
 func TestChatSessionsRoutes(t *testing.T) {
-	ts := navServer(t)
+	ts, pool := navServerDB(t)
 	login := func(user string) *http.Client {
 		jar, _ := cookiejar.New(nil)
 		c := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -212,22 +221,29 @@ func TestChatSessionsRoutes(t *testing.T) {
 	if code, body := get(boss, "/chat"); code != 200 || !strings.Contains(body, `href="/chat/engineer"`) || !strings.Contains(body, `href="/chat/deputy-owner"`) {
 		t.Fatalf("picker %d:\n%s", code, body)
 	}
-	code, body := get(boss, "/chat/engineer")
-	m := regexp.MustCompile(`href="/chat/engineer/(\d+)"`).FindStringSubmatch(body)
-	if code != 200 || m == nil || !strings.Contains(body, `href="/chat/deputy-owner"`) || !strings.Contains(body, `id="new-session"`) {
-		t.Fatalf("engineer page %d:\n%s", code, body)
+	stored := func() (n int) {
+		pool.QueryRow(context.Background(), `SELECT count(*) FROM ao.chats`).Scan(&n)
+		return n
 	}
-	resp, err := webtest.PostForm(boss, ts.URL+"/chat/engineer/new", url.Values{})
-	if err != nil {
-		t.Fatal(err)
+	for _, p := range []string{"/chat/engineer", "/chat/engineer/new"} {
+		if code, body := get(boss, p); code != 200 || !strings.Contains(body, `href="/chat/deputy-owner"`) || !strings.Contains(body, `id="new-session"`) || !strings.Contains(body, `hx-post="/chat/engineer/new"`) {
+			t.Fatalf("%s %d:\n%s", p, code, body)
+		}
 	}
-	resp.Body.Close()
-	loc := resp.Header.Get("Location")
-	if resp.StatusCode != http.StatusSeeOther || !regexp.MustCompile(`^/chat/engineer/\d+$`).MatchString(loc) || loc == "/chat/engineer/"+m[1] {
-		t.Fatalf("new session: %d %q (first session %s)", resp.StatusCode, loc, m[1])
+	if n := stored(); n != 0 {
+		t.Errorf("opening the chat stored %d sessions", n)
 	}
-	if code, body := get(boss, loc); code != 200 || !strings.Contains(body, `href="/chat/engineer/`+m[1]+`"`) {
-		t.Errorf("the new session's page %d lacks the first session in the list:\n%s", code, body)
+	var ids [2]string
+	for i := range ids {
+		var id int64
+		if err := pool.QueryRow(context.Background(), `INSERT INTO ao.chats(agent_id, created_by) SELECT a.id, u.id FROM ao.agents a, ao.users u WHERE a.name='engineer' AND u.login='boss' RETURNING id`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = strconv.FormatInt(id, 10)
+	}
+	loc := "/chat/engineer/" + ids[1]
+	if code, body := get(boss, loc); code != 200 || !strings.Contains(body, `href="/chat/engineer/`+ids[0]+`"`) {
+		t.Errorf("the second session's page %d lacks the first in the list:\n%s", code, body)
 	}
 	if code, _ := get(boss, "/chat/deputy-owner"+loc[len("/chat/engineer"):]); code != 404 {
 		t.Errorf("an engineer session under the deputy-owner: %d", code)

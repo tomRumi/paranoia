@@ -113,6 +113,21 @@ func TestATranscriptWrittenBeforeTheFixIsServedRedacted(t *testing.T) {
 	}
 }
 
+// A run whose session was deleted keeps its page and says so; the transcript that may still lie on disk is not served.
+func TestARunWhoseSessionWasDeletedSaysItsLogIsGone(t *testing.T) {
+	s := newSite(t)
+	if _, err := s.pool.Exec(context.Background(), `UPDATE ao.runs SET log_deleted_at='2026-12-23T10:00:00Z' WHERE id=$1`, s.run); err != nil {
+		t.Fatal(err)
+	}
+	code, body := s.get(t, idPath(s, ""))
+	if code != 200 || !strings.Contains(body, "deleted with its session on 2026-12-23") || strings.Contains(body, `id="run-log"`) || strings.Contains(body, `id="run-transcript"`) || strings.Contains(body, `id="tool-calls"`) {
+		t.Errorf("run page: %d\n%s", code, body)
+	}
+	if code, body := s.get(t, idPath(s, "/transcript")); code != 410 || strings.Contains(body, "CANARY") || !strings.Contains(body, "deleted with its session") {
+		t.Errorf("transcript: %d %q", code, body)
+	}
+}
+
 // A broker that cannot say what to hide means nothing is served: the text is withheld, with words.
 func TestTheTranscriptIsWithheldWhenSecretsCannotBeChecked(t *testing.T) {
 	s := newSite(t)

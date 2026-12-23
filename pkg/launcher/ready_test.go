@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +43,16 @@ func TestNoAnswerFileIsTheHostsOrTheHarnessAccordingToWhatHappened(t *testing.T)
 	r, err := readReport(file, "something", false)
 	if err != nil || r.Ready || len(r.Problems) != 1 || r.Problems[0].Code != "harness_no_answer" {
 		t.Errorf("a container that ran and wrote nothing: %+v %v", r, err)
+	}
+}
+
+func TestAHarnessThatSaidALotIsReportedWithAllOfItOrTheMark(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "ready.json")
+	r, err := readReport(file, strings.Repeat("podman says\n", 50)+"END-out", false)
+	if err != nil || !strings.Contains(r.Problems[0].Text, "END-out") {
+		t.Errorf("the output is cut: %+v %v", r, err)
+	}
+	if r, _ = readReport(file, strings.Repeat("x", 9000), false); !strings.Contains(r.Problems[0].Text, "(cut; the rest is not kept)") {
+		t.Errorf("a cut output that does not say so: %.200s", r.Problems[0].Text)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/naive"
 )
@@ -301,7 +302,7 @@ func (e *eng) claim(ctx context.Context) (*claimed, bool, error) {
 	err = tx.QueryRow(cctx, `SELECT id, coalesce(engine_node,''), state, attempts, coalesce(last_error,'') FROM ao.cards
 		WHERE state IN `+claimable+` AND coalesce(due_at,'-infinity') <= now() AND coalesce(claimed_until,'-infinity') < now()
 		AND `+movable+`
-		ORDER BY coalesce(waiting_since, created_at), id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&c.ID, &c.Node, &c.State, &c.Attempts, &last)
+		ORDER BY `+PriorityRank+` DESC, coalesce(waiting_since, created_at), id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&c.ID, &c.Node, &c.State, &c.Attempts, &last)
 	if err == pgx.ErrNoRows {
 		return nil, false, nil
 	} else if err != nil {
@@ -477,10 +478,7 @@ func (e *eng) failAttempt(ctx context.Context, cl claimed, terr error) error {
 		cl.Attempts++
 	}
 	// record why (history is append-only; the card keeps the last error for the "gave up" text)
-	msg := terr.Error()
-	if len(msg) > 400 {
-		msg = msg[:400]
-	}
+	msg := cut.Keep(terr.Error())
 	// The attempt is over, so the lease (which guards against a dead claimer) shrinks to the pause before the next try.
 	_, err := e.pool.Exec(context.Background(), `WITH u AS (UPDATE ao.cards SET last_error=$2, claimed_until=now()+$6::interval WHERE id=$1 AND attempts=$3 AND claimed_until IS NOT DISTINCT FROM $7 RETURNING id, project_id)
 		INSERT INTO ao.history(actor_id,kind,action,project_id,card_id,summary) SELECT $4,'infra','engine.attempt_failed',project_id,id,'attempt '||$3||' at '||$5||': '||$2 FROM u`, cl.ID, msg, cl.Attempts, e.sys, cl.Node, secs(pauseFor(cl.Attempts)), cl.Lease)

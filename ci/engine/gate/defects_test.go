@@ -222,9 +222,9 @@ func TestTheLeaseOutlastsTheStepItGuards(t *testing.T) {
 	}
 }
 
-// A bug found in QA sends the card back to Build through the engine, not by a hand: entering the stage voids the approvals of the gates of Build and QA all the same
-// (the stage tick does it; the mutant that removes it survived the first EG5 run). A reviewer who then moves Build to QA by hand may not use the old approvals.
-func TestABugLoopVoidsTheApprovalsOfTheStagesItReenters(t *testing.T) {
+// A bug found in QA sends the card back to Implement through the engine, not by a hand. The counted edge (applyEdge) voids the approvals of the gates from Implement on, whose work is done
+// again: a reviewer who then moves Build to QA by hand may not use the old ones. The proposal's approval stands (PAR-81): the work is the same.
+func TestABugLoopVoidsTheApprovalsOfTheStepsItRepeats(t *testing.T) {
 	w := NewWorld(t, Options{})
 	w.CheckEvery = true
 	id := w.NewCard("bug loop")
@@ -239,8 +239,11 @@ func TestABugLoopVoidsTheApprovalsOfTheStagesItReenters(t *testing.T) {
 	if _, err := w.Cmd(reviewer, contract.Command{Kind: "move", Card: id, ToStage: "qa"}); err == nil {
 		t.Fatal("the reviewer moved Build to QA on approvals that were given before the card re-entered Build")
 	}
-	if n := w.Int(`SELECT count(*) FROM ao.decisions WHERE card_id=$1 AND gate_node_id IN ('n7','n11','n15') AND status='decided' AND chosen='approve'`, id); n != 0 {
-		t.Fatalf("%d approvals of the gates of Build and QA are still current after the card re-entered Build", n)
+	if n := w.Int(`SELECT count(*) FROM ao.decisions WHERE card_id=$1 AND gate_node_id IN ('n11','n15') AND status='decided' AND chosen='approve'`, id); n != 0 {
+		t.Fatalf("%d approvals of the Build and Publish gates are still current after the card went back to Implement", n)
+	}
+	if n := w.Int(`SELECT count(*) FROM ao.decisions WHERE card_id=$1 AND gate_node_id='n7' AND status='decided' AND chosen='approve'`, id); n != 1 {
+		t.Fatalf("%d current approvals of the proposal, want 1", n)
 	}
 }
 

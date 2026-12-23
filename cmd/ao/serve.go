@@ -20,6 +20,7 @@ import (
 	"agent_orchestrator/pkg/agentfs"
 	"agent_orchestrator/pkg/broker"
 	"agent_orchestrator/pkg/deputy/actions"
+	deputymoves "agent_orchestrator/pkg/deputy/moves"
 	deputytools "agent_orchestrator/pkg/deputy/tools"
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/evidence"
@@ -148,7 +149,7 @@ func (in *instance) env() core.Env {
 // review F2), and the workers beside it: the evidence importer and the collectors of the runs' logs and of the egress proxy's log. Then it registers the screens on the same
 // instance. It returns the channel that closes when the engine's loop has ended.
 func startEngine(appCtx context.Context, pool *pgxpool.Pool, srv *core.Server) (chan struct{}, error) {
-	in := &instance{srv: srv, pool: pool, name: envOr("AO_INSTANCE", "ao"), runDir: envOr("AO_RUNDIR", "/srv/ao_app/runs"), files: envOr("AO_ARTIFACTS", "/srv/ao_app/artifacts"),
+	in := &instance{srv: srv, pool: pool, name: envOr("AO_INSTANCE", "ao"), runDir: envOr("AO_RUNDIR", "/srv/ao_app/runs"), files: artifactsDir(),
 		adm: broker.AdminClient{Sock: envOr("AO_ADMIN_SOCK", "/srv/ao_app/run/admin/broker.sock")}}
 	os.MkdirAll(in.runDir, 0o755)
 	os.MkdirAll(in.files, 0o755)
@@ -163,7 +164,11 @@ func startEngine(appCtx context.Context, pool *pgxpool.Pool, srv *core.Server) (
 		go col.Run(appCtx) // the egress proxy's log becomes each run's hosts and refusals (pkg/egress)
 	}
 	deps := engine.Deps{Launcher: in.walls, Ready: in.ready, Evidence: evidence.Checker{}, Notify: store.Notifier{}, Connector: in.adm, Redact: in.redact} // the project's connector is run by the broker
-	deps.Sweep = (&cleaner{pool: pool, w: in.walls, runDir: in.runDir, chat: newWalls(pool, in.runDir, in.name+"-chat")}).sweep                            // the app's own cleanup: on a cadence and when a card is Done (cleanup.go)
+	if gs := gitStore(); gs != nil {                                                                                                                       // the card's branch is brought up to date before its CI is read (pkg/engine checks.go)
+		gs.Remote = gitRemote(pool)
+		deps.Branches = gs
+	}
+	deps.Sweep = (&cleaner{pool: pool, w: in.walls, runDir: in.runDir, git: gitStore(), chat: newWalls(pool, in.runDir, in.name+"-chat")}).sweep // the app's own cleanup: on a cadence and when a card is Done (cleanup.go)
 	eng, err := engine.New(pool, deps, engine.Config{Instance: in.name})
 	if err != nil {
 		return nil, err
@@ -190,8 +195,9 @@ func registerScreens(appCtx context.Context, in *instance) {
 	hosts := &integrations.CodeHosts{UoW: store.UnitOfWork{DB: pool}, Broker: broker.CodeHostBroker{C: adm}, Vault: broker.CredentialVault{C: adm}, GlobalMount: creds.GlobalMount}
 	srcs := skillSourceService(store.UnitOfWork{DB: pool}, skillStore(), broker.SkillSourceBroker{C: adm}, creds)
 	srcs.Agents = agentMover{agents}
+	local := localSkillService(store.UnitOfWork{DB: pool}, skillStore())
 	targets := &integrations.Targets{UoW: store.UnitOfWork{DB: pool}, Servers: tools}
-	integrationsscreen.Register(integrationsscreen.Deps{Core: srv, Credentials: creds, Providers: provs, ToolServers: tools, SkillSources: srcs, CodeHosts: hosts, Targets: targets})
+	integrationsscreen.Register(integrationsscreen.Deps{Core: srv, Credentials: creds, Providers: provs, ToolServers: tools, SkillSources: srcs, LocalSkills: local, CodeHosts: hosts, Targets: targets})
 	setup.Register(setup.Deps{Core: srv, DB: pool, Credentials: creds, ToolServers: tools, CodeHosts: hosts, Catalog: in.catalog})
 	envService := &envsvc.Service{UoW: store.UnitOfWork{DB: pool}, Credentials: creds, ToolServers: tools, SkillSources: srcs, Pin: pinImage(pool),
 		Evidence: func(ctx context.Context, project string) (string, error) {
@@ -224,8 +230,12 @@ func registerScreens(appCtx context.Context, in *instance) {
 	pb := wfbind.ProjectBinder{DB: pool, Catalog: in.catalog}
 	startChat(appCtx, env, in.name, actions.Services{ // v1-b-deputy (cmd/ao/chat.go): the deputy-owner's gateway calls the same services the pages above do
 		Workflows: wfService, Agents: agents, Environments: envService, Projects: &prsvc.Service{UoW: pb.Unit(), Connectors: pb},
-		Settings: &stsvc.Service{UoW: store.SettingsUnit{DB: pool}}, Providers: provs, ToolServers: tools, SkillSources: srcs,
-		Cards: env.Cards.(*store.Cards), Provision: deputyProvision{projectsDeps.Prov, pool}, CodeHosts: hosts, Images: deputyImages{pool, imgRun}, Deploy: ops.Deploy{DB: pool}})
+		Settings: &stsvc.Service{UoW: store.SettingsUnit{DB: pool}}, Providers: provs, ToolServers: tools, SkillSources: srcs, Skills: local,
+		Cards: env.Cards.(*store.Cards), Provision: deputyProvision{projectsDeps.Prov, pool}, CodeHosts: hosts, Images: deputyImages{pool, imgRun}, Deploy: ops.Deploy{DB: pool},
+		Moves: deputymoves.Cards{Engine: in.eng, Pool: pool}})
 	workflows.Register(workflows.Deps{Core: srv, Svc: wfService}) // v1-c-workflows
 	startOps(appCtx, env, in.walls)                               // v1-b-alerts (cmd/ao/ops.go)
 }
+
+// artifactsDir is the store of evidence and attachment files: the importer writes it, a run's render reads reports from it.
+func artifactsDir() string { return envOr("AO_ARTIFACTS", "/srv/ao_app/artifacts") }

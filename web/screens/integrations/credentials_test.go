@@ -8,12 +8,14 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	domain "agent_orchestrator/pkg/domain/integrations"
 	svc "agent_orchestrator/pkg/service/integrations"
+	"agent_orchestrator/pkg/skills"
 	"agent_orchestrator/pkg/store"
 	"agent_orchestrator/pkg/store/dbtest"
 	"agent_orchestrator/web/core"
@@ -52,6 +54,7 @@ func (v *vault) Meta(context.Context) (map[string]domain.ValueMeta, error) {
 }
 
 type site struct {
+	local     *skills.Store // the local skills repository New skill writes
 	ts        *httptest.Server
 	v         *vault
 	creds     *svc.Credentials
@@ -99,10 +102,13 @@ func newSite(t *testing.T) *site {
 	hosts := &svc.CodeHosts{UoW: uow, Broker: hb, Vault: v, GlobalMount: "agent_orchestrator"}
 	sk, tok := newSkillsStore(), &tokens{value: "bot-token"}
 	srcs := &svc.SkillSources{UoW: uow, Store: sk, Broker: tok, Credentials: creds}
-	integrations.Register(integrations.Deps{Core: srv, Credentials: creds, ToolServers: tools, SkillSources: srcs, CodeHosts: hosts, Targets: &svc.Targets{UoW: uow, Servers: tools}})
+	script, _ := filepath.Abs("../../../ops/skills/skills.sh")
+	dir := t.TempDir()
+	local := &skills.Store{Script: script, Repo: filepath.Join(dir, "skills.git"), Export: filepath.Join(dir, "export")}
+	integrations.Register(integrations.Deps{Core: srv, Credentials: creds, ToolServers: tools, SkillSources: srcs, LocalSkills: &svc.LocalSkills{UoW: uow, Store: local}, CodeHosts: hosts, Targets: &svc.Targets{UoW: uow, Servers: tools}})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &site{oa: oa, ts: ts, v: v, creds: creds, uow: uow, chk: chk, sk: sk, tok: tok, hb: hb, hosts: hosts, connector: func(t *testing.T, slug, c, cfg string) { dbtest.Connector(t, ctx, pool, slug, c, cfg) }, skill: func(slug string, skills ...string) { dbtest.ProjectSkills(t, ctx, pool, slug, skills...) }, lists: func(slug string, servers ...string) { dbtest.EnvServers(t, ctx, pool, slug, servers...) },
+	return &site{local: local, oa: oa, ts: ts, v: v, creds: creds, uow: uow, chk: chk, sk: sk, tok: tok, hb: hb, hosts: hosts, connector: func(t *testing.T, slug, c, cfg string) { dbtest.Connector(t, ctx, pool, slug, c, cfg) }, skill: func(slug string, skills ...string) { dbtest.ProjectSkills(t, ctx, pool, slug, skills...) }, lists: func(slug string, servers ...string) { dbtest.EnvServers(t, ctx, pool, slug, servers...) },
 		seen: func(server string, tools ...string) { dbtest.SeenTools(t, ctx, pool, server, tools...) }, conn: func(slug, name string) { dbtest.ConnectorSecret(t, ctx, pool, slug, "TOKEN", name) }}
 }
 

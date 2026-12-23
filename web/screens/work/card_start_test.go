@@ -7,13 +7,12 @@ import (
 	"testing"
 
 	"agent_orchestrator/pkg/graph"
-	"agent_orchestrator/web/core"
 )
 
 func cardPanelHTML(t *testing.T, vm cardPage) string {
 	t.Helper()
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	return string(w.render("card_panel", &vm))
 }
 
@@ -51,7 +50,7 @@ func TestABlockedSetupProblemLinksToWhatEachRunGets(t *testing.T) {
 		t.Errorf("a block of the agent's own has a setup link: %q", h)
 	}
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	s := string(w.render("card_page", &cardPage{Key: "JR-1", BlockedText: "The run could not start.", FixHref: "/projects/jr1/environment/plan", FixText: "Open what each run gets", Env: &envVM{Name: "e"}})) // the reason is in the banner at the top of the card page (UX pass, should-fix 11)
 	if !strings.Contains(s, `id="blocked-fix" href="/projects/jr1/environment/plan"`) {
 		t.Errorf("the blocked text has no link to the fix:\n%s", s)
@@ -129,5 +128,16 @@ func TestTheGateStateLabelsFollowTheProjectsKind(t *testing.T) {
 	got := labels("files")
 	if strings.Contains(got, "target system") || strings.Contains(got, "checks itself") || !strings.Contains(got, "looked at the change itself") || !strings.HasSuffix(got, "| Diff") {
 		t.Errorf("files project: %q", got)
+	}
+}
+
+func TestALongBlockReasonIsFoldedUnderItsStart(t *testing.T) {
+	w := &W{}
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
+	long := "The run could not start. " + strings.Repeat("podman said no; ", 40) + "END-reason"
+	s := string(w.render("card_page", &cardPage{Key: "JR-1", BlockedText: long, Env: &envVM{Name: "e"}}))
+	head, rest, folded := strings.Cut(s, `<details class="long-text">`)
+	if !folded || strings.Contains(head, "END-reason") || !strings.Contains(rest, "END-reason") {
+		t.Errorf("a long reason is not folded with the whole text behind it:\n%.600s", s)
 	}
 }

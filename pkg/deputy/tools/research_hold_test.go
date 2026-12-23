@@ -19,7 +19,7 @@ func markedRun(context.Context, int64) (deputy.Caller, error) {
 func TestAResearchMarkedTurnHoldsByImpact(t *testing.T) {
 	ran := map[string]int{}
 	var acts []actions.Action
-	for _, c := range []string{"setup", "integrations", "agents", "environments", "schedules", "updates", "workflows", "projects", "limits", "resume", "never_alone", "cards"} {
+	for _, c := range []string{"setup", "integrations", "agents", "environments", "schedules", "updates", "workflows", "projects", "limits", "resume", "never_alone", "cards", actions.ClassMoves} {
 		c := c
 		acts = append(acts, actions.Action{Name: "do_" + c, Class: c, Target: func(json.RawMessage) (actions.Target, error) {
 			return actions.Target{Kind: actions.KindSetting, Name: c}, nil
@@ -53,7 +53,7 @@ func TestAResearchMarkedTurnHoldsByImpact(t *testing.T) {
 		}
 		return out
 	}
-	for _, c := range []string{"setup", "integrations", "agents", "environments", "schedules", "updates", "workflows", "projects", "limits", "resume", "never_alone"} {
+	for _, c := range []string{"setup", "integrations", "agents", "environments", "schedules", "updates", "workflows", "projects", "limits", "resume", "never_alone", actions.ClassMoves} { // a card move waits too
 		if out := call("do_" + c); out != deputy.HeldWords || ran[c] != 0 {
 			t.Errorf("class %s in a marked turn: %q (ran %d)", c, out, ran[c])
 		}
@@ -64,8 +64,8 @@ func TestAResearchMarkedTurnHoldsByImpact(t *testing.T) {
 	if out := call("list_setup"); out != "listed" {
 		t.Errorf("a read action is free: %q", out)
 	}
-	if len(heldArgs) != 11 {
-		t.Errorf("held %d, want 11", len(heldArgs))
+	if len(heldArgs) != 12 {
+		t.Errorf("held %d, want 12", len(heldArgs))
 	}
 	allowed["setup"] = true
 	if out := call("do_setup"); out != "did setup" || ran["setup"] != 1 {
@@ -83,7 +83,7 @@ func TestAResearchMarkedTurnHoldsByImpact(t *testing.T) {
 			t.Errorf("%s was held in a marked turn", name)
 		}
 	}
-	if len(heldArgs) != 11 {
+	if len(heldArgs) != 12 {
 		t.Errorf("a free write was held: %d", len(heldArgs))
 	}
 	// no way to read the switch: held, never done

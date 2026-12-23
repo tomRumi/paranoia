@@ -96,7 +96,7 @@ func BasePositions(g *rules.Graph) []Pos {
 				w.Settle()
 				return id, rules.Position{Name: "blocked@" + n.ID, Column: blocked, Node: n.ID, BlockedIn: stage, Passed: ledgerBefore(g, n.ID).Copy(), Placement: w.View(id).Placement}
 			}, nil, false})
-		case n.Type == "connector":
+		case publishes(g, n.ID):
 			ps = append(ps, Pos{"blocked@" + n.ID + " (the connector refused the publish)", func(w *World) (int64, rules.Position) {
 				id := w.NewCard("pos")
 				w.WalkTo(id, "n15", "waiting_gate")
@@ -302,4 +302,9 @@ func stateBound(g *rules.Graph) []Pos {
 			return id, p
 		}, nil, false},
 	}
+}
+
+func publishes(g *rules.Graph, id string) bool {
+	n, _ := g.N(id)
+	return n.Type == "connector" && n.Action == "publish"
 }

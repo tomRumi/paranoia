@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"agent_orchestrator/pkg/contract"
+	dagents "agent_orchestrator/pkg/domain/agents"
 	agsvc "agent_orchestrator/pkg/service/agents"
 	"agent_orchestrator/pkg/service/integrations"
 )
@@ -23,12 +24,15 @@ func (m agentMover) MoveModel(ctx context.Context, by int64, agent string, from,
 		return err
 	}
 	on := v.Provider == from.Provider
-	mainHeld := on && (from.Model == "" || v.Model == from.Model)
+	mainHeld := on && (from.Model == "" || (v.ModelFamily == "" && v.Model == from.Model)) // removing one model leaves "Latest" as it is
 	subHeld := on && v.SubagentModel != "" && (from.Model == "" || v.SubagentModel == from.Model)
 	in := configOf(v.Effort, v.Harness, v.MaxTurns)
-	in.Provider, in.Model, in.SubagentModel = v.Provider, v.Model, v.SubagentModel
+	in.Provider, in.Model, in.SubagentModel = v.Provider, v.Choice(), v.SubagentModel
 	if mainHeld {
 		in.Provider, in.Model = to.Provider, to.Model
+		if v.ModelFamily != "" && dagents.Family(to.Model) == v.ModelFamily {
+			in.Model = v.Choice()
+		}
 	}
 	switch {
 	case in.Provider != v.Provider:
@@ -52,7 +56,7 @@ func (m agentMover) DropSkills(ctx context.Context, by int64, agent, source stri
 	})
 	joined := strings.Join(keep, " ")
 	in := configOf(v.Effort, v.Harness, v.MaxTurns)
-	in.Provider, in.Model, in.SubagentModel, in.Skills = v.Provider, v.Model, v.SubagentModel, &joined
+	in.Provider, in.Model, in.SubagentModel, in.Skills = v.Provider, v.Choice(), v.SubagentModel, &joined
 	_, err = m.svc.SaveConfig(ctx, contract.ActorID(by), agent, in)
 	return err
 }

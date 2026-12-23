@@ -66,11 +66,28 @@
     var f = e.target.closest && e.target.closest('form[data-confirm]');
     if (f && !window.confirm(f.getAttribute('data-confirm'))) e.preventDefault();
   }, true);
+  // Chat sessions: Escape leaves a rename; the delete question closes the phone's session panel, and gives the focus back to the row it was asked from
+  document.addEventListener('keydown', function (e) {
+    var f = e.key === 'Escape' && e.target.closest && e.target.closest('.cs-ren');
+    if (f) { e.preventDefault(); e.stopPropagation(); $('[data-cancel]', f).click(); }
+  }, true);
+  var asked = null;
+  document.addEventListener('show.bs.modal', function (e) {
+    if (e.target.id !== 'session-modal') return;
+    var row = e.relatedTarget && e.relatedTarget.closest('.cs-row'), side = $('#chat-side');
+    asked = row && $('.cs-m', row);
+    var oc = side && bootstrap.Offcanvas.getInstance(side); if (oc) oc.hide();
+    $('#session-modal-content').innerHTML = '';
+  });
+  document.addEventListener('hidden.bs.modal', function (e) { if (e.target.id !== 'session-modal' || !asked) return; asked.focus(); if (document.activeElement !== asked && $('#sessions-open')) $('#sessions-open').focus(); });
   document.addEventListener('keydown', function (e) {
     var t = e.target, typing = t.matches && t.matches('input,textarea,select,[contenteditable]');
     if (e.key === 'Escape') { closeOv(); return; }
     if (!typing && !$('#ov') && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'c') { var n = $('#nav-new'); if (n) { e.preventDefault(); n.click(); } return; }
-    if (e.key === 'Enter' && !e.shiftKey && t.matches && t.matches('textarea#comp-text') && t.value.trim()) { e.preventDefault(); t.form.requestSubmit(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && t.matches && t.matches('textarea#comp-text, textarea[data-enter]')) {
+      var files = $('input[type=file]', t.form);
+      if (t.value.trim() || (files && files.files.length)) { e.preventDefault(); t.form.requestSubmit(); }
+    }
     if (e.key === 'Enter' && t.matches && t.matches('.cd') ) { var g = t.getAttribute('data-go'); if (g) location.href = g; }
   });
   document.addEventListener('change', function (e) {
@@ -109,7 +126,8 @@
   function showThumbs(input, box) {
     fileList(input.files).forEach(function (f) {
       var t = document.createElement('span'); t.className = 'pk-t';
-      var img = document.createElement('img'); img.alt = f.name; img.src = URL.createObjectURL(f);
+      var img = document.createElement('img'), rd = new FileReader(); img.alt = f.name; // a data: address: the CSP allows no blob: image
+      rd.onload = function () { img.src = rd.result; }; rd.readAsDataURL(f);
       var x = document.createElement('button'); x.type = 'button'; x.textContent = '\u00d7'; x.setAttribute('aria-label', 'Remove ' + f.name);
       x.addEventListener('click', function () {
         var dt = new DataTransfer();
@@ -129,10 +147,15 @@
       box.appendChild(row);
     });
   }
-  function attachTarget() { return $('#dlgf #f-file') || $('#attach-file'); }
+  // the form under the pointer or with the focus takes the files: the pane's own, else the page's, else the open pane's
+  function attachTarget(at) {
+    var pane = $('#pane.show'), mine = pane && $('#pane-attach-file');
+    if (mine && at && pane.contains(at)) return mine;
+    return $('#dlgf #f-file') || $('#attach-file') || mine;
+  }
   document.addEventListener('paste', function (e) {
     var files = fileList(e.clipboardData && e.clipboardData.files).filter(function (f) { return f.size > 0; });
-    var input = attachTarget();
+    var input = attachTarget(e.target);
     if (input) files = pickable(input, files);
     if (!files.length || !input) return; // text pastes are left alone
     e.preventDefault();
@@ -140,7 +163,7 @@
   });
   ['dragenter', 'dragover'].forEach(function (t) {
     document.addEventListener(t, function (e) {
-      if (!attachTarget() || !e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') < 0) return;
+      if (!attachTarget(e.target) || !e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') < 0) return;
       e.preventDefault(); document.body.classList.add('dropping');
     });
   });
@@ -148,7 +171,7 @@
     document.addEventListener(t, function (e) { if (t === 'drop' || !e.relatedTarget) document.body.classList.remove('dropping'); });
   });
   document.addEventListener('drop', function (e) {
-    var input = attachTarget();
+    var input = attachTarget(e.target);
     if (!input || !e.dataTransfer || !e.dataTransfer.files.length) return;
     e.preventDefault();
     addToInput(input, pickable(input, fileList(e.dataTransfer.files)));

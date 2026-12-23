@@ -5,7 +5,7 @@
 # here, and once the list is at MAX it needs this ceiling raised too: a reviewed change to this file, never a line slipped into the list. Lower MAX when tests move off the box.
 # Shown able to fail: it refuses samples of each rule before it looks at the tree.
 set -euo pipefail; cd "$(dirname "$0")/../.."
-MAX=46   # 46: M4 PR 6 adds the stacked build on the real builder (cmd/ao TestBoxAStackedBuildFindsWhatTheHarnessesNeed) and the check of a real image (pkg/imagebuild TestBoxTheCheckReadsARealImage)
+MAX=47   # 47: PAR-132 adds the two-card publish on a scratch Forgejo (ci/engine/gate TestTwoApprovedCardsArePublishedOnARealForgejo)
 check() { # list : prints each refusal; returns 1 when there is one
   local list=$1 rc=0 n=0 kw pkg t cls rest f
   while read -r kw pkg t cls rest; do

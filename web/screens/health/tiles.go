@@ -248,7 +248,7 @@ func (h *H) egressTile(ctx context.Context, now string, pl proxyLog, stray int) 
 }
 
 func (h *H) diskTile(ctx context.Context, now string) Tile {
-	t := Tile{Key: "disk", Icon: "disk", Label: "Disk", Source: "readiness probe on the runs' directory " + h.RunDir, At: now}
+	t := Tile{Key: "disk", Icon: "disk", Label: "Disk", Source: "readiness probe on the runs' directory", At: now}
 	if h.Disk == nil {
 		t.Val, t.Sub, t.Dot = "?", "Disk usage is not measured on this instance.", "n"
 		return t

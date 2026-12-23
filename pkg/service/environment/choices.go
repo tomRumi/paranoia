@@ -118,7 +118,7 @@ func (s *Service) agentViews(ctx context.Context, nodes []environment.WorkflowNo
 			}
 		}
 		if p, err := s.UoW.Read().Providers().Get(ctx, r.Provider); err == nil {
-			v.KeyVar, v.Hosts = integrations.EnvVarFor(p.Auth), p.Hosts()
+			v.KeyVar, v.Held, v.Hosts = integrations.EnvVarFor(p.Auth), integrations.KeyViaBroker(p.Auth, p.Key != nil), p.Hosts()
 			if p.Key != nil {
 				v.Key = p.Key.DisplayName()
 			}

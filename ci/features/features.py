@@ -4,6 +4,7 @@
   owner PATH...             the feature (and the role: code, tests, ui_tests) of each path
   select [BASE]             the suites a change needs, one per line (<feature>-backend, <feature>-ui), from `git diff BASE...HEAD` (BASE default main, then origin/main). A suite runs when a path its
                             feature OWNS changed, or its map entry changed (ci/features.yaml, old and new); a package only reached by imports or data reads has its Go tests run by `fast`, not its scripts
+  packages [BASE]           the Go packages ci/card-check.sh tests: those of the steps file's `fast` step, on one line
   suite NAME [--full]       what suite NAME runs: one `go <packages>` line, then one `script <path>` line per script (--full adds the nightly scripts)
   steps [BASE] [--old-map FILE] [--files F...]  a chain steps file (ci/chain.sh): the gates first, then harness-contract, fast (go vet and go test of the touched Go packages and of every package that
                             imports one, transitively; a test-only import stops at its importer), then the selected suites. --files: the changed files are given (no git; the selftest's synthetic lists);
@@ -342,12 +343,17 @@ GATES_FIRST = ['ci/deps.sh', 'ci/imports.sh', 'ci/generic-names.sh', 'ci/tracked
 FAST_TEST = 'ci/stack up pg >/dev/null && AO_TEST_GIT_IMAGE=localhost/ao-tools-build:1 AO_REQUIRE_GIT_IMAGE=1 go test -timeout 40m %s && echo FAST OK'
 
 
+def test_packages(doc, files, graph):
+    """(touched packages, the packages whose Go tests a change needs): the touched ones, every package that imports one, and those of the features the change touches."""
+    t, reached = reach(graph, files, script_set(doc))
+    hit = hit_roles(entries(doc), files)
+    return t, reached | {p for n in hit for p in (doc['features'][n].get('backend') or {}).get('go') or []}
+
+
 def fast_step(doc, files, graph):
     """The `fast` step line, or None when no Go package is touched or reached (a docs-only change runs the gates only). gofmt and go vet: the touched packages; go test: those, every package
     that imports one (go list), and the Go packages of the features the change touches."""
-    t, reached = reach(graph, files, script_set(doc))
-    hit = hit_roles(entries(doc), files)
-    pkgs = reached | {p for n in hit for p in (doc['features'][n].get('backend') or {}).get('go') or []}
+    t, pkgs = test_packages(doc, files, graph)
     if not pkgs:
         return None
     gofiles = [f for f in files if f.endswith('.go') and not f.startswith('vendor/') and os.path.exists(f)]
@@ -409,6 +415,9 @@ def main(a):
         for p in a[1:]:
             o = owner(ents, p); print('%s %s' % (p, ('%s %s' % (o[1], o[2])) if o else 'NONE'))
         return 0
+    if a[0] == 'packages':   # what ci/card-check.sh tests; no base: everything
+        _, _, files = changed(a[1] if len(a) > 1 else None)
+        print('./...' if files is None else ' '.join(sorted(test_packages(doc, files, go_graph())[1]))); return 0
     if a[0] == 'select':
         b, mb, files = changed(a[1] if len(a) > 1 else None)
         if files is None:

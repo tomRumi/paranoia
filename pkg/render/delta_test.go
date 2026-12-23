@@ -89,9 +89,9 @@ func TestAResumedWakeGetsTheDeltaAndIsToldNotToReorient(t *testing.T) {
 	if !strings.HasPrefix(string(files["inbox/ready.md"]), "Wake: resumed.") || !strings.Contains(string(files["inbox/msg.json"]), "resumed wake: read only /inbox/delta.md") || !strings.Contains(string(files["inbox/msg.json"]), "unless you lost the text") || !strings.Contains(string(files["inbox/ready.md"]), "unless you lost the text") || !strings.Contains(string(files["inbox/ready.md"]), "do not remember your earlier run on this card: then orient as on a first wake") {
 		t.Errorf("ready.md and the wake message say it is a resumed wake:\n%s\n%s", files["inbox/ready.md"], files["inbox/msg.json"])
 	}
-	// the owner's answer on a resumed wake is still the owner's, with the same pointer
+	// an answer with no record on a resumed wake is nobody's, with the same pointer
 	files, _ = rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: "dl-now", Verb: "deliver", Message: "use blue"})
-	if m := string(files["inbox/msg.json"]); !strings.Contains(m, "The owner answered your question: use blue") || !strings.Contains(m, "/inbox/delta.md") {
+	if m := string(files["inbox/msg.json"]); !strings.Contains(m, "Someone answered your question: use blue") || !strings.Contains(m, "/inbox/delta.md") {
 		t.Errorf("the answer carries the pointer: %s", m)
 	}
 }
@@ -310,5 +310,14 @@ func TestAGitProjectsRunIsToldWhereTheMergedMainIs(t *testing.T) {
 	}
 	if s := string(files["inbox/ready.md"]); strings.Contains(s, "origin/main") {
 		t.Errorf("a project that keeps nothing in git has no origin/main:\n%s", s)
+	}
+}
+
+// A take-back that a Re-run gave up: the agent's next run is told why it runs again (PAR-67).
+func TestTheDeltaSaysWhyTheAgentRunsAgain(t *testing.T) {
+	ctx, pool := resumedCard(t, "tb", 309)
+	addHistory(t, ctx, pool, "tb-now", "run", "run.takeback_dropped", "the agent runs again, because the work of R-7 cannot be taken as it is: WHY-DROPPED", "30 minutes")
+	if d := string(wake(t, ctx, pool, "tb-now", "deliver")["inbox/delta.md"]); !strings.Contains(d, "WHY-DROPPED") {
+		t.Errorf("delta.md does not say why:\n%s", d)
 	}
 }

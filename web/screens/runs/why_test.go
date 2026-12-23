@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"agent_orchestrator/pkg/blockfix"
 )
 
 // Journey 4, step 4.5: "Why it ended" is one plain sentence and a link to the page that fixes it, never the raw log; Re-run is the primary action only when a re-run can help.
@@ -30,6 +32,8 @@ func TestWhyItEndedIsAPlainSentenceWithALinkToTheFix(t *testing.T) {
 			"/projects/jr1/environment/plan", false, "setup", "what each run gets", []string{"137", "signal"}},
 		{"the agent ended without a result", whyIn{Status: "failed", Tag: "AGENT", Project: "jr1", Agent: "engineer", Card: "JR-1", Reason: "Harness ended without a typed result, exit 0"},
 			"/card/JR-1", true, "without", "card", []string{"exit 0"}},
+		{"a chat run's provider does not know the model", whyIn{Status: "failed", Project: "system", Agent: "deputy-owner", Provider: "claude-max", Reason: blockfix.UnknownModel("claude-max", "claude-opus-9")},
+			"/integrations/providers/claude-max/models", false, "claude-opus-9", "Models", nil},
 	} {
 		w := explain(c.in)
 		if !strings.Contains(strings.ToLower(w.Words), c.wantInWords) || w.Href != c.href || w.RerunHelps != c.rerunHelps || !strings.Contains(strings.ToLower(w.Label), strings.ToLower(c.wantInLabel)) {

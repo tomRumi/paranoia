@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/ready"
 )
 
@@ -118,16 +119,13 @@ func TestAStoppedRunSaysWhichCapAndWhatItLastSaid(t *testing.T) {
 			t.Errorf("report %q:\n got  %q\n want %q", c.report, o.why, c.want)
 		}
 	}
-	long := `{"stop_reason":"turn_cap","turns":3,"summary":"` + string(make([]byte, 0)) + `line one\nline two ` + func() string {
-		b := make([]byte, 600)
-		for i := range b {
-			b[i] = 'x'
+	for _, n := range []int{3000, 5000} { // a statement is kept up to cut.Max; beyond it the cut is said
+		long := `{"stop_reason":"turn_cap","turns":3,"summary":"line one\nline two ` + strings.Repeat("x", n) + ` END"}`
+		o := classify(seen{run: run, st: contract.ContainerState{Exists: true, Status: "exited", ExitCode: 15, Report: []byte(long)}, now: now, grace: 20 * time.Second, node: "Build"})
+		whole, marked := strings.Contains(o.why, "x END."), strings.Contains(o.why, "(cut; the rest is not kept)")
+		if whole != (n < cut.Max) || marked == whole || len(o.why) > cut.Max+200 || !strings.HasSuffix(o.why, "Re-run continues it.") {
+			t.Errorf("statement of %d: whole %v, marked %v, %d long", n, whole, marked, len(o.why))
 		}
-		return string(b)
-	}() + `"}`
-	o := classify(seen{run: run, st: contract.ContainerState{Exists: true, Status: "exited", ExitCode: 15, Report: []byte(long)}, now: now, grace: 20 * time.Second, node: "Build"})
-	if len(o.why) > 420 || o.why[len(o.why)-len("Re-run continues it."):] != "Re-run continues it." {
-		t.Errorf("a long statement is cut: %d %q", len(o.why), o.why)
 	}
 }
 

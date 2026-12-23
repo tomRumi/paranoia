@@ -35,8 +35,9 @@ bad=0
 red() { echo "RED $*"; bad=$((bad + 1)); }   # the log paths named in a RED line are gone with the job: the tail printed after it is the evidence
 tail_log() { fail_blocks "$1"; echo "---- last 40 lines of $1"; tail -n 40 "$1"; echo "----"; }   # gate logs hold no secrets: no gate prints the environment (grep of ci/gates, 2026-11-23)
 # Every failure in the log, not only its tail (the tail of a 60-package `go test` is the package summary and hides the failing test's name, PR #124/#125, 2026-12-14): each `--- FAIL`, `panic:`, `FAIL<tab>pkg`
-# and `FAIL` line with the indented lines (the test's output, a stack) after it, 60 lines at most per block; nothing when the log holds none.
-fail_blocks() { local f; f=$(awk '/^[ \t]*--- FAIL|^panic:|^FAIL(\t|$)/ {print; k=60; next} k>0 && /^[ \t]/ {print; k--; next} {k=0}' "$1")
+# and `FAIL` line with the indented lines (the test's output, a stack) after it, 60 lines at most per block; and each `FAIL  ` line of a browser test or a script (indented, that line alone: the lines after it are
+# other checks); nothing when the log holds none.
+fail_blocks() { local f; f=$(awk '/^[ \t]+FAIL  / {print; k=0; next} /^[ \t]*--- FAIL|^panic:|^FAIL(\t|$)/ {print; k=60; next} k>0 && /^[ \t]/ {print; k--; next} {k=0}' "$1")
   [ -z "$f" ] || { echo "---- failures in $1"; echo "$f"; }; }
 
 build() { go build -trimpath -o bin/ ./cmd/... && go build -o bin/engd ./ci/engine/engd; }

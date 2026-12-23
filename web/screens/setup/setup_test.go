@@ -815,7 +815,9 @@ func TestConfigFormOffersExactlyWhatSaveAccepts(t *testing.T) {
 	options := func(page, id string) (out []string) {
 		sel := regexp.MustCompile(`(?s)<select[^>]*id="` + id + `".*?</select>`).FindString(page)
 		for _, m := range regexp.MustCompile(`<option value="([^"]*)"`).FindAllStringSubmatch(sel, -1) {
-			out = append(out, m[1])
+			if !strings.HasPrefix(m[1], "latest:") { // the "Latest" choices above the ids: latest_test.go
+				out = append(out, m[1])
+			}
 		}
 		return out
 	}

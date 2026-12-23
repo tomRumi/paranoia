@@ -107,7 +107,8 @@ func (s *Service) firstVersion(ctx context.Context, r agents.AgentRepo, in NewAg
 		case !ok:
 			return v, "", contract.Refuse(422, "Provider %q does not exist.", in.Provider)
 		}
-		v = agents.Version{ProviderID: p.ID, Model: strings.TrimSpace(in.Model), Effort: "medium", Harness: in.Harness, Instructions: agents.CleanText(in.Instructions), Skills: []string{}, Note: SetupNote,
+		model, family := agents.ParseChoice(in.Model)
+		v = agents.Version{ProviderID: p.ID, Model: model, ModelFamily: family, Effort: "medium", Harness: in.Harness, Instructions: agents.CleanText(in.Instructions), Skills: []string{}, Note: SetupNote,
 			Permissions: readOnly()}
 		if in.Harness == "" {
 			return v, "", contract.Refuse(422, "Pick a harness: the program that runs the agent.")

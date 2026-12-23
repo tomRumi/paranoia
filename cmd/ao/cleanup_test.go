@@ -2,10 +2,12 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"agent_orchestrator/pkg/gitsync"
 	"agent_orchestrator/pkg/launcher"
 )
 
@@ -46,6 +48,26 @@ func TestTheCleanupFollowsTheDatabase(t *testing.T) {
 		t.Error("the workspace of a deleted card is not in trash")
 	}
 
+	// a refused push of this card left a ref in the project's repository
+	var slug, key string
+	pool.QueryRow(ctx, `SELECT p.slug, p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.uid=$1::uuid`, uid).Scan(&slug, &key)
+	script, _ := filepath.Abs("../../ops/git/gitsync.sh")
+	c.git = &gitsync.Store{Script: script, Dir: t.TempDir(), Image: "unused"}
+	if err := c.git.Init(ctx, slug, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ := c.git.Repo(slug)
+	ref := "refs/unpushed/0123456789abcdef/card/" + key
+	if out, err := exec.Command("git", "--git-dir="+repo, "update-ref", ref, "refs/heads/main").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	kept := func() bool {
+		return exec.Command("git", "--git-dir="+repo, "rev-parse", "-q", "--verify", ref).Run() == nil
+	}
+	if _, err := c.dirs(ctx, time.Minute, false, ""); err != nil || !kept() {
+		t.Fatalf("the kept ref of a card that is not Done: %v, kept %v", err, kept())
+	}
+
 	// the run ended an hour ago, the card is Done: config and the card's workspace go, inbox and outbox stay
 	pool.Exec(ctx, `UPDATE ao.runs SET status='ok', ended_at=now()-interval '1 hour', work_back_at=now() WHERE run_key='k-rw'`)
 	pool.Exec(ctx, `UPDATE ao.cards SET state='done' WHERE uid=$1::uuid`, uid)
@@ -55,6 +77,9 @@ func TestTheCleanupFollowsTheDatabase(t *testing.T) {
 	}
 	if present(root, name+"/config") || !present(root, name+"/inbox/m") || !present(root, name+"/outbox/export/transcript.md") {
 		t.Errorf("an ended run keeps its inbox and outbox: config %v inbox %v outbox %v (%v)", present(root, name+"/config"), present(root, name+"/inbox"), present(root, name+"/outbox/export/transcript.md"), lines)
+	}
+	if kept() {
+		t.Errorf("the Done card's kept ref is still there: %v", lines)
 	}
 	if present(root, launcher.WorkspaceName(uid, "engineer")) {
 		t.Errorf("the Done card's workspace is still there: %v", lines)

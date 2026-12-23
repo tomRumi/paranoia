@@ -370,33 +370,16 @@ func (g *gateway) callHandler(name, class string) mcp.ToolHandler {
 		if g.sg.Keeps && g.lr.carriesSecret(req.Params.Arguments) {
 			return fail("refused", 0, fmt.Sprintf("the call was not made: it carries one of this run's secret values, and %s keeps what it is given for later runs to read. Write the fact without the value (say where the secret lives instead).", g.sg.Name))
 		}
-		g.mu.Lock()
-		cs, uerr := g.upstream(ctx)
-		g.mu.Unlock()
-		if uerr != nil {
-			return fail("error", 0, fmt.Sprintf("%s could not be reached; the call was not made", g.sg.Name))
-		}
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: req.Params.Arguments})
-		if err != nil && naive.On("retry") { // M2.2 rail: a lost call is repeated
-			g.mu.Lock()
-			g.dropUpstream()
-			cs, _ = g.upstream(ctx)
-			g.mu.Unlock()
-			res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: req.Params.Arguments})
-		}
-		if naive.On("sentlast") {
+		res, status, words := g.send(ctx, name, req.Params.Arguments)
+		if naive.On("sentlast") && status != "error" {
 			id, _ = g.lr.logSent(ctx, g.lr.b.Pool, g.sg.Name, name, class, req.Params.Arguments)
 		}
 		ms := time.Since(t0).Milliseconds()
-		if err != nil {
-			// The call left. Whether the back end acted is not known, and the broker NEVER repeats a call it lost (design 2.3): the model is told the outcome is unknown.
-			g.mu.Lock()
-			g.dropUpstream()
-			g.mu.Unlock()
-			return fail("unknown", ms, fmt.Sprintf("the connection to %s was lost while %s was running: the outcome is UNKNOWN. Do not assume it happened or that it did not; check before you try again.", g.sg.Name, name))
+		if words != "" {
+			return fail(status, ms, words)
 		}
 		raw, _ := json.Marshal(res)
-		status := "ok"
+		status = "ok"
 		if res.IsError {
 			status = "error"
 		}

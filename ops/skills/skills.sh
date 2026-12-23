@@ -2,7 +2,9 @@
 # The skills store of the product (design 9.3, backlog M4.2): a bare git repository `skills.git` that only this script writes, and read-only exports of one commit that runs mount at /skills.
 # Git is the native store for skills (history, branches, review by merge); this script is the only place the product runs git, and only on the bare repository and on directories it just made or
 # is told about as DATA, never in a tree an agent wrote: a run's /skills-new clone is read back by `takeback`, in a short-lived container with no network (design 9.4, 6.7).
-#   skills.sh seed <repo> <source-dir>...   put the skills of the source directories (each holds <skill>/SKILL.md) on main when they differ from main's head; prints the head commit
+#   skills.sh seed <repo> <source-dir>...   put the skills of the source directories (each holds <skill>/SKILL.md) on main when they differ from main's head; prints the head commit.
+#                                           A skill this box added, changed or removed itself is left as it is;
+#                                           one the product wrote and no longer ships is removed
 #   skills.sh head <repo>                   the commit main is at
 #   skills.sh export <repo> <exportdir> [<commit>]  git archive of main's head (or of the commit, which the repository must hold) into <exportdir>/<commit>/ (once per commit); prints that directory
 #   skills.sh clone <repo> <dir> <branch> <image>  a fresh clone of main on a new branch skill/<card>/<agent>, for a run with skill_write; <image> is the take-back's, which must be
@@ -23,7 +25,8 @@
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 G() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.file.allow=always "$@"; }
-author=(-c user.name="agent_orchestrator" -c user.email="paranoia@localhost")
+seeder=agent_orchestrator
+author=(-c user.name="$seeder" -c user.email="paranoia@localhost")
 cmd=${1:?usage: skills.sh seed|head|export|clone|takeback|save|log|restore|mirror|probe ...}; shift
 needimage() { podman image exists "$1" || { echo "the image $1 is not built on this box" >&2; exit 9; }; }
 skill_name() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "$cmd: $1 is not a skill name" >&2; exit 1; }; }
@@ -48,20 +51,56 @@ lift() {
     mv -- "$d/$s" "$d/$n" || return 1
   done
 }
+# clash REPO COMMIT NAME: whether a new skill NAME beside those of the commit would break lift above (a skill in a folder has the name) or swallow a folder of skills.
+clash() {
+  local f d a
+  G --git-dir="$1" cat-file -e "$2:$3/SKILL.md" 2>/dev/null && return 1
+  while IFS= read -r -d '' f; do
+    [[ $f == */*/SKILL.md ]] || continue
+    d=${f%/SKILL.md}
+    a=${d%/*}; while [[ $a == */* ]] && ! G --git-dir="$1" cat-file -e "$2:$a/SKILL.md" 2>/dev/null; do a=${a%/*}; done
+    G --git-dir="$1" cat-file -e "$2:$a/SKILL.md" 2>/dev/null && continue
+    [[ ${d##*/} == "$3" || $d == "$3"/* ]] && return 0
+  done < <(G --git-dir="$1" ls-tree -r -z --name-only "$2")
+  return 1
+}
 case $cmd in
 seed)
   repo=$1; shift
   [ -d "$repo" ] || { mkdir -p "$repo"; G init -q --bare -b main "$repo"; }
-  w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
+  repo=$(cd "$repo" && pwd)
+  w=$(mktemp -d); idx=$w.idx; trap 'rm -rf "$w" "$idx"' EXIT
   for s in "$@"; do for d in "$s"/*/; do [ -f "$d/SKILL.md" ] || continue; mkdir -p "$w/$(basename "$d")"; cp -R "$d". "$w/$(basename "$d")/"; done; done
-  rm -rf "$w/.git"
-  if G --git-dir="$repo" rev-parse -q --verify refs/heads/main >/dev/null 2>&1; then parent=(-p "$(G --git-dir="$repo" rev-parse refs/heads/main)"); else parent=(); fi
-  idx=$(mktemp -u); export GIT_INDEX_FILE=$idx
-  G --git-dir="$repo" --work-tree="$w" add -A -f . >/dev/null
-  tree=$(G --git-dir="$repo" write-tree)
-  if [ ${#parent[@]} -gt 0 ] && [ "$(G --git-dir="$repo" rev-parse "${parent[1]}^{tree}")" = "$tree" ]; then G --git-dir="$repo" rev-parse refs/heads/main; rm -f "$idx"; exit 0; fi
-  c=$(G --git-dir="$repo" "${author[@]}" commit-tree "$tree" ${parent[@]+"${parent[@]}"} -m "seed: skills from the product's seed directories")
-  G --git-dir="$repo" update-ref refs/heads/main "$c"; rm -f "$idx"; echo "$c" ;;
+  rm -rf "$w/.git"; export GIT_INDEX_FILE=$idx
+  # main starts from what it holds, and is moved only from the head that was read: a save made meanwhile makes the seed start again, it is never dropped
+  for try in 1 2 3 4 5; do
+    old=$(G --git-dir="$repo" rev-parse -q --verify refs/heads/main || true)
+    rm -f "$idx"; [ -z "$old" ] || G --git-dir="$repo" read-tree "$old"
+    for d in "$w"/*/; do
+      [ -f "$d/SKILL.md" ] || continue; n=$(basename "$d")
+      if [ -n "$old" ]; then
+        # what this box changed or removed itself is its own: the product replaces only what it wrote last
+        by=$(G --git-dir="$repo" log -1 --format=%an "$old" -- "$n")
+        [ -z "$by" ] || [ "$by" = "$seeder" ] || continue
+        if clash "$repo" "$old" "$n"; then echo "seed: $n is left out: a skill in a folder has this name" >&2; continue; fi
+        G --git-dir="$repo" ls-files -z -- "$n/" | G --git-dir="$repo" --work-tree="$w" update-index -z --force-remove --stdin
+      fi
+      G -C "$w" --git-dir="$repo" --work-tree="$w" add -f -- "$n" >/dev/null
+    done
+    # a skill the product wrote and no longer ships goes (seed directories with no skill at all are a broken checkout: nothing goes)
+    if [ -n "$old" ] && compgen -G "$w/*/SKILL.md" >/dev/null; then
+      while IFS= read -r -d '' n; do
+        [ ! -f "$w/$n/SKILL.md" ] && G --git-dir="$repo" cat-file -e "$old:$n/SKILL.md" 2>/dev/null || continue
+        [ "$(G --git-dir="$repo" log -1 --format=%an "$old" -- "$n")" = "$seeder" ] || continue
+        G --git-dir="$repo" ls-files -z -- "$n/" | G --git-dir="$repo" --work-tree="$w" update-index -z --force-remove --stdin
+      done < <(G --git-dir="$repo" ls-tree -z --name-only "$old")
+    fi
+    tree=$(G --git-dir="$repo" write-tree)
+    if [ -n "$old" ] && [ "$(G --git-dir="$repo" rev-parse "$old^{tree}")" = "$tree" ]; then echo "$old"; exit 0; fi
+    c=$(G --git-dir="$repo" "${author[@]}" commit-tree "$tree" ${old:+-p "$old"} -m "seed: skills from the product's seed directories")
+    if G --git-dir="$repo" update-ref refs/heads/main "$c" "$old"; then echo "$c"; exit 0; fi
+  done
+  echo "seed: main moved on every try; nothing was seeded" >&2; exit 1 ;;
 head) G --git-dir="$1" rev-parse refs/heads/main ;;
 export)
   repo=$1; out=$2
@@ -83,6 +122,7 @@ takeback)
 save)
   repo=$1; name=$2; file=$3; who=$4; skill_name "$name"
   old=$(G --git-dir="$repo" rev-parse -q --verify refs/heads/main) || { echo "save: the skills repository has no main yet" >&2; exit 1; }
+  ! clash "$repo" "$old" "$name" || { echo "save: a skill in a folder of the repository is named $name, or $name is a folder of skills: change that one in the repository, or use another name" >&2; exit 1; }
   idx=$(mktemp -u); export GIT_INDEX_FILE=$idx; trap 'rm -f "$idx"' EXIT
   blob=$(G --git-dir="$repo" hash-object -w -- "$file")
   G --git-dir="$repo" read-tree "$old"

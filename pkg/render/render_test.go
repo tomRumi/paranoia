@@ -43,6 +43,9 @@ func TestRenderRoleAndInbox(t *testing.T) {
 	if !(g >= 0 && g < c && c < a) {
 		t.Fatalf("goals, common rules, agent instructions in this order: %d %d %d\n%s", g, c, a, md)
 	}
+	if strings.Contains(md, "Call this conversation a session") {
+		t.Errorf("a card run is in no session:\n%s", md)
+	}
 	var role struct {
 		Harness    string            `json:"harness"`
 		Mode       string            `json:"mode"`
@@ -97,7 +100,7 @@ func TestRenderRoleAndInbox(t *testing.T) {
 	if err != nil || msg["text"] != "Your last turn ended and no result was submitted." || strings.Contains(msg["text"], "owner") {
 		t.Fatalf("a nudge is the engine's words as they are, never the owner's answer: %v %v", err, msg)
 	}
-	if files, _ = rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: "render-1", Message: "use blue"}); !strings.Contains(string(files["inbox/msg.json"]), "The owner answered your question: use blue") {
+	if files, _ = rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: "render-1", Message: "use blue"}); !strings.Contains(string(files["inbox/msg.json"]), "Someone answered your question: use blue") {
 		t.Fatalf("an answer still says whose it is: %s", files["inbox/msg.json"])
 	}
 	pool.Exec(ctx, `UPDATE ao.agent_versions SET instructions_md=repeat('x', 120000) WHERE id=(SELECT agent_version_id FROM ao.runs WHERE id=$1)`, run)
@@ -632,5 +635,37 @@ func TestTheBaseUrlOfARunWhoseKeyTheBrokerHoldsIsTheBrokersModelRoute(t *testing
 	}
 	if got := baseOf(`{"provider":{}}`); got != "https://models.example/api/v1" {
 		t.Errorf("a grant that does not proxy: base_url %v", got)
+	}
+}
+
+// The harness gets its tool call timeout from the Limits page: a longer research wait gives a longer limit, with no change in the code.
+func TestTheToolTimeoutOfARunFollowsTheResearchWait(t *testing.T) {
+	ctx := context.Background()
+	pool, err := store.Open(ctx, dbtest.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := seed.Apply(ctx, pool, "../../seed", seed.Options{ProjectsDir: "../../ci/fixtures/projects", HarnessDir: t.TempDir(), ContractOK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := dbtest.InsertRun(ctx, pool, "render-limit", "ro", "placeholder", 96); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ research, want int }{{20, 20*60 + 360}, {45, 45*60 + 360}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO ao.settings(key,value) VALUES ('research_wait_minutes',to_jsonb($1::int)),('ssh_timeout_seconds','60')
+			ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, c.research); err != nil {
+			t.Fatal(err)
+		}
+		files, err := rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: "render-limit", CardUID: "uid-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var role struct {
+			Timeout int `json:"tool_timeout_seconds"`
+		}
+		if err := json.Unmarshal(files["config/role.json"], &role); err != nil || role.Timeout != c.want {
+			t.Fatalf("research wait %d min: tool_timeout_seconds %d, want %d (%v)", c.research, role.Timeout, c.want, err)
+		}
 	}
 }

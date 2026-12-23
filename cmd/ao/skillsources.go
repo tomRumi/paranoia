@@ -25,6 +25,15 @@ func skillSourceService(uow domain.UnitOfWork, st *skills.Store, b integrations.
 	return svc
 }
 
+// localSkillService is the one save of a local skill, of the pages and the deputy-owner's action: nil store when this box has none (both say so).
+func localSkillService(uow domain.UnitOfWork, st *skills.Store) *integrations.LocalSkills {
+	svc := &integrations.LocalSkills{UoW: uow}
+	if st != nil {
+		svc.Store = st
+	}
+	return svc
+}
+
 func (s skillSourceStore) LocalHead(ctx context.Context) (string, error) { return s.st.Head(ctx) }
 
 // Mirror is the store's, its error in words: what the script said, without the command around it.

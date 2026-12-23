@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/domain/environment"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/ready"
@@ -332,7 +333,7 @@ func (w *Walls) Prepare(ctx context.Context, sp contract.WakeSpec) (contract.Wak
 func (w *Walls) ProxyUp(ctx context.Context) error {
 	out, err := w.Pod(ctx, "inspect", w.Net.Squid, "--format", "{{.State.Running}}")
 	if err != nil || out != "true" {
-		return fmt.Errorf("the container %s is not running (%s)", w.Net.Squid, firstLine(out))
+		return fmt.Errorf("the container %s is not running (%s)", w.Net.Squid, cut.Keep(strings.Join(strings.Fields(out), " ")))
 	}
 	return nil
 }

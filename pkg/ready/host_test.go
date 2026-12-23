@@ -383,26 +383,51 @@ func TestAFilledStdioSlotTheImageDoesNotCarryIsAFindingAtTheFirstRunOfAnyRole(t 
 	}
 }
 
-// A run with no card of its own (a deputy-owner chat) works for the goals it was pinned to, the system project's (pkg/chat Runner.Insert): it is not refused for
-// the goals of a project it does not have. Red before: every chat ended "The project has no goals written" and none ever ran.
-func TestACardlessRunWorksForTheGoalsItWasPinnedTo(t *testing.T) {
+// A run with no project (a chat, research, a scheduled chat) works for the goals it was pinned to, the system project's (pkg/chat Runner.Insert): it is not refused for
+// the goals of a project it does not have. On a fresh install those are the seeded ones.
+func TestARunWithNoProjectWorksForTheSystemProjectsGoals(t *testing.T) {
 	r := newRig(t)
-	r.x(`UPDATE ao.projects SET goals='the factory files every finding as a card' WHERE kind='system'`)
 	r.x(`UPDATE ao.runs SET kind='chat', project_id=NULL, card_id=NULL, goals_version_id=(SELECT g.id FROM ao.goals_versions g JOIN ao.projects p ON p.id=g.project_id
 		WHERE p.kind='system' ORDER BY g.version DESC LIMIT 1) WHERE run_key=$1`, r.key)
 	for _, p := range r.check().Problems {
 		if p.Code == "project_goals_empty" {
-			t.Fatalf("a chat pinned to the system project's goals is refused: %s", p.Text)
+			t.Fatalf("a chat on a fresh install is refused: %s", p.Text)
 		}
 	}
+	// pinned to none: the owner cleared them. The words themselves name the page, for a chat shows no Fix link.
 	r.x(`UPDATE ao.runs SET goals_version_id=NULL WHERE run_key=$1`, r.key)
 	found := false
 	for _, p := range r.check().Problems {
-		found = found || p.Code == "project_goals_empty" && p.Text == graph.GoalsGapText // the one sentence the turn-on and the pages say
+		if p.Code != "project_goals_empty" {
+			continue
+		}
+		found = true
+		if !strings.Contains(p.Text, "/projects/ao/settings#goals") || !strings.Contains(p.Text, "system project") {
+			t.Errorf("the words name no page: %s", p.Text)
+		}
+		if p.Fix == nil || p.Fix.Href != "/projects/ao/settings#goals" {
+			t.Errorf("fix: %+v", p.Fix)
+		}
 	}
 	if !found {
-		t.Error("a card-less run pinned to no goals is ready; want project_goals_empty")
+		t.Error("a run with no project pinned to no goals is ready; want project_goals_empty")
 	}
+}
+
+// A project's own run keeps the one sentence the turn-on and the pages say.
+func TestAProjectsRunWithoutGoalsSaysTheSharedSentence(t *testing.T) {
+	r := newRig(t)
+	r.x(`UPDATE ao.projects SET goals=''`)
+	r.x(`UPDATE ao.runs SET goals_version_id=NULL WHERE run_key=$1`, r.key)
+	for _, p := range r.check().Problems {
+		if p.Code == "project_goals_empty" {
+			if p.Text != graph.GoalsGapText {
+				t.Errorf("text: %s", p.Text)
+			}
+			return
+		}
+	}
+	t.Error("want project_goals_empty")
 }
 
 // imageChecked makes the run's harness one that needs bash and jq in its image (a claude or pi tree, ops/harness-stage.sh) and records the check of the run's image (its digest)
@@ -439,8 +464,8 @@ func TestARealHarnessOnAnImageThatLacksItsNeedsIsRefusedInWords(t *testing.T) {
 	}
 }
 
-// A skill source that cannot be read now is an Environment problem (retried by itself) whose error text is shown up to a whole word, never cut inside one.
-func TestSkillSourceReadErrorIsCutAtAWordBoundary(t *testing.T) {
+// A skill source that cannot be read now is an Environment problem (retried by itself) whose error text is given whole (it is what a history row and the next agent read).
+func TestSkillSourceReadErrorIsGivenWhole(t *testing.T) {
 	r := newRig(t)
 	r.x(`UPDATE ao.agent_versions SET skills='{a-skill}'`)
 	long := strings.Repeat("the database did not answer ", 8) + "end"
@@ -450,10 +475,15 @@ func TestSkillSourceReadErrorIsCutAtAWordBoundary(t *testing.T) {
 		t.Fatalf("an unreadable skill source: %+v", rep.Problems)
 	}
 	txt := rep.Problems[0].Text
-	if !strings.Contains(txt, "did not answer the ...)") {
-		t.Errorf("the error text is cut inside a word:\n%s", txt)
+	if !strings.Contains(txt, long) {
+		t.Errorf("the error text is cut:\n%s", txt)
 	}
-	if strings.Contains(txt, " end") {
-		t.Errorf("the long text is cut:\n%s", txt)
+}
+
+func TestAProbesErrorIsNotCutShort(t *testing.T) {
+	r := newRig(t)
+	r.h.P.SquidUp = func(context.Context) error { return errors.New(strings.Repeat("no container; ", 40) + "END-error") }
+	if got := r.check(); !strings.Contains(fmt.Sprintf("%+v", got), "END-error") {
+		t.Errorf("the error is cut: %+v", got)
 	}
 }

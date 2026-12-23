@@ -1,7 +1,7 @@
 // Package tools is the deputy-owner's MCP server, served by `ao serve` on loopback and reached only through the broker's gateway (ao.mcp_servers row deputy_tools): the gateway logs
 // every call in ao.tool_calls, serves write tools to rw runs only (ao.mcp_tools classes, seeded from Classes), and presents the per-boot token this server checks. Read tools read the
 // board, health, CI, the operator's journals and (query_db) the non-secret columns of the database; write tools only propose (a comment, a Backlog card, a check verdict, an alert acknowledgement) and are attributed to the deputy-owner. There is
-// no move and no decide: those are the engine's.
+// no decide tool: a gate is the owner's. A card is moved only through act (pkg/deputy/actions moves.go), which the engine holds to the workflow's own table.
 package tools
 
 import (
@@ -30,7 +30,6 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/deputy/actions"
-	"agent_orchestrator/pkg/evidence"
 	"agent_orchestrator/pkg/ops"
 	"agent_orchestrator/pkg/redact"
 	"agent_orchestrator/pkg/store"
@@ -39,7 +38,7 @@ import (
 // Classes is each tool's class for the gateway: read tools are served to every run of the deputy-owner's env, write tools to rw runs only. seed/system.json carries the same list
 // (TestSeedClassesEveryTool holds the two together).
 var Classes = map[string]string{
-	"list_cards": "read", "get_card": "read", "get_health": "read", "get_ci": "read", "read_journal": "read", "query_db": "read",
+	"list_cards": "read", "get_card": "read", "get_change": "read", "get_health": "read", "get_ci": "read", "read_journal": "read", "query_db": "read",
 	"comment_on_card": "write", "file_proposal": "write", "record_check": "write", "start_check": "write", "ack_alert": "write", "act": "write", "list_actions": "read", "research": "read",
 }
 
@@ -113,7 +112,7 @@ func (s *Server) Register(ctx context.Context, write func(ctx context.Context, t
 			return
 		}
 		if s.Alerts != nil {
-			s.Alerts.Raise(ctx, AlertKey, "deputy tools unavailable: the token could not be written to the vault through the broker: "+err.Error(), "deputy_tools")
+			s.Alerts.Raise(ctx, 0, AlertKey, "deputy tools unavailable: the token could not be written to the vault through the broker: "+err.Error(), "deputy_tools")
 		}
 		select {
 		case <-ctx.Done():
@@ -151,6 +150,8 @@ var defs = map[string]def{
 		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"stage":{"type":"string","maxLength":60}}}`, (*Server).listCards},
 	"get_card": {"Read one card: its body and scope, stage and state, its evidence (what the product and the agents recorded), its runs, its history, and its deputy-owner check.",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40}},"required":["card"]}`, (*Server).getCard},
+	"get_change": {"Read one part of a card's published change (the whole diff, when get_card shows it cut). get_card's ChangeNote says how many parts there are; a done check's pass needs every part read.",
+		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"part":{"type":"integer","minimum":1}},"required":["card","part"]}`, (*Server).getChange},
 	"get_health": {"The app's health (database, schema, engine loop) and the open alerts.", `{"type":"object","properties":{}}`, (*Server).getHealth},
 	"get_ci": {"The CI of record, the code host's Actions runs: for each project whose repository has CI (all of them, or the one named by its slug), the base branch's head (state, workflow, link) and the open pull requests' heads.",
 		`{"type":"object","properties":{"project":{"type":"string","maxLength":60}}}`, (*Server).getCI},
@@ -158,8 +159,8 @@ var defs = map[string]def{
 		`{"type":"object","properties":{"unit":{"type":"string","maxLength":40},"lines":{"type":"integer","minimum":1,"maximum":500}},"required":["unit"]}`, (*Server).readJournal},
 	"comment_on_card": {"Comment on a card, as the deputy-owner (a triage suggestion: size, model, next stage; or what you found).",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"text":{"type":"string","maxLength":8000}},"required":["card","text"]}`, (*Server).comment},
-	"file_proposal": {"Propose a change as a new card in a project's Backlog: what you saw (evidence) and the exact change. Nothing is applied until the owner takes it.",
-		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"title":{"type":"string","maxLength":200},"evidence":{"type":"string","maxLength":8000},"change":{"type":"string","maxLength":8000}},"required":["project","title","evidence","change"]}`, (*Server).proposal},
+	"file_proposal": {"Propose a change as a new card in a project's Backlog: what you saw (evidence) and the exact change, with the acceptance criteria the card is to meet. Nothing is applied until the owner takes it.",
+		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"title":{"type":"string","maxLength":200},"evidence":{"type":"string","maxLength":8000},"change":{"type":"string","maxLength":8000},"criteria":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":2000}}},"required":["project","title","evidence","change"]}`, (*Server).proposal},
 	"record_check": {"From chat: record a check of a Done card: verdict fail or cannot_check (never pass), a summary of what you looked at and saw, and the evidence (pages opened, lines read). A check run gives its verdict as its result (submit_result) instead.",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"verdict":{"type":"string","enum":["pass","fail","cannot_check"]},"summary":{"type":"string","maxLength":4000},"evidence":{"type":"string","maxLength":8000}},"required":["card","verdict","summary"]}`, (*Server).recordCheck},
 	"start_check": {"From chat: start a check run of a Done card (a new attempt when its last verdict is not pass). The check run looks and records its own verdict; a pass is never recorded from chat.",
@@ -211,14 +212,18 @@ func (s *Server) Call(ctx context.Context, runID int64, name string, args string
 	if err != nil {
 		return "", err
 	}
-	if s.holds(ctx, by, name, args) { // the run reaches the open web, or read a research answer: this write waits for the owner's Do it
+	widened, err := s.widens(ctx, by, name, args)
+	if err != nil {
+		return "", err
+	}
+	if widened != "" || s.holds(ctx, by, name, args) { // an open-web or research-marked run's write, or a change that widens the deputy-owner's rights: it waits for the owner's Do it
 		if s.Hold == nil {
 			return "", fmt.Errorf("refused: this run's writes wait for the owner's confirmation and this server cannot hold one, so %s was not done", name)
 		}
-		if _, err := s.Hold(ctx, by.RunID, deputy.SourceDeputy, name, "", json.RawMessage(args)); err != nil {
+		if _, err := s.Hold(ctx, by.RunID, deputy.SourceDeputy, name, widened, json.RawMessage(args)); err != nil {
 			return "", err
 		}
-		return deputy.HeldWords, nil
+		return strings.TrimSpace(deputy.HeldWords + " " + widened), nil
 	}
 	return d.do(s, ctx, by, json.RawMessage(args))
 }
@@ -391,6 +396,7 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 		Placement                                           int
 		Change                                              string `json:",omitempty"` // the product's record of the card's changed files, as published (evidence.PublishedChange); empty with ChangeNote when none landed
 		ChangeNote                                          string `json:",omitempty"` // why Change is empty or cut
+		Criteria                                            []criterion
 		Evidence                                            []ev
 		Runs                                                []run
 		History                                             []string
@@ -402,6 +408,9 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("there is no card %s", in.Card)
 	} else if err != nil {
+		return "", err
+	}
+	if c.Criteria, err = s.criteriaOf(ctx, id); err != nil {
 		return "", err
 	}
 	rows, err := s.DB.Query(ctx, `SELECT e.kind, e.title, left(coalesce(e.body,''),4000), coalesce(e.url,''), a.name, to_char(e.created_at,'YYYY-MM-DD HH24:MI') FROM ao.evidence e JOIN ao.actors a ON a.id=e.created_by
@@ -451,21 +460,6 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 	return asJSON(c)
 }
 
-// changeOf is the card's change as it was published (evidence.PublishedChange, the one reading the deputy's pass rests on), cut at evidence.ChangeCut bytes. With no change that landed it is
-// empty and the second result says why; the evidence list beside it may hold newer, emptier records (a merge leaves "no change against main").
-func (s *Server) changeOf(ctx context.Context, card int64) (body, note string, err error) {
-	ch, err := evidence.PublishedChange(ctx, s.DB, card)
-	switch {
-	case err != nil:
-		return "", "", err
-	case !ch.Published:
-		return "", "no change that landed: " + ch.Why, nil
-	case ch.Cut:
-		return ch.Body, "the change is cut; a pass cannot rest on a part of it", nil
-	}
-	return ch.Body, "", nil
-}
-
 func (s *Server) getHealth(ctx context.Context, _ deputy.Caller, _ json.RawMessage) (string, error) {
 	out := map[string]any{}
 	if s.Health != nil {
@@ -507,18 +501,24 @@ func (s *Server) comment(ctx context.Context, by deputy.Caller, args json.RawMes
 }
 
 func (s *Server) proposal(ctx context.Context, by deputy.Caller, args json.RawMessage) (string, error) {
-	var in struct{ Project, Title, Evidence, Change string }
+	var in struct {
+		Project, Title, Evidence, Change string
+		Criteria                         []string
+	}
 	if err := decode(args, &in); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(in.Evidence) == "" || strings.TrimSpace(in.Change) == "" {
 		return "", fmt.Errorf("a proposal needs the evidence (what you saw, with its source) and the exact change")
 	}
+	if err := store.CheckCriteria(in.Criteria); err != nil { // before the write: CreateCard would leave a blank one out, and a refused one files no card
+		return "", err
+	}
 	who, err := s.actor(ctx)
 	if err != nil {
 		return "", err
 	}
-	key, err := s.Cards.CreateCard(ctx, store.NewCard{Project: in.Project, Title: in.Title, List: "qualified", By: who, Run: by.RunID,
+	key, err := s.Cards.CreateCard(ctx, store.NewCard{Project: in.Project, Title: in.Title, List: "qualified", By: who, Run: by.RunID, Criteria: in.Criteria,
 		Body: "Proposed by the deputy-owner. Nothing is applied until the owner takes it.\n\n## Evidence\n\n" + strings.TrimSpace(in.Evidence) + "\n\n## The exact change\n\n" + strings.TrimSpace(in.Change)})
 	if err != nil {
 		return "", err

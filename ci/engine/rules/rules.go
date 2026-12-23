@@ -164,6 +164,7 @@ type Position struct {
 	Placement int
 	Parked    bool  // waits for the owner's answer to a question its agent asked (waiting_owner)
 	Deciding  bool  // blocked with a waiting engine Decision (rounds exceeded)
+	Restoring bool  // a restore of its target is asked for and not answered yet
 	Item      int64 // the Inbox item of that question; 0 when there is none
 }
 
@@ -188,12 +189,31 @@ type Outcome struct {
 	Stale  bool // the refusal is a stale command (409, recorded as dropped)
 }
 
+// mayMove tells whether the moves table has the cell for the role.
+func (g *Graph) mayMove(role, from, to string) bool {
+	for _, m := range g.Moves[role] {
+		if m[0] == from && m[1] == to {
+			return true
+		}
+	}
+	return false
+}
+
 // Expect states what should happen.
 func (g *Graph) Expect(c Cell) Outcome {
 	var o Outcome
 	refuse := func(id string) { o.Rules = append(o.Rules, id) }
 	if c.Role == "" {
 		refuse("M6")
+	}
+	delegated := c.Role != "" && c.Role != "owner" // an agent acting on the moves table
+	if delegated && (c.Kind == "move" || c.Kind == "rerun") {
+		if c.Reason == "" {
+			refuse("M17")
+		}
+		if c.Pos.Parked || c.Pos.Deciding || c.Pos.Restoring {
+			refuse("M18")
+		}
 	}
 	switch c.Kind {
 	case "move":
@@ -205,13 +225,7 @@ func (g *Graph) Expect(c Cell) Outcome {
 		if from == c.To {
 			refuse("M2")
 		}
-		ok := false
-		for _, m := range g.Moves[c.Role] {
-			if m[0] == from && m[1] == c.To {
-				ok = true
-			}
-		}
-		if !ok {
+		if !g.mayMove(c.Role, from, c.To) {
 			refuse("M1")
 		}
 		if from == g.Implicit["blocked"].Key && c.To != g.Implicit["backlog"].Key && c.To != c.Pos.BlockedIn {
@@ -223,7 +237,7 @@ func (g *Graph) Expect(c Cell) Outcome {
 		if c.To != g.Implicit["backlog"].Key && c.To != g.Implicit["blocked"].Key && g.idx(c.To) > g.idx(gatedIn) {
 			// leaving a stage needs that stage's exit gates; Done needs every gate on the way (design 4.9 move rows). Backlog has no gates.
 			last := g.idx(gatedIn) + 1
-			if g.IsDone(c.To) {
+			if g.IsDone(c.To) || delegated {
 				last = g.idx(c.To)
 			}
 			for gate, st := range g.GateNodes() {
@@ -236,6 +250,9 @@ func (g *Graph) Expect(c Cell) Outcome {
 					break
 				}
 			}
+		}
+		if delegated && g.IsDone(c.To) {
+			refuse("M19")
 		}
 	case "answer", "decide":
 		if !c.Decider {
@@ -274,9 +291,15 @@ func (g *Graph) Expect(c Cell) Outcome {
 		if !c.Pos.LiveRun {
 			refuse("M10")
 		}
+		if c.Role == "deputy-owner" {
+			refuse("M20")
+		}
 	case "rerun":
-		if c.Pos.Column != g.Implicit["blocked"].Key || (c.SeesNode != "" && c.SeesNode != c.Pos.Node) {
+		if c.Pos.Column != g.Implicit["blocked"].Key || c.Pos.Node == "" || (c.SeesNode != "" && c.SeesNode != c.Pos.Node) {
 			refuse("M11")
+		}
+		if delegated && !g.mayMove(c.Role, g.Implicit["blocked"].Key, c.Pos.BlockedIn) {
+			refuse("M1")
 		}
 	default:
 		panic(fmt.Sprintf("rules: no command %q", c.Kind))

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/domain/environment"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/store"
@@ -109,7 +110,8 @@ var RequiredSettings = []string{"max_agents_global", "backoff_minutes", "no_prog
 // facts is what one run's readiness needs from the database, read once.
 type facts struct {
 	Goals                                 string
-	ProjectEnv                            bool // the run has no project, or its project owns an env (design fn-projenv 4)
+	SystemSlug                            string // the system project's: a run with no project of its own works for its goals
+	ProjectEnv                            bool   // the run has no project, or its project owns an env (design fn-projenv 4)
 	HasCommon, HasInstr                   bool
 	ImageRef, Digest                      string
 	HarnessName, HarnessPath, HarnessTree string
@@ -145,10 +147,11 @@ func (h *Host) load(ctx context.Context, runKey string) (facts, error) {
 	err := h.DB.QueryRow(ctx, `SELECT coalesce(gv.body_md, p.goals, ''), (p.id IS NULL OR EXISTS (SELECT 1 FROM ao.envs pe WHERE pe.project_id=p.id)), ev.image_ref, coalesce(ev.image_digest,''), hv.name, hv.path, hv.tree_sha256, hv.contract_ok_at IS NOT NULL, hv.manifest::text,
 			pr.name, pr.auth, pr.base_url, coalesce(pr.module,''), pr.egress_hosts, e.name, ev.version, ev.egress, av.harness_name,
 			EXISTS (SELECT 1 FROM ao.instruction_versions WHERE project_id IS NULL AND length(trim(body_md))>0), length(trim(av.instructions_md))>0, ev.browser,
-			(SELECT ic.missing FROM ao.image_checks ic WHERE ic.digest=ev.image_digest)
+			(SELECT ic.missing FROM ao.image_checks ic WHERE ic.digest=ev.image_digest),
+			coalesce((SELECT slug FROM ao.projects WHERE kind='system'),'')
 		FROM ao.runs r LEFT JOIN ao.projects p ON p.id=r.project_id LEFT JOIN ao.goals_versions gv ON gv.id=r.goals_version_id JOIN ao.env_versions ev ON ev.id=r.env_version_id JOIN ao.envs e ON e.id=ev.env_id JOIN ao.harness_versions hv ON hv.id=r.harness_version_id
 		JOIN ao.providers pr ON pr.id=r.provider_id JOIN ao.agent_versions av ON av.id=r.agent_version_id WHERE r.run_key=$1`, runKey).
-		Scan(&f.Goals, &f.ProjectEnv, &f.ImageRef, &f.Digest, &f.HarnessName, &f.HarnessPath, &f.HarnessTree, &f.ContractOK, &f.Manifest, &f.ProviderName, &f.ProviderAuth, &f.ProviderURL, &f.ProviderModule, &f.ProviderEgress, &f.EnvName, &f.EnvVersion, &f.Egress, &f.HarnessWanted, &f.HasCommon, &f.HasInstr, &f.Browser, &f.ImageMissing)
+		Scan(&f.Goals, &f.ProjectEnv, &f.ImageRef, &f.Digest, &f.HarnessName, &f.HarnessPath, &f.HarnessTree, &f.ContractOK, &f.Manifest, &f.ProviderName, &f.ProviderAuth, &f.ProviderURL, &f.ProviderModule, &f.ProviderEgress, &f.EnvName, &f.EnvVersion, &f.Egress, &f.HarnessWanted, &f.HasCommon, &f.HasInstr, &f.Browser, &f.ImageMissing, &f.SystemSlug)
 	if err != nil {
 		return f, fmt.Errorf("readiness facts for %s: %w", runKey, err)
 	}
@@ -336,22 +339,10 @@ func (h *Host) probe(code, what string, fn func(context.Context) error) func(con
 			if err == errNotWired {
 				return &Problem{Class: Configuration, Text: what + ": the check is not wired in this build."}
 			}
-			return &Problem{Class: Environment, Text: what + " (" + short(err) + "). The run is asked again by itself."}
+			return &Problem{Class: Environment, Text: what + " (" + cut.Keep(err.Error()) + "). The run is asked again by itself."}
 		}
 		return nil
 	}
-}
-
-func short(err error) string {
-	m := err.Error()
-	if len(m) <= 120 {
-		return m
-	}
-	m = m[:120]
-	if i := strings.LastIndexAny(m, " \t\n"); i > 0 {
-		m = m[:i] // a word is never cut in half
-	}
-	return strings.TrimRight(m, " ,;:") + " ..."
 }
 
 // memoryBindings: when the instance has memory, a run is given the memory servers (project, notebook, shared), each with the token its template names for this run, and a run that lacks one is
@@ -389,7 +380,7 @@ func (h *Host) skillsPresent(c context.Context, f facts) *Problem {
 	}
 	miss, err := h.P.SkillsMissing(c, f.SkillNames, f.SkillSources)
 	if err != nil {
-		return &Problem{Class: Environment, Text: "The skill sources cannot be read (" + short(err) + "). The run is asked again by itself."}
+		return &Problem{Class: Environment, Text: "The skill sources cannot be read (" + cut.Keep(err.Error()) + "). The run is asked again by itself."}
 	}
 	if len(miss) > 0 {
 		return &Problem{Class: Configuration, Text: "Skills named in Config cannot be given to the run: " + strings.Join(miss, " ") + " Remove them from the agent's or the environment's skills, or add or fetch them on Resources → Skills, then Re-run."}
@@ -426,11 +417,11 @@ func (h *Host) providerHost(_ context.Context, f facts) *Problem {
 		if !f.SettingsHave["egress_never_hosts"] {
 			return nil // settings_missing says it: a missing never list stops every start
 		}
-		return &Problem{Class: Configuration, Text: "The never list (setting egress_never_hosts) cannot be read (" + short(f.NeverErr) + "), so no run starts: the egress proxy's wall is not opened without it. Save it again in Settings → Limits, then Re-run."}
+		return &Problem{Class: Configuration, Text: "The never list (setting egress_never_hosts) cannot be read (" + cut.Keep(f.NeverErr.Error()) + "), so no run starts: the egress proxy's wall is not opened without it. Save it again in Settings → Limits, then Re-run."}
 	}
 	hosts := ProviderHosts(f.ProviderEgress, f.ProviderURL)
 	if _, err := EgressHosts(f.Egress, f.Mode, hosts); err != nil { // the list the wall would write cannot be made: the start would fail at Prepare
-		return &Problem{Class: Configuration, Text: fmt.Sprintf("The egress list of the environment %s (version %d) cannot be read (%s). Correct it in the environment, then Re-run.", f.EnvName, f.EnvVersion, short(err))}
+		return &Problem{Class: Configuration, Text: fmt.Sprintf("The egress list of the environment %s (version %d) cannot be read (%s). Correct it in the environment, then Re-run.", f.EnvName, f.EnvVersion, cut.Keep(err.Error()))}
 	}
 	for _, x := range hosts {
 		if n, hit := NeverHit(x, f.Never); hit {
@@ -442,7 +433,7 @@ func (h *Host) providerHost(_ context.Context, f facts) *Problem {
 			if !sameHost(n, x) {
 				cover = " (the entry " + n + " covers it)"
 			}
-			return &Problem{Class: Configuration, Text: fmt.Sprintf("The model provider %s (%s) needs %s, and the egress proxy is refusing it for this run: it is on the never list%s (Settings → Limits), which no run may reach. Remove it from the never list, or choose another provider in the agent's Config; then Re-run.", f.ProviderName, mod, x, cover)}
+			return &Problem{Class: Configuration, Text: fmt.Sprintf("The model provider %s (%s) needs %s, and the egress proxy is refusing it for this run: it is on the never list%s (Settings → Limits), which no run may reach. Remove it from the never list, or choose another provider in the agent's Settings; then Re-run.", f.ProviderName, mod, x, cover)}
 		}
 	}
 	return nil
@@ -454,7 +445,7 @@ func (h *Host) disk(_ context.Context, f facts) *Problem {
 	}
 	used, err := h.P.DiskUsedPercent(h.RunDir)
 	if err != nil {
-		return &Problem{Class: Environment, Text: "Disk usage cannot be read (" + short(err) + ")."}
+		return &Problem{Class: Environment, Text: "Disk usage cannot be read (" + cut.Keep(err.Error()) + ")."}
 	}
 	if used >= f.DiskStopPct {
 		return &Problem{Class: Environment, Text: fmt.Sprintf("The disk is %d%% full (the limit is %d%%). No new run starts until space is freed; the run then starts by itself.", used, f.DiskStopPct)}
@@ -463,10 +454,16 @@ func (h *Host) disk(_ context.Context, f facts) *Problem {
 }
 
 func (h *Host) goals(_ context.Context, f facts) *Problem {
-	if strings.TrimSpace(f.Goals) == "" {
+	if strings.TrimSpace(f.Goals) != "" {
+		return nil
+	}
+	if f.Project != "" || f.SystemSlug == "" {
 		return &Problem{Class: Configuration, Text: graph.GoalsGapText}
 	}
-	return nil
+	href := "/projects/" + f.SystemSlug + "/settings#goals"
+	// the page is named in the words: a chat shows the text only, not the Fix link
+	return &Problem{Class: Configuration, Fix: &Fix{Href: href, Label: "Open the system project's settings"},
+		Text: "The system project (" + f.SystemSlug + ") has no goals written, and a run with no project of its own works for them, so it does not start. Write them under Goals on its settings page (" + href + ")."}
 }
 
 func (h *Host) instructions(_ context.Context, f facts) *Problem {
@@ -503,7 +500,7 @@ func (h *Host) secrets(c context.Context, f facts) *Problem {
 		}
 		ok, err := h.P.SecretExists(c, p)
 		if err != nil {
-			return &Problem{Class: Environment, Text: "The vault could not be asked about " + p + " (" + short(err) + ")."}
+			return &Problem{Class: Environment, Text: "The vault could not be asked about " + p + " (" + cut.Keep(err.Error()) + ")."}
 		}
 		if !ok {
 			return &Problem{Class: Configuration, Text: "The secret " + p + " is not in the vault. Add it in Settings, then Re-run."}
@@ -536,7 +533,7 @@ func (h *Host) tree(_ context.Context, f facts) *Problem {
 	}
 	got, err := h.P.TreeHash(f.HarnessPath)
 	if err != nil {
-		return &Problem{Class: Configuration, Text: "The harness " + f.HarnessName + " cannot be read at " + f.HarnessPath + " (" + short(err) + ")."}
+		return &Problem{Class: Configuration, Text: "The harness " + f.HarnessName + " cannot be read at " + f.HarnessPath + " (" + cut.Keep(err.Error()) + ")."}
 	}
 	if got != f.HarnessTree {
 		return &Problem{Class: Configuration, Text: "The files of harness " + f.HarnessName + " are not what was installed (the hash differs). Install it again with `ao harness install`."}
@@ -567,7 +564,7 @@ func (h *Host) pair(_ context.Context, f facts) *Problem {
 			return nil
 		}
 	}
-	return &Problem{Class: Configuration, Text: fmt.Sprintf("Harness %s cannot use provider %s: it accepts %s, the provider uses %s. Pick another provider or harness in the agent's Config.", f.HarnessName, f.ProviderName, strings.Join(m.Auth, ", "), f.ProviderAuth)}
+	return &Problem{Class: Configuration, Text: fmt.Sprintf("Harness %s cannot use provider %s: it accepts %s, the provider uses %s. Pick another provider or harness in the agent's Settings.", f.HarnessName, f.ProviderName, strings.Join(m.Auth, ", "), f.ProviderAuth)}
 }
 
 // browserProfile: a run in a browser environment is started under the browser's seccomp profile; a missing or stale one is a configuration problem, said in words, before the browser is

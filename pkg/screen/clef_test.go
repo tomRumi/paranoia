@@ -102,8 +102,7 @@ func TestClefErrorNeverCarriesTheKey(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), testKey) {
 		t.Fatalf("err = %v", err)
 	}
-	f.srv.Close()
-	_, err = Clef{Key: testKey, BaseURL: f.srv.URL}.Score(context.Background(), "x")
+	_, err = Clef{Key: testKey, BaseURL: "http://127.0.0.1:1"}.Score(context.Background(), "x")
 	if err == nil || strings.Contains(err.Error(), testKey) {
 		t.Fatalf("transport err = %v", err)
 	}

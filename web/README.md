@@ -48,7 +48,24 @@ Order numbers in use: `SlotCardSide` 30 (Deputy-owner check, web/screens/chat). 
 The board (web/screens/work/board.go) asks every source once per draw, for the whole project (one query), and adds each badge as a chip on its card. `Class` is a chip class (`bad`, `high`, or a screen's own, prefixed). A source that fails or runs past `SectionTimeout` is logged and left out; the board still draws.
 
 ## CSS
-`app.css` holds the shared tokens and components. It already carries every rule of the mockup's stylesheet (`docs/factory-app-mockups/index.html`, checked rule by rule on 2026-11-12), so nothing a screen of the mockup uses is missing from it: tiles, tables, kv rows, pills, chat bubbles, jobs, dialogs, and the canvas.
+`app.css` holds the shared tokens and components; Bootstrap takes the same tokens through `theme.css`. The mockup (`docs/factory-app-mockups/index.html`) shows which parts a screen is made of; it no longer decides sizes.
+
+### Design tokens
+Sizes come from the `:root` block at the top of `app.css`, all in rem, so the app follows the reader's own text size.
+
+| Token | Value | For |
+|---|---|---|
+| `--fs-body` | 1rem | text, table cells, fields, normal buttons, card titles, warnings and consequences |
+| `--fs-small` | .875rem | labels, help, sidebar rows, small buttons, `.small` |
+| `--fs-meta` | .8125rem | badges, key hints, the version line, times. Nothing is smaller |
+| `--fs-h3`, `--fs-h2`, `--fs-h1` | 1.125, 1.25, 1.5rem | headings |
+| `--sp-1` ... `--sp-6` | .25, .5, .75, 1, 1.5, 2rem | padding, margin, gap |
+| `--r-s`, `--r-m`, `--r-l` | .375, .5, .75rem | radius |
+| `--h`, `--h-s` | 2.25rem, 1.75rem | control height; small only inside a board card or a table row. On a phone both are 2.75rem |
+
+Important words are never small. Text is not dimmed with opacity. A box that holds text has a `min-height`, never a fixed `height`.
+
+The gate `ci/gates/css-tokens.sh` refuses a font size in px anywhere, and holds every other px value of a file to its number in `ci/css-px.txt` (borders, outlines, shadows and media queries are not counted). Use a token; after removing px values write the list again with `ci/gates/css-tokens.sh --list` (keep its first line). `ci/pw/t_readable.js` checks the result on the real screens: `testdb ci/ui/run.sh test t_readable.js`.
 The canvas rules (`/* canvas */` block: `.wf .pal .cvw .cv .layer .edges .edge .elbl .ehit .nd .pt .pl .cv-ctl .vres .insp .radio`, and their mobile rules) are used by the workflow designer only. They belong to branch C: C may move them into `workflows.css` or change them; no other screen uses them.
 For a warning in a section use the shared pill, `<span class="spill warn">..</span>` (the section failure line does).
 A screen's own rules go in its package:
@@ -75,4 +92,4 @@ So a gap is fine, but a file numbered at or below the database's version is skip
 ## Look: Bootstrap and the CSS order
 The shell uses Bootstrap 5.3 (vendored in `web/static`, no build): the sidebar is an offcanvas, the header trail a breadcrumb, the counts badges. Pages load `bootstrap.min.css`, `theme.css` (Bootstrap's variables mapped to app.css's tokens, and the reboot put back for old pages), `shell.css`, the screens' sheets, then `app.css` last, so old page markup keeps its look until its page is converted. Bootstrap's grid `.row` is not usable while app.css's own `.row` exists. An overlay opened from the drawer is closed by `app.js` (one rule on `#side [hx-target="#ov-root"]`).
 
-Converted pages (Work: Inbox, Board, Decisions and the card page's buttons and notices, Chat; Runs; Agents; Health; Alerts) use Bootstrap's own markup: lists are `table`s with status `badge`s, a card is a `card`, a notice an `alert`, a filter `nav-pills`, a form `form-control` and `form-select`, and the explanation that would crowd a page is `{{help "..."}}` (a `?` popover, started in app.js). A page keeps at most one line of intro. A destructive action sits in a `⋯` dropdown and opens a confirm modal (the run page's Cancel). The classes the journeys and the browser tests select by stay on their elements: `.spill`, `.refuse`, `.okbar`, and on the board `.cd`, `.bcol`, `.zone`, `.ti`, `.ds`, `.decide` (the drag and drop script reads them; the kanban layout is app.css's, Bootstrap has none). `theme.css` maps `.btn-primary` (near black), `.btn-outline-secondary`, `.card`, `.table`, `.nav-pills` and `.alert` onto the app.css tokens; `.btn-sm` is the old 28 px button.
+Converted pages (Work: Inbox, Board, Decisions and the card page's buttons and notices, Chat; Runs; Agents; Health; Alerts) use Bootstrap's own markup: lists are `table`s with status `badge`s, a card is a `card`, a notice an `alert`, a filter `nav-pills`, a form `form-control` and `form-select`, and the explanation that would crowd a page is `{{help "..."}}` (a `?` popover, started in app.js). A page keeps at most one line of intro. A destructive action sits in a `⋯` dropdown and opens a confirm modal (the run page's Cancel). The classes the journeys and the browser tests select by stay on their elements: `.spill`, `.refuse`, `.okbar`, and on the board `.cd`, `.bcol`, `.zone`, `.ti`, `.ds`, `.decide` (the drag and drop script reads them; the kanban layout is app.css's, Bootstrap has none). `theme.css` maps `.btn-primary` (near black), `.btn-outline-secondary`, `.card`, `.table`, `.nav-pills` and `.alert` onto the app.css tokens; `.btn-sm` is a small button: `--h` tall, `--h-s` inside a board card or a table row.

@@ -183,23 +183,37 @@ up_fake() {
 down_fake() { rmc 1 aoci-fake; }
 health_fake() { podman run --rm --network aoci-run-net localhost/aoci-env:1 curl -fsS http://10.91.1.10:18200/_stats; }   # direct, so the squid allow-list of the last proof does not matter
 H_mcp() { inputs "$IMG_PY" "$CODE/ci/fake" "$D/tls/cert.pem" "$(declare -f up_mcp)"; }
+mcp_cert_lasts() { openssl x509 -checkend "$1" -noout -in $D/tls/cert.pem >/dev/null 2>&1; }   # seconds; false when the certificate is missing
+# The test certificate lasts 90 days and the owner's `up` replaces it when fewer than 30 are left, BEFORE it asks whether the container is current: a running container never renewed it
+# (PAR-46; a certificate that expired turned P3c, MCP over HTTPS, red on 2026-12-04). The server reads it only at its start, so the two change together or not at all: `need` never renews,
+# and while another item is attached a certificate that still holds waits for the next `up`.
 up_mcp() {
   up_net || return 1
-  local h; h=$(H_mcp); current $h aoci-mcp && return 0
-  if made_from $h aoci-mcp && started aoci-mcp; then wait_for health_mcp; return; fi
-  may_recreate mcp || return 1
-  # made when missing and made again when it ends within 7 days: a certificate made once and kept expired on 2026-12-04 and turned P3c (MCP over HTTPS) red for every PR
-  if [ ! -f $D/tls/cert.pem ] || ! openssl x509 -checkend 604800 -noout -in $D/tls/cert.pem >/dev/null 2>&1; then mkdir -p $D/tls; chmod 755 $D/tls
-    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout $D/tls/key.pem -out $D/tls/cert.pem -subj "/CN=mcphost" -addext "subjectAltName=DNS:mcphost" 2>/dev/null
-    chmod 644 $D/tls/*.pem; cp $D/tls/cert.pem $D/tls/ca.pem; fi
-  h=$(H_mcp)   # the certificate may just have been made
-  rmc 1 aoci-mcp
-  podman run -d --name aoci-mcp --label ao.instance=ci --label ao.inputs=$h --network aoci-run-net:alias=mcphost,ip=10.91.1.11 --userns keep-id:uid=2001,gid=2001 --user 2001:2001 \
-      -v "$CODE/ci/fake":/app:ro -v $D/tls:/tls:ro "$IMG_PY" python3 /app/testmcp.py both 8080 8443 >/dev/null
-  wait_for health_mcp
+  local h renew="" month=$((30*86400))
+  if [ $cmd = up ] && ! mcp_cert_lasts $month; then
+    if mcp_cert_lasts 0 && [ -n "$(others_attached mcp)" ]; then echo "mcp: the test certificate has under 30 days left and an item is attached: the renewal waits for the next up"; else renew=1; fi
+  fi
+  h=$(H_mcp)
+  if [ -z "$renew" ] && current $h aoci-mcp; then :
+  elif [ -z "$renew" ] && made_from $h aoci-mcp && started aoci-mcp; then wait_for health_mcp || return 1
+  else
+    mcp_cert_lasts 0 || echo "mcp: the test certificate is missing or has ended"
+    may_recreate mcp || return 1
+    if ! mcp_cert_lasts $month; then mkdir -p $D/tls; chmod 755 $D/tls
+      openssl req -x509 -newkey rsa:2048 -nodes -days 90 -keyout $D/tls/key.pem -out $D/tls/cert.pem -subj "/CN=mcphost" -addext "subjectAltName=DNS:mcphost" 2>/dev/null || { echo "mcp: openssl could not make the test certificate"; return 1; }
+      chmod 644 $D/tls/*.pem; cp $D/tls/cert.pem $D/tls/ca.pem; fi
+    h=$(H_mcp)   # the certificate may just have been made
+    rmc 1 aoci-mcp
+    podman run -d --name aoci-mcp --label ao.instance=ci --label ao.inputs=$h --network aoci-run-net:alias=mcphost,ip=10.91.1.11 --userns keep-id:uid=2001,gid=2001 --user 2001:2001 \
+        -v "$CODE/ci/fake":/app:ro -v $D/tls:/tls:ro "$IMG_PY" python3 /app/testmcp.py both 8080 8443 >/dev/null
+    wait_for health_mcp || return 1
+  fi
+  [ $cmd != up ] || echo "mcp: the test certificate ends $(openssl x509 -enddate -noout -in $D/tls/cert.pem 2>/dev/null | cut -d= -f2)"
 }
 down_mcp() { rmc 1 aoci-mcp; }
-health_mcp() { podman run --rm --network aoci-run-net localhost/aoci-env:1 curl -fsS -o /dev/null -w 'page.html http %{http_code}' http://10.91.1.11:8080/page.html; }
+health_mcp() {   # both ports: a bad certificate on 8443 is not seen over HTTP
+  podman run --rm --network aoci-run-net localhost/aoci-env:1 curl -fsS -o /dev/null -w 'page.html http %{http_code}' http://10.91.1.11:8080/page.html \
+    && podman run --rm --network aoci-run-net -v $D/tls/ca.pem:/ca.pem:ro localhost/aoci-env:1 curl -fsS -o /dev/null -w ', https %{http_code}' --cacert /ca.pem --resolve mcphost:8443:10.91.1.11 https://mcphost:8443/page.html; }
 
 # --- the wall stack of M2.1 (design 6.3): the real squid.conf with the external ACL helper, an outside network with two stand-in "outside" hosts, per-run networks made by the launcher
 WL=$D/wall

@@ -9,9 +9,11 @@ package gitsync
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -130,6 +132,13 @@ type AgentWorkError struct{ Words string }
 func (e *AgentWorkError) Error() string    { return e.Words }
 func (e *AgentWorkError) AgentFault() bool { return true }
 
+// UnfitWorkError is a take-back that cannot succeed by being asked again: the copy is gone, or the card's branch has moved on. A new run of the agent is the way on, because Prepare pulls
+// and merges first. Unfit is how the engine tells it (beside AgentFault above).
+type UnfitWorkError struct{ Words string }
+
+func (e *UnfitWorkError) Error() string { return e.Words }
+func (e *UnfitWorkError) Unfit() bool   { return true }
+
 // Init makes a project's repository (idempotent), the files of source as its first commit when it has none.
 func (s *Store) Init(ctx context.Context, project, source string) error {
 	if !slugRe.MatchString(project) {
@@ -166,6 +175,9 @@ func (s *Store) remote(ctx context.Context, cmd, project, branch string) error {
 	}
 	if _, _, err = s.runEnv(ctx, env, cmd, filepath.Join(s.Dir, project+".git"), r.URL, branch, r.Base); err != nil {
 		msg, _ := redact.New(r.Token, strings.TrimPrefix(strings.TrimPrefix(auth, "Basic "), "token ")).String(err.Error())
+		if se := (*scriptError)(nil); errors.As(err, &se) && se.rc == exitDiverged {
+			return &DivergedError{Words: msg}
+		}
 		return errors.New(msg)
 	}
 	return nil
@@ -200,7 +212,11 @@ func (s *Store) imageErr(rc int, err error) error {
 
 // Prepare brings an agent's clone (work) up to the card's branch before a wake. A conflict is a *ConflictError naming the files.
 func (s *Store) Prepare(ctx context.Context, project, cardKey, work string) error {
-	if err := s.remote(ctx, "pull", project, Branch(cardKey)); err != nil {
+	err := s.remote(ctx, "pull", project, Branch(cardKey))
+	if err != nil && strings.Contains(err.Error(), "have both moved on") && s.setAside(ctx, project, cardKey, work) {
+		err = s.remote(ctx, "pull", project, Branch(cardKey))
+	}
+	if err != nil {
 		return err
 	}
 	repo, ok := s.Repo(project)
@@ -212,6 +228,48 @@ func (s *Store) Prepare(ctx context.Context, project, cardKey, work string) erro
 		return &ConflictError{Files: strings.Fields(strings.TrimPrefix(out, "CONFLICT"))}
 	}
 	return s.imageErr(rc, err)
+}
+
+// unpushed names the ref that keeps what a rejected push left on the box, one for each agent's copy of a card.
+func unpushed(cardKey, work string) string {
+	sum := sha256.Sum256([]byte(work))
+	return fmt.Sprintf("refs/unpushed/%x/%s", sum[:8], Branch(cardKey))
+}
+
+// setAside drops the box's card branch when the host refused its push and this copy is the one it came from: the copy holds those commits, so the pull that follows takes the host's
+// branch and Prepare merges it into them. The unpushed ref keeps them on the box as well. false: the box's branch is not that, and stays.
+func (s *Store) setAside(ctx context.Context, project, cardKey, work string) bool {
+	repo, ok := s.Repo(project)
+	if !ok {
+		return false
+	}
+	_, _, err := s.run(ctx, "setaside", repo, Branch(cardKey), unpushed(cardKey, work))
+	return err == nil
+}
+
+// Forget drops the refs TakeBack kept for the cards that are done (by key) and names them; dry only names them.
+func (s *Store) Forget(ctx context.Context, project string, done map[string]bool, dry bool) (gone []string, err error) {
+	repo, ok := s.Repo(project)
+	if !ok {
+		return nil, nil
+	}
+	out, _, err := s.run(ctx, "kept", repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range strings.Fields(out) {
+		_, key, found := strings.Cut(ref, "/"+Branch(""))
+		if !found || !done[key] {
+			continue
+		}
+		if !dry {
+			if _, _, err := s.run(ctx, "forget", repo, ref); err != nil {
+				return gone, err
+			}
+		}
+		gone = append(gone, ref)
+	}
+	return gone, nil
 }
 
 var revRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
@@ -253,13 +311,65 @@ func (s *Store) TakeBack(ctx context.Context, project, cardKey, work string) err
 	if !ok {
 		return nil
 	}
+	if _, err := os.Lstat(work); errors.Is(err, fs.ErrNotExist) {
+		return &UnfitWorkError{Words: "the agent's copy of the project is gone"}
+	}
 	if _, rc, err := s.run(ctx, "takeback", repo, work, s.Image, Branch(cardKey)); err != nil {
-		if se := (*scriptError)(nil); rc == exitAgentWork && errors.As(err, &se) {
+		var se *scriptError
+		if rc == exitAgentWork && errors.As(err, &se) {
 			return &AgentWorkError{Words: se.said}
+		}
+		if rc == 1 && errors.As(err, &se) && se.said == "" { // the script's `fetch -q` refuses a branch that is not a fast-forward with exit 1 and no word
+			return &UnfitWorkError{Words: "the card branch in the project's repository has moved on since the agent's work"}
 		}
 		return s.imageErr(rc, err)
 	}
-	return s.remote(ctx, "push", project, Branch(cardKey))
+	err := s.remote(ctx, "push", project, Branch(cardKey))
+	if err != nil && strings.Contains(err.Error(), "! [rejected]") { // the host has commits this box has not; "[remote rejected]" (a hook, a protected branch) is the host's to fix
+		if _, _, merr := s.run(ctx, "keep", repo, Branch(cardKey), unpushed(cardKey, work)); merr != nil {
+			return errors.Join(err, merr)
+		}
+		return &UnfitWorkError{Words: "the code host has newer commits on the card branch: " + err.Error()}
+	}
+	return err
+}
+
+// exitDiverged is pull's exit when the card's branch moved both on the code host and on this box.
+const exitDiverged = 8
+
+// DivergedError is that state: a person has to settle it. Diverged is how the engine tells it from a host that did not answer.
+type DivergedError struct{ Words string }
+
+func (e *DivergedError) Error() string  { return e.Words }
+func (e *DivergedError) Diverged() bool { return true }
+
+// BaseConflictError says that main cannot be brought into the card's branch: the files. The engine reads ConflictFiles, not this package.
+type BaseConflictError struct{ Files []string }
+
+func (e *BaseConflictError) Error() string {
+	return "main and the card's branch disagree in: " + strings.Join(e.Files, ", ")
+}
+func (e *BaseConflictError) ConflictFiles() []string { return e.Files }
+
+// Update brings main into the card's branch, from the code host and back to it (never forced), and says where the branch now stands: head is "" when there is no branch or it holds nothing
+// beyond main. base is the commit of main the update merged in, "" when the branch had all of main already. A conflict is a *BaseConflictError, and the branch stays as it was.
+func (s *Store) Update(ctx context.Context, project, cardKey string) (head, base string, err error) {
+	if err := s.remote(ctx, "pull", project, Branch(cardKey)); err != nil {
+		return "", "", err
+	}
+	repo, ok := s.Repo(project)
+	if !ok {
+		return "", "", nil
+	}
+	out, rc, err := s.run(ctx, "update", repo, Branch(cardKey))
+	if rc == 3 {
+		return "", "", &BaseConflictError{Files: strings.Split(strings.TrimPrefix(out, "CONFLICT\n"), "\n")}
+	}
+	if err != nil || out == "" {
+		return "", "", err
+	}
+	head, base, _ = strings.Cut(out, " ")
+	return head, strings.TrimSpace(base), s.remote(ctx, "push", project, Branch(cardKey))
 }
 
 // Diff is what the card's branch changes against the project's main, read from the bare repository: the product's own record of the changed files, not anything the agent wrote. A card with no
@@ -270,5 +380,5 @@ func (s *Store) Diff(ctx context.Context, project, cardKey string) (string, erro
 		return "", nil
 	}
 	out, _, err := s.run(ctx, "diff", repo, Branch(cardKey))
-	return out, err
+	return strings.ToValidUTF8(out, "\uFFFD"), err // the cap may fall inside a letter, and a changed file need not be UTF-8
 }

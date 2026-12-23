@@ -20,14 +20,14 @@ var ErrFired = errors.New("this turn was started before")
 // Fire stores the text as a user message of the chat under the key and runs its turn here, to its end, which is what a schedule needs (a person's Send does not wait). The key makes a
 // second fire of the same moment start nothing (ErrFired). The result is read from the thread the turn wrote, so what the schedule records is what the chat shows.
 func (c *Chats) Fire(ctx context.Context, chatID, by int64, key, text string) (Result, error) {
-	id, text, dup, err := c.store(ctx, chatID, by, key, text, nil)
+	id, text, dup, err := c.store(ctx, chatID, by, key, text, nil, nil)
 	if err != nil {
 		return Result{}, err
 	}
 	if dup {
 		return Result{}, ErrFired
 	}
-	c.turn(ctx, chatID, id, text)
+	c.turn(ctx, chatID, id, "", text)
 	var res Result
 	var role string
 	err = c.R.DB.QueryRow(ctx, `SELECT m.role, m.body, coalesce(m.run_id,0) FROM ao.messages m WHERE m.reply_to=$1 ORDER BY m.id LIMIT 1`, id).Scan(&role, &res.Note, &res.RunID)

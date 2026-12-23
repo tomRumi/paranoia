@@ -40,7 +40,7 @@ import (
 // profile's and the provider profile's with one answer shape (ok, and problems or text).
 var Profiles = map[string][]string{
 	"site":     {"manifest", "check", "restore_point", "verify", "restore", "publish", "effect_check", "health"},
-	"code":     {"manifest", "health", "branch_open", "mr_open", "ci_status", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create"},
+	"code":     {"manifest", "health", "branch_open", "mr_open", "ci_status", "ci_log", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create"},
 	"provider": {"manifest", "check", "models", "model_info"},
 }
 
@@ -49,7 +49,7 @@ const DefaultProfile = "site"
 
 // Verbs are the verbs of every profile: the site profile's in the order the design lists them (`health` last: the target's own answer to "does it work"), then the code profile's
 // own, then the provider profile's own.
-var Verbs = append(append([]string{}, Profiles["site"]...), "branch_open", "mr_open", "ci_status", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create", "models", "model_info")
+var Verbs = append(append([]string{}, Profiles["site"]...), "branch_open", "mr_open", "ci_status", "ci_log", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create", "models", "model_info")
 
 // ValidVerb says whether v is a verb of the contract in any profile: what a call may name before the connector's manifest says which profile it serves (a connector exits
 // non-zero for a verb it does not have).
@@ -107,6 +107,7 @@ var requiredIn = map[string][]string{
 	"branch_open":   {"card"},
 	"mr_open":       {"card"},
 	"ci_status":     {"card"},
+	"ci_log":        {"card", "sha"},
 	"ci_runs":       nil,
 	"merge":         {"card"},
 	"repo_delete":   nil,
@@ -282,8 +283,8 @@ func (c *capped) Write(p []byte) (int, error) {
 }
 
 func shorten(s string) string {
-	if len(s) > 400 {
-		return s[:400] + "..."
+	if len(s) > 4000 {
+		return strings.ToValidUTF8(s[:4000], "") + "... (cut; the rest is not kept)"
 	}
 	return s
 }
@@ -303,7 +304,7 @@ func Validate(verb string, out []byte) error {
 	switch verb {
 	case "manifest":
 		return validateManifest(out, m, bad)
-	case "branch_open", "mr_open", "ci_status", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create":
+	case "branch_open", "mr_open", "ci_status", "ci_log", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create":
 		return validateCode(verb, out, bad)
 	case "check": // the site profile's (ok, problems) and the provider profile's (ok, text, account): one verb, one shape
 		if !boolean("ok") {

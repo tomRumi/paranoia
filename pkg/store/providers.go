@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/domain/agents"
 	"agent_orchestrator/pkg/domain/integrations"
 )
 
@@ -68,7 +69,7 @@ func (p providerRepo) scan(ctx context.Context, row pgx.Row) (integrations.Provi
 
 func (p providerRepo) models(ctx context.Context, id int64) ([]integrations.Model, error) {
 	rows, err := p.q.Query(ctx, `SELECT pm.model, coalesce(pm.context_tokens,0), coalesce(pm.max_output_tokens,0), pm.vision, pm.enabled,
-		(SELECT count(*) FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE av.provider_id=pm.provider_id AND av.model=pm.model)
+		0
 		FROM ao.provider_models pm WHERE pm.provider_id=$1 AND pm.removed_at IS NULL ORDER BY pm.model`, id)
 	if err != nil {
 		return nil, err
@@ -82,7 +83,39 @@ func (p providerRepo) models(ctx context.Context, id int64) ([]integrations.Mode
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, p.countUsedBy(ctx, id, out)
+}
+
+// countUsedBy sets each model's UsedBy: the agents whose current version a run would take it for now, so a "Latest" agent counts on the model that is newest, not on its saved id.
+func (p providerRepo) countUsedBy(ctx context.Context, id int64, ms []integrations.Model) error {
+	var offered []string
+	for _, m := range ms {
+		if m.Enabled {
+			offered = append(offered, m.ID)
+		}
+	}
+	rows, err := p.q.Query(ctx, `SELECT av.model, coalesce(av.model_family,'') FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE av.provider_id=$1`, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var model, family string
+		if err := rows.Scan(&model, &family); err != nil {
+			return err
+		}
+		model = agents.Effective(model, family, offered)
+		for i := range ms {
+			if ms[i].ID == model {
+				ms[i].UsedBy++
+			}
+		}
+	}
+	return rows.Err()
 }
 
 // List is every provider by name, with its key credential, its last check and its models.
@@ -255,11 +288,11 @@ func (p providerRepo) RemoveModel(ctx context.Context, id int64, model string) e
 	return nil
 }
 
-// UsedBy is the agents whose current version is on the provider, with a model on that model (the agent's own model or its subagent model); older versions are history and hold
+// UsedBy is the agents whose current version is on the provider, with a model on that model (the agent's own model or its subagent model; a "Latest" agent holds no one model, so removing one leaves it be); older versions are history and hold
 // nothing. An archived agent holds it too (UseArchivedAgent: an unarchive must not land on a removed model).
 func (p providerRepo) UsedBy(ctx context.Context, id int64, model string) ([]integrations.Use, error) {
 	rows, err := p.q.Query(ctx, `SELECT DISTINCT a.name, a.archived_at IS NOT NULL FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id
-		WHERE av.provider_id=$1 AND ($2='' OR av.model=$2 OR av.subagent_model=$2) ORDER BY a.name`, id, model)
+		WHERE av.provider_id=$1 AND ($2='' OR (av.model=$2 AND av.model_family IS NULL) OR av.subagent_model=$2) ORDER BY a.name`, id, model)
 	if err != nil {
 		return nil, err
 	}

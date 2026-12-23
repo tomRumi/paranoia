@@ -4,15 +4,13 @@ import (
 	"html/template"
 	"strings"
 	"testing"
-
-	"agent_orchestrator/web/core"
 )
 
 // M6.2 part 3 (design 4.6, 13.4): the Restore button of the card page. It is drawn only when the page says the owner may restore (CanRestore: an owner login, a card with a restore point, no run going),
 // first as a link to a confirm step, and the confirm names both points and what each undoes, each as its own submit button.
 func TestTheRestoreButtonAsksFirstAndNamesBothPoints(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	panel := func(vm cardPage) string { return string(w.render("card_panel", &vm)) }
 	pts := []restoreVM{{Point: "start", Label: "the point before Implement", What: "Undoes everything this card wrote on the target.", Taken: "3m"}, {Point: "gate", Label: "the point at the publish gate", What: "Undoes only what changed after the gate.", Taken: "1m"}}
 	if s := panel(cardPage{Key: "DEMO-3", Restore: pts}); strings.Contains(s, `id="restore"`) {
@@ -52,7 +50,7 @@ func TestTheCardSaysWhatAFinishedRunLearned(t *testing.T) {
 		}
 	}
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	page := string(w.render("card_panel", &cardPage{Key: "DEMO-3", Runs: []runVM{{ID: 7, Agent: "engineer", Node: "Build", Provider: "p", Icon: "ok", Memory: "learned nothing"}}}))
 	if !strings.Contains(page, "learned nothing") {
 		t.Errorf("the execution log does not show it:\n%s", page)
@@ -62,7 +60,7 @@ func TestTheCardSaysWhatAFinishedRunLearned(t *testing.T) {
 // Other screens' sections (core.SlotCardSide, core.SlotCardMain) draw at their stated places: the side panel's after Execution log, the main column's before Activity.
 func TestCardSectionsDrawAtTheirPlaces(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	s := string(w.render("card_page", &cardPage{Key: "DEMO-3", Env: &envVM{Name: "e"}, Side: `<div id="x-side"></div>`, Main: `<div id="x-main"></div>`}))
 	at := func(sub string) int {
 		i := strings.Index(s, sub)
@@ -82,7 +80,7 @@ func TestCardSectionsDrawAtTheirPlaces(t *testing.T) {
 // The edit form carries the scope beside the notes; a scope edit in the Activity keeps the text it replaced, line by line.
 func TestTheEditFormHasTheScopeAndTheActivityKeepsThePreviousText(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	scope := "In: the header.\nOut: the footer."
 	s := string(w.render("card_page", &cardPage{Key: "DEMO-3", Editing: true, Body: "notes", Scope: scope, Env: &envVM{Name: "e"}}))
 	for _, want := range []string{`name="scope"`, `>Scope</label>`, `name="body"`} {
@@ -105,7 +103,7 @@ func TestTheEditFormHasTheScopeAndTheActivityKeepsThePreviousText(t *testing.T) 
 // Review follow-ups for the card page.
 func TestTheReadViewShowsTheScopeAndTheEditFormGuardsAgainstAStaleSave(t *testing.T) {
 	w := &W{}
-	w.tpl = template.Must(template.New("").Funcs(core.Funcs()).ParseFS(tplFS, "templates/*.html"))
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
 	scope := "In: the header.\nOut: the footer."
 	read := string(w.render("card_page", &cardPage{Key: "DEMO-3", Body: "notes", Scope: scope, Env: &envVM{Name: "e"}}))
 	for _, want := range []string{`id="card-scope"`, "In: the header.", `id="card-criteria"`, `aria-label="Edit title, notes and scope"`} {

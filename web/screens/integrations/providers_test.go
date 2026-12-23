@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -377,3 +378,48 @@ func TestAProviderWhoseRunWasRefusedSaysSoOnItsPage(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// The subscription provider's page says its names are Paranoia's own, not Anthropic's list; a name read with an API key can be added to it too, with its limits, and one switched off stays off.
+func TestAModelReadWithAnAPIKeyReachesTheSubscriptionProvider(t *testing.T) {
+	s := newProvSite(t)
+	c := s.login(t, "boss")
+	const note = "not a list from Anthropic"
+	s.send(t, c, "POST", "/integrations/providers", url.Values{"module": {"claude"}, "key": {maxToken}}, true)
+	s.send(t, c, "POST", "/integrations/providers", url.Values{"module": {"claude"}, "auth": {"anthropic_key"}, "key": {"sk-an" + "t-api-x"}}, true)
+	before := s.get(t, c, "/integrations/providers/claude-max/models")
+	_, after, _ := s.send(t, c, "POST", "/integrations/providers/claude-max/models/read", nil, true)
+	for _, p := range []string{before, after} {
+		if !strings.Contains(p, note) || strings.Contains(p, `name="also"`) {
+			t.Fatalf("the subscription page:\n%s", p)
+		}
+	}
+	api := s.get(t, c, "/integrations/providers/claude-api/models")
+	_, read, _ := s.send(t, c, "POST", "/integrations/providers/claude-api/models/read", nil, true)
+	if strings.Contains(api, note) || strings.Contains(read, note) || !strings.Contains(read, `name="also" value="claude-max"`) {
+		t.Fatalf("the API-key page:\n%s", read)
+	}
+	offered := regexp.MustCompile(`data-offered="([^"]+)"`).FindStringSubmatch(read)
+	if offered == nil {
+		t.Fatalf("nothing offered:\n%s", read)
+	}
+	id := offered[1]
+	add := func() {
+		if code, body, _ := s.send(t, c, "POST", "/integrations/providers/claude-api/models/add", url.Values{"model": {id}, "also": {"claude-max"}}, true); code != 303 {
+			t.Fatalf("add: %d %s", code, body)
+		}
+	}
+	add()
+	p, _ := s.provider(t, "claude-max")
+	a, _ := s.provider(t, "claude-api")
+	got, ok := model(p, id)
+	want, _ := model(a, id)
+	if !ok || !got.Enabled || got.ContextTokens != want.ContextTokens || got.MaxOutputTokens != want.MaxOutputTokens {
+		t.Fatalf("on the subscription provider: %+v, read %+v", got, want)
+	}
+	s.send(t, c, "POST", "/integrations/providers/claude-max/models", url.Values{"action": {"disable"}, "model": {id}}, true)
+	add()
+	p, _ = s.provider(t, "claude-max")
+	if got, _ := model(p, id); got.Enabled {
+		t.Fatal("adding switched a model back on")
+	}
+}

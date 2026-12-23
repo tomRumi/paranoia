@@ -249,7 +249,7 @@ func chaosServe(ctx context.Context, pool *pgxpool.Pool) {
 	}}
 	l := chaosLauncher{StepRunner: &lfakes.StepRunner{Step: launcher.Step{Podman: os.Getenv("PODMAN"), RunDir: run, Instance: inst}, Script: chaosScript(run)}, run: run, instance: inst, podman: os.Getenv("PODMAN"), pool: pool}
 	cn := fileConnector{Connector: &fakes.Connector{Dir: filepath.Join(run, "connector")}, run: run}
-	eng, err := engine.New(pool, engine.Deps{Launcher: l, Connector: cn, Evidence: evidence.Checker{}, Notify: store.Notifier{}}, engine.Config{
+	eng, err := engine.New(pool, engine.Deps{Launcher: l, Connector: cn, Branches: cn, Evidence: evidence.Checker{}, Notify: store.Notifier{}}, engine.Config{
 		Workers: envInt("WORKERS", 4), TimeoutUnit: envDur("TIMEOUT_UNIT", time.Second),
 		TxTimeout: envDur("TX_TIMEOUT", 15*time.Second), JanitorEvery: envDur("JANITOR_EVERY", 30*time.Second), Instance: inst, Hooks: hooks})
 	if err != nil {

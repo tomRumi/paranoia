@@ -13,3 +13,4 @@ github.com/segmentio/encoding indirect
 github.com/yosida95/uritemplate/v3 indirect
 golang.org/x/oauth2 direct
 golang.org/x/time indirect
+github.com/yuin/goldmark direct

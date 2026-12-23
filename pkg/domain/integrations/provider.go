@@ -188,6 +188,9 @@ func KeyViaBroker(a AuthKind, hasKey bool) bool {
 	return hasKey && (a == AuthAnthropicKey || a == AuthBearer)
 }
 
+// TokenInContainer says whether a run of a provider with this sign-in holds the real credential in its container: the subscription token.
+func TokenInContainer(a AuthKind) bool { return EnvVarFor(a) != "" && !KeyViaBroker(a, true) }
+
 // ProxyPlaceholder is what a run is given in its key variable when the key stays with the broker: one plain string for every kind, shaped like no key, which the harnesses accept (they only
 // check that a key is set) and which is worth nothing anywhere else.
 const ProxyPlaceholder = "held-by-the-broker"
@@ -426,8 +429,6 @@ func (o AuthOption) KeyWords() string {
 		return "No key: nothing is handed to the agent's container."
 	case o.Kind == AuthAnthropicOAuth: // D-7: the Max subscription token, said plainly
 		return "This token is handed to the agent's container when a run starts. The agent can read it. Anthropic does not allow it to be proxied, so this cannot change."
-	case o.Proxy == "never":
-		return "This token is handed to the agent's container when a run starts. The agent can read it. Its issuer does not allow it to be proxied, so this cannot change."
 	}
-	return "Handed to the agent's container when a run starts, so the agent can read it today; a later release can keep it in the broker instead."
+	return "Paranoia's broker keeps this key and adds it to each request. The agent's container gets a placeholder, so the agent cannot read the key."
 }

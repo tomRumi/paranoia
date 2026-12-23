@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/decision"
 	"agent_orchestrator/pkg/graph"
 )
 
@@ -90,6 +91,9 @@ func (e *eng) command(ctx context.Context, tx Tx, cmd contract.Command) (res con
 	if cmd.Role == "" {
 		return res, contract.Refuse(403, "you may not change cards")
 	}
+	if cmd.Role == deputyRole && cmd.Kind != "move" && cmd.Kind != "rerun" { // it moves and re-runs; it never answers for the owner
+		return res, contract.Refuse(403, "the deputy-owner can only move and re-run a card")
+	}
 	switch cmd.Kind {
 	case "approve", "send_back", "decide", "answer", "restore": // design 12 and 13.4: the owner role alone passes a gate, answers a question put to the owner and restores a target (rule M7: written here once)
 		if !cmd.Decider {
@@ -153,7 +157,7 @@ func (e *eng) command(ctx context.Context, tx Tx, cmd contract.Command) (res con
 // gateAnswer is the owner's approve or send back at the gate a card waits at (design 4.4 steps 6, 7). The answer must be for the position the sender saw: the gate, the
 // placement, the round, the visit and the open request, or it is stale and recorded as dropped (design 4.9, R10).
 func (e *eng) gateAnswer(ctx context.Context, tx Tx, c *card, cmd contract.Command, drop2 func(string) (contract.Result, error), applied func(string) (contract.Result, error)) (contract.Result, error) {
-	if cmd.Kind == "send_back" && cmd.Reason == "" {
+	if cmd.Kind == "send_back" && cmd.Reason == "" && cmd.Option == "" {
 		return contract.Result{}, contract.Refuse(400, "a reason is required to send work back")
 	}
 	if c.WFV == 0 || c.State != "waiting_gate" || c.Node != cmd.Node || (cmd.Placement != 0 && cmd.Placement != c.Placement) || (cmd.Round >= 0 && cmd.Round != c.totalRounds()) {
@@ -183,6 +187,19 @@ func (e *eng) gateAnswer(ctx context.Context, tx Tx, c *card, cmd contract.Comma
 			return contract.Result{}, err
 		}
 		return applied("looked again")
+	}
+	if cmd.Option != "" { // the option picked: it must be one the open request offers, and the command must be the way that option leads
+		var offered []byte
+		tx.Q1(`SELECT coalesce((SELECT options FROM ao.inbox_items WHERE idempotency_key=$1 AND status='open'), '[]')`, []any{"gate:" + c.gateKey(n.ID)}, &offered)
+		d := decision.Parse(offered)
+		o, ok := d.Option(cmd.Option)
+		if !ok {
+			return contract.Result{}, contract.Refuse(400, "choose one of: %s", strings.Join(d.Labels(), ", "))
+		}
+		if want := map[string]string{decision.GoOn: "approve", decision.SendBack: "send_back"}[o.LeadsTo]; want != cmd.Kind {
+			return contract.Result{}, contract.Refuse(400, "%q does not %s: answer it with the button of that option", o.Label, strings.ReplaceAll(cmd.Kind, "_", " "))
+		}
+		cmd.Reason = "Chose: " + decision.Answer(o.Label, cmd.Reason)
 	}
 	var err error
 	if cmd.Kind == "approve" {
@@ -214,21 +231,26 @@ func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	if err := tx.QueryRow(ctx, `SELECT kind, status, coalesce(gate_node_id,''), title, options FROM ao.decisions WHERE id=$1 AND card_id=$2`, *dec, c.ID).Scan(&dkind, &dstatus, &node, &title, &opts); err != nil || (dkind != "engine" && dkind != "choice") || dstatus != "waiting" {
 		return drop2(fmt.Sprintf("That question is closed: %s was answered, moved or re-run since. Reload the page.", c.key()))
 	}
-	var options []string
-	json.Unmarshal(opts, &options)
-	answer := cmd.Option
-	if len(options) == 0 && dkind == "choice" { // the agent offered no options: the owner answers in words
+	options := decision.Parse(opts).Labels()
+	answer, note := cmd.Option, strings.TrimSpace(cmd.Reason)
+	switch {
+	case dkind == "choice" && (answer == "" || len(options) == 0): // the owner's own words, beside the agent's options or where it offered none
 		if answer = strings.TrimSpace(answer); answer == "" {
+			answer = note
+		}
+		note = ""
+		if answer == "" {
 			return contract.Result{}, contract.Refuse(400, "an answer needs words")
 		}
-	} else if !slices.Contains(options, answer) {
+	case !slices.Contains(options, answer): // an engine question takes one of its words, with a note beside it
 		return contract.Result{}, contract.Refuse(400, "choose one of: %s", strings.Join(options, ", "))
 	}
+	said := decision.Answer(answer, note)
 	// Nothing here asks whether the card is still blocked at that step: a waiting engine Decision and its open item exist only while it is (migration 0005 closes them in the
 	// same transaction that takes the card out of Blocked), and the item was found open above. The rule is the trigger's, written once.
 	tx.X(`UPDATE ao.decisions SET status='decided', chosen=$2, decided_by=$3, decided_at=now() WHERE id=$1`, *dec, answer, int64(cmd.By))
-	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$2 WHERE id=$1`, cmd.Item, answer)
-	e.hist(tx, cmd.By, "card", "decision.decided", c, 0, fmt.Sprintf("D-%d %s: %s", *dec, title, answer))
+	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$2 WHERE id=$1`, cmd.Item, said)
+	e.hist(tx, cmd.By, "card", "decision.decided", c, 0, fmt.Sprintf("D-%d %s: %s", *dec, title, said))
 	if dkind == "choice" {
 		if c.WFV != 0 && c.State == "ready" {
 			if at := e.graphFor(ctx, tx, c.WFV).Node(c.Node); at != nil && at.Type == graph.Stage && at.Cfg.Kind == "done" {
@@ -369,15 +391,30 @@ func (e *eng) rerun(ctx context.Context, tx Tx, c *card, cmd contract.Command, d
 	if cmd.Item != 0 && !e.itemOpen(ctx, tx, c, cmd.Item) { // a closed failure item is a request nobody can answer: the card was re-run or moved since
 		return drop2(fmt.Sprintf("That request is closed: %s was re-run or moved since. Reload the page.", c.key()))
 	}
+	if c.Node == "" { // blocked in the Backlog: it stopped at no step
+		return drop2(fmt.Sprintf("%s was blocked in the Backlog, so there is no step to run again. Move it back to the Backlog.", c.key()))
+	}
+	g := e.graphFor(ctx, tx, c.WFV)
+	said := ""
+	if delegated(cmd) { // a re-run takes the card out of Blocked, so the table is asked for that move
+		if why := delegatedRefusal(tx, c, cmd); why != "" {
+			return drop2(why)
+		}
+		from, to := g.Implicit["blocked"].Key, c.BlockedIn
+		if !g.CanMove(cmd.Role, from, to) {
+			return drop2(notAllowed(tx, c, g, cmd, from, to))
+		}
+		said = ": " + cmd.Reason
+	}
 	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer='rerun' WHERE card_id=$1 AND kind='failure' AND status='open'`, c.ID)
 	tx.X(`UPDATE ao.effects SET status='started', ended_at=NULL WHERE key=(SELECT restore_key FROM ao.cards WHERE id=$1) AND status='failed'`, c.ID) // the restore the connector refused, if it is still the card's request, is asked again by Re-run, and only by it
 	// a re-run at a gate is a new visit to it: the gate asks again with its own keys
 	bump := 0
-	if g := e.graphFor(ctx, tx, c.WFV); g.Node(c.Node) != nil && g.Node(c.Node).Type == graph.Gate {
+	if g.Node(c.Node) != nil && g.Node(c.Node).Type == graph.Gate {
 		bump = 1
 	}
 	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', blocked_tag=NULL, attempts=0, claimed_until=NULL, last_error=NULL, due_at=now(), waiting_since=NULL, gate_seq=gate_seq+$2 WHERE id=$1`, c.ID, bump)
-	e.hist(tx, cmd.By, "card", "card.rerun", c, 0, "re-run at "+c.Node)
+	e.hist(tx, cmd.By, "card", "card.rerun", c, 0, "re-run at "+c.Node+said)
 	return applied("re-running")
 }
 
@@ -389,6 +426,8 @@ func (e *eng) answer(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	text := strings.TrimSpace(cmd.Option)
 	if text == "" {
 		text = strings.TrimSpace(cmd.Reason)
+	} else if note := strings.TrimSpace(cmd.Reason); note != text {
+		text = decision.Answer(text, note) // an option picked, with a note beside it
 	}
 	if text == "" {
 		return contract.Result{}, contract.Refuse(400, "an answer needs words")
@@ -403,6 +442,6 @@ func (e *eng) answer(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	}
 	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$2 WHERE id=$1`, cmd.Item, text)
 	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID)
-	e.hist(tx, cmd.By, "card", "card.answered", c, 0, "answered: "+firstLine(text))
+	e.hist(tx, cmd.By, "card", "card.answered", c, 0, "answered: "+text)
 	return applied("answered")
 }

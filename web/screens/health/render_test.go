@@ -28,7 +28,7 @@ func TestTheStatusPageFromFixtureReadings(t *testing.T) {
 		{Key: "cards", Icon: "layers", Label: "Cards per stage", Val: "5", Sub: "build 3, review 2; 1 blocked", Dot: "w", Source: "ao.cards, not done", At: "Nov 12, 10:00:01"},
 		{Key: "runs", Icon: "play", Label: "Runs", Val: "2 live", Sub: "1 failed today (0 agent, 1 INFRA)", Dot: "w", Source: "ao.runs: live now, failed since 00:00 UTC", At: "Nov 12, 10:00:01"},
 		{Key: "egress", Icon: "wall", Label: "Egress today", Val: "14 refused", Sub: "212 requests; top: openrouter.ai, api.anthropic.com, site.example", Source: "the egress proxy's log (ao.egress_hosts, since 00:00 UTC), log read", At: "Nov 12, 09:59:40"},
-		unread(Tile{Key: "disk", Icon: "disk", Label: "Disk", Source: "readiness probe on the runs' directory /srv/ao_app/runs", At: "Nov 12, 10:00:01"}, os.ErrPermission),
+		unread(Tile{Key: "disk", Icon: "disk", Label: "Disk", Source: "readiness probe on the runs' directory", At: "Nov 12, 10:00:01"}, os.ErrPermission),
 		{Key: "deploy", Icon: "up2", Label: "Running revision", Val: "897239b", Sub: "schema 100 (binary knows 100)", Source: "this binary's build and the database's schema", At: "Nov 12, 10:00:01"}}
 	p := healthPage{Tiles: tiles, Services: svcs, ServicesAt: "Nov 12, 10:00:00", Failures: []failedRun{{ID: 41, Card: "STG-7", Reason: "the provider answered 529 three times", Tag: "INFRA", At: "Nov 12, 08:10:00", Agent: "engineer", Status: "failed"}},
 		Sections: `<div class="box" id="alerts"><div class="box-h">Alerts (branch B's section)</div></div>`}

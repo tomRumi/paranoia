@@ -264,7 +264,7 @@ func GoalsGap(ctx context.Context, q Querier, slug string) (string, error) {
 
 // DeputyGap is the sentence of the deputy (the agent whose move role is deputy-owner) having no real provider while the project's other agents have one, "" when there is none. A provider that signs in with
 // nothing (auth none: the placeholder, the test provider, harness fake) is no real one: the Done check is run by the deputy, and on it the deputy can look at nothing, so every check ends cannot_check and
-// the owner is never told why. Every agent on such a provider is a rig in test, not a gap. An archived agent runs nothing and counts for neither side. The fix is the agent's own Config page.
+// the owner is never told why. Every agent on such a provider is a rig in test, not a gap. An archived agent runs nothing and counts for neither side. The fix is the agent's own Settings tab.
 func DeputyGap(ctx context.Context, q Querier) (string, error) {
 	var deputyPlaceholder, otherReal bool
 	if err := q.QueryRow(ctx, `SELECT coalesce(bool_or(a.move_role='deputy-owner' AND p.auth='none'), false), coalesce(bool_or(a.move_role<>'deputy-owner' AND p.auth<>'none'), false)
@@ -272,7 +272,7 @@ func DeputyGap(ctx context.Context, q Querier) (string, error) {
 		return "", err
 	}
 	if deputyPlaceholder && otherReal {
-		return "The deputy-owner, who checks each card when it reaches Done, has no real provider: it is on the placeholder, which cannot look at anything, so every Done check ends cannot_check. Give it a real provider on its Config page.", nil
+		return "The deputy-owner, who checks each card when it reaches Done, has no real provider: it is on the placeholder, which cannot look at anything, so every Done check ends cannot_check. Give it a real provider on its Settings tab.", nil
 	}
 	return "", nil
 }

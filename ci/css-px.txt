@@ -1,0 +1,24 @@
+# px values still allowed per file (borders, outlines, shadows and media queries are not counted). ci/gates/css-tokens.sh holds each file to its number; only lower them.
+2 web/core/templates/layout.html
+1 web/screens/alerts/templates/section.html
+26 web/screens/chat/chat.css
+12 web/screens/health/health.css
+3 web/screens/health/templates/health.html
+2 web/screens/integrations/templates/providers.html
+4 web/screens/integrations/templates/skillsources.html
+1 web/screens/memory/templates/memory.html
+6 web/screens/runs/templates/runs.html
+1 web/screens/setup/templates/configio.html
+8 web/screens/setup/templates/setup.html
+1 web/screens/work/board.go
+1 web/screens/work/templates/board.html
+17 web/screens/work/templates/card.html
+4 web/screens/work/templates/dialog.html
+1 web/screens/work/templates/inbox.html
+1 web/screens/work/templates/pane.html
+12 web/screens/workflows/workflows.css
+326 web/static/app.css
+2 web/static/canvas-inspector.js
+1 web/static/canvas.js
+1 web/static/shell.css
+1 web/static/theme.css

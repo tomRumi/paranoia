@@ -44,7 +44,7 @@ const MaxAttempts = 3
 var All = []Invariant{
 	{"one-position", "A card is in exactly one place: Backlog, at one node of its pinned graph, Blocked or Done, and its columns agree with that place. A Done card has no open Decision, and has acceptance criteria that have all passed.",
 		"backlog 'Engine gate' 1 (a card in exactly one state); design 4.1 (a card's position is its row)", onePosition},
-	{"gate-needs-approval", "No card is past a gate of the stage it works in without a recorded approval in its current placement (and none is in Done without every gate of the stage before Done).",
+	{"gate-needs-approval", "No card is past a gate of the stage it works in without a recorded approval in its current placement (and none is in Done without every gate of the stage before Done). Excepted: the gates of a stage a hand move jumped over in this placement, until the card enters that stage at its start.",
 		"backlog 'Engine gate' 1; design 4.4 steps 4-6; owner words via slices/1-state.md fix item 4", gateNeedsApproval},
 	{"gate-decisions-allowed", "Every gate Decision there is, wherever its card is now and in whatever placement it was made, has an allowed decider: the owner role for an owner gate (an owner may also answer an agent gate that escalated), the engine for a gate that asks for nothing and for an agent gate on its reviewer's recorded verdict of that placement.",
 		"design 4.4 steps 3-6, 12 (only the owner role passes an owner gate); verification of the engine gate, finding 1: the first check looked at the gates of the card's current stage only, and an engine that approved an owner gate by itself went unseen", gateDecisionsAllowed},
@@ -324,11 +324,54 @@ func gateNeedsApproval(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation,
 				return nil, err
 			}
 			if n == 0 {
+				jumped, err := jumpedOver(ctx, tx, g, c.ID, here)
+				if err != nil {
+					return nil, err
+				}
+				if jumped {
+					continue
+				}
 				out = append(out, c.v("gate-needs-approval", "is %s at %s, past the %s gate %s (%s) of placement %d, which has no approval on record", c.State, c.Node, gt.Cfg.Gate, gt.ID, gt.Cfg.Name, c.Placement))
 			}
 		}
 	}
 	return out, nil
+}
+
+// jumpedOver: whether, in the card's current placement, a hand move went past the whole of this stage and the card has not entered it at its start since. Such a card can be sent
+// back into the middle of the stage (a bug from QA goes to Implement) and never met the gates before that point: whoever placed it there chose so (PAR-81). It rests on the move
+// itself: a card with no run of a step proves nothing, an engine that skipped the step leaves none either.
+func jumpedOver(ctx context.Context, tx pgx.Tx, g *G, card int64, stage string) (bool, error) {
+	rows, err := tx.Query(ctx, `SELECT action, coalesce(before->>'gate_from',''), coalesce(after->>'stage',''), coalesce(summary,'') FROM ao.history
+		WHERE card_id=$1 AND action IN ('card.placed','card.moved','card.enter') AND id >= (SELECT max(id) FROM ao.history WHERE card_id=$1 AND action='card.placed') ORDER BY id`, card)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	node, _ := g.stageNode(stage)
+	past := func(to string) bool { return to != g.Blocked && !g.isDoneStage(to) && g.idx[to] > g.idx[stage] }
+	jumped := false
+	for rows.Next() {
+		var action, from, to, summary string
+		if err := rows.Scan(&action, &from, &to, &summary); err != nil {
+			return false, err
+		}
+		switch action {
+		case "card.placed":
+			jumped = past(to)
+		case "card.moved":
+			if to == stage {
+				jumped = false
+			} else if g.idx[from] < g.idx[stage] && past(to) {
+				jumped = true
+			}
+		case "card.enter":
+			if summary == "entered "+node.Cfg.Name {
+				jumped = false
+			}
+		}
+	}
+	return jumped, rows.Err()
 }
 
 // ---- 3 ------------------------------------------------------------------------------------------------------

@@ -156,6 +156,16 @@
    }
   },
   {
+   "id": "n22",
+   "type": "connector",
+   "x": 402,
+   "y": 245,
+   "cfg": {
+    "name": "Wait for CI",
+    "action": "checks"
+   }
+  },
+  {
    "id": "n10",
    "type": "agent",
    "x": 30,
@@ -369,6 +379,11 @@
   },
   {
    "from": "n8",
+   "to": "n22",
+   "kind": "next"
+  },
+  {
+   "from": "n22",
    "to": "n10",
    "kind": "next"
   },
@@ -425,7 +440,7 @@
   },
   {
    "from": "n14",
-   "to": "n5",
+   "to": "n8",
    "kind": "bug",
    "loop": true
   },
@@ -446,7 +461,17 @@
   },
   {
    "from": "n15",
-   "to": "n12",
+   "to": "n8",
+   "kind": "back"
+  },
+  {
+   "from": "n22",
+   "to": "n8",
+   "kind": "back"
+  },
+  {
+   "from": "n16",
+   "to": "n8",
    "kind": "back"
   }
  ],
@@ -534,10 +559,6 @@
    ]
   ],
   "deputy-owner": [
-   [
-    "backlog",
-    "refinement"
-   ],
    [
     "refinement",
     "backlog"

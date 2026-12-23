@@ -388,3 +388,20 @@ func TestAHarnessThatExitedAfterAConfigurationRefusalBlocksTheCardWithItsFix(t *
 		t.Errorf("the card does not carry the fix link")
 	}
 }
+
+// The chip is cut for the screen; the history row, which the next agent reads, holds the whole question.
+func TestAParkedRunsHistoryHoldsTheWholeQuestion(t *testing.T) {
+	r := newRig(t, engine.Config{})
+	question := strings.Repeat("may I? ", 40) + "END-question"
+	r.fl.Script = func(s contract.WakeSpec) fakes.Behaviour {
+		r.pool.Exec(r.ctx, `INSERT INTO ao.inbox_items(idempotency_key, kind, card_id, run_id, from_actor, title, body)
+			SELECT 'ask:'||r.run_key, 'question', r.card_id, r.id, r.agent_id, 'May I?', $2 FROM ao.runs r WHERE r.run_key=$1`, s.RunKey, question)
+		return fakes.Behaviour{After: 50 * time.Millisecond}
+	}
+	id := r.card("demo", "ask-long")
+	r.move(id, "build")
+	r.waitState(id, "waiting_owner", 10*time.Second)
+	if n := r.count(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='run.parked' AND summary LIKE '%END-question'`, id); n != 1 {
+		t.Fatalf("the history row of the park does not hold the whole question")
+	}
+}

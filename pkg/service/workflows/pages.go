@@ -23,6 +23,16 @@ func (s *Service) Workflow(ctx context.Context, slug string) (wf.Workflow, error
 	return s.UoW.Read().Workflows().Current(ctx, slug, false)
 }
 
+// VersionGraph is the graph of version n of the workflow (nil: there is none): what Restore would save.
+func (s *Service) VersionGraph(ctx context.Context, slug string, n int) (*graph.Graph, error) {
+	r := s.UoW.Read().Workflows()
+	x, err := r.Current(ctx, slug, false)
+	if err != nil {
+		return nil, err
+	}
+	return r.VersionGraph(ctx, x.ID, n)
+}
+
 // Header is what every workflow page shares besides the workflow: the projects that run it and the number of its versions.
 func (s *Service) Header(ctx context.Context, x *wf.Workflow) (used []string, versions int) {
 	r := s.UoW.Read()

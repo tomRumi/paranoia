@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/yuin/goldmark v1.8.8
 	golang.org/x/crypto v0.58.0
 	golang.org/x/oauth2 v0.35.0
 )

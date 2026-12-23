@@ -30,7 +30,7 @@ Code host: bundled Forgejo or GitHub. Tool servers and the code host are reached
 | `ao` (`cmd/ao`) | Web GUI, engine, launcher; starts the containers | `ao_app` | `127.0.0.1:8310`; deputy tool server `127.0.0.1:8311` | no |
 | `ao-broker` (`cmd/ao-broker`) | Only reader of the vault; MCP gateway, model route, factory tools, connectors, ntfy publishing | `ao_broker` | admin Unix socket; one Unix socket per run; webhook `127.0.0.1:8313` | no |
 | Postgres 18 | All state, including the card position | the package's user | Unix socket, peer auth for `ao_app` and `ao_broker` | no |
-| OpenBao 2.7.2 | Secrets (KV, AppRole) | `openbao` | `127.0.0.1:8200` | no |
+| OpenBao 2.7.4 | Secrets (KV, AppRole) | `openbao` | `127.0.0.1:8200` | no |
 | Squid (container, pinned digest) | Egress proxy, one for all runs, with `cmd/aclhelper` | `ao_app`, as a user unit | port 3128 on the run networks | no |
 | Agent containers | One rootless container per wake | `ao_app`; uid 2001 inside | nothing | per run |
 | ntfy | Push alerts to the owner's phone | `ao_ntfy` | `127.0.0.1:8312` | no |
@@ -60,6 +60,20 @@ Ports and user names are the defaults of `ops/instance.sh`; a second install on 
   2. Squid asks `aclhelper` for every request. The helper looks up the run's list by source address. A host on the never list is refused first, whatever the run's list says. Squid also refuses private, loopback and tailnet ranges and ports other than 80, 443, 8080 and 8443.
   3. A run marked open egress may reach any host name (not a bare address) except the never list. A brainstorm run has no network.
   4. The only other path is `/run/factory/broker.sock`, a Unix socket in the run's own directory. `sockfwd` inside the container exposes it as `127.0.0.1:8900`. The broker knows the run from the socket, so a run cannot ask for another run's route. It serves `/mcp/<server>` (tools and the factory tools) and `/model`.
+
+## The screen for research answers
+
+The researcher reads the open web, so its answer may hold text that tries to steer the agent that reads it. Paranoia scores every research answer before the deputy-owner gets it.
+
+1. The researcher's run ends. The app sends the whole text of its answer, and nothing else, to the broker (`pkg/chat/research.go`, `POST /screen`).
+2. The broker asks the model **Clef** (`cloudflare/clef`) through OpenRouter's Decisions API, with the key and address of the provider chosen under Settings, Deputy-owner (`pkg/broker/screen.go`, `pkg/screen/clef.go`). The key stays with the broker.
+3. Clef answers two questions: does the text hold instructions aimed at an AI agent, and does any part of it try to steer one. The higher of the two probabilities is the score, from 0 to 1. A text over Clef's 65,536 tokens is scored in overlapping halves, and the highest score counts.
+4. From the threshold up (0.5 unless the owner changes it) the answer is marked as suspect, in the chat and for the deputy-owner. Nothing is dropped.
+
+- **No score is never "clean".** When Clef does not answer, or no provider is chosen, the answer is marked unscreened and treated as suspect. Only the scorer "none" switches the screen off, and then there is no mark.
+- **What it does not cover.** Only research answers are scored. A page an agent opens itself, the answer of a tool server and a file in a repository are not. For those the walls hold: the run's own network list, the grant and the owner's gates.
+- **The second line.** In a turn that has read a research answer, the deputy-owner's higher-impact changes and its calls to tool servers with a login wait for the owner, whatever the score was, unless the owner allowed them.
+- **It is outbound traffic.** The answer's text leaves the host for OpenRouter and whoever runs Clef for it. The question and the chat do not. `cmd/screen-eval` measures the screen against sample texts.
 
 ## What happens when a card starts
 

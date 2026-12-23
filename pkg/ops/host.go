@@ -17,7 +17,7 @@ import (
 // fields (the file, /proc, systemctl, the clock), so a test gives it text and a time and touches no real host. The cause names are phone switches (settings.AlertCauses).
 
 // Thresholds of the host causes. A backup is late after BackupLate (the nightly run plus two hours of slack); memory fires when MemAvailable falls below MemWarn percent of
-// MemTotal and clears at MemClear (between the two the reading is no verdict, as for DiskWarn and DiskClear); a kernel out-of-memory kill stays an alert for OOMHold.
+// MemTotal and clears at MemClear (between the two the reading is no verdict, as for DiskWarn and DiskClear); a kernel out-of-memory kill that is not a container's own limit stays an alert for OOMHold.
 const (
 	BackupLate = 26 * time.Hour
 	MemWarn    = 10
@@ -84,20 +84,24 @@ func (b Backup) Cause() Cause {
 	}}
 }
 
-// HostMemory reads /proc/meminfo and /proc/vmstat through its fields (tests give them text).
+// HostMemory reads /proc/meminfo, /proc/vmstat and the journal through its fields (tests give them text).
 type HostMemory struct {
-	Meminfo func() ([]byte, error) // default: /proc/meminfo
-	Vmstat  func() ([]byte, error) // default: /proc/vmstat
-	Now     func() time.Time       // default time.Now
+	Meminfo func() ([]byte, error)                                   // default: /proc/meminfo
+	Vmstat  func() ([]byte, error)                                   // default: /proc/vmstat
+	Journal func(ctx context.Context, args []string) ([]byte, error) // default: journalctl
+	Now     func() time.Time                                         // default time.Now
 }
 
-// Cause raises host.memory while MemAvailable is below MemWarn percent of MemTotal (cleared from MemClear on), and host.oom for OOMHold after the kernel's oom_kill counter grew.
+// Cause raises host.memory while MemAvailable is below MemWarn percent of MemTotal (cleared from MemClear on), and host.oom for OOMHold after the kernel's oom_kill counter grew
+// by a kill that is not a container's own limit (oom.go).
 // The first reading of the counter is only the baseline: kills from before the app started are not news. A reading that cannot be had is a check error.
 func (h HostMemory) Cause() Cause {
 	var seen bool
 	var last int64
 	var grew time.Time
-	return Cause{Name: "host_memory", Check: func(context.Context) ([]Signal, error) {
+	var text string
+	var klog oomLog
+	return Cause{Name: "host_memory", Check: func(ctx context.Context) ([]Signal, error) {
 		now := h.Now
 		if now == nil {
 			now = time.Now
@@ -121,12 +125,27 @@ func (h HostMemory) Cause() Cause {
 			errs = append(errs, err)
 		} else {
 			if seen && n > last {
-				grew = now()
+				kills, why := klog.judge(ctx, h, n-last)
+				if len(kills) > 0 || why != "" {
+					grew = now()
+					// Kept until the next such kill: a container's kill does not reword the alert.
+					text = "The kernel killed a process for lack of memory"
+					if len(kills) > 0 {
+						text += ": " + strings.Join(kills, "; ")
+					}
+					text += fmt.Sprintf(" (%d since boot)", n)
+					if why != "" {
+						text += "; " + why
+					}
+					text += "; see journalctl -k -g oom"
+				}
+			} else if klog.cursor == "" {
+				klog.mark(ctx, h) // not in the round that lost the place: a late line must not explain a later kill
 			}
 			if seen {
 				s := Signal{Key: "host.oom", Firing: !grew.IsZero() && now().Sub(grew) < OOMHold}
 				if s.Firing {
-					s.Text = fmt.Sprintf("The kernel killed a process for lack of memory (%d since boot); see journalctl -k -g oom", n)
+					s.Text = text
 				}
 				sigs = append(sigs, s)
 			}

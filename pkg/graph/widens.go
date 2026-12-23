@@ -1,0 +1,106 @@
+package graph
+
+import (
+	"fmt"
+	"slices"
+)
+
+// Widens says in words what next lets role do that g does not: each move target the role's row gains, and each owner gate of g that next removes, gives to somebody else or no longer
+// keeps in front of what it stood before. nil: next gives the role nothing more. g nil is the empty workflow.
+func Widens(g, next *Graph, role string) []string {
+	if g == nil {
+		g = &Graph{}
+	}
+	var out []string
+	title := func(k string) string {
+		if s, ok := next.StageByKey(k); ok {
+			return s.Name
+		}
+		return k
+	}
+	for _, m := range next.Moves[role] {
+		if !slices.Contains(g.Moves[role], m) {
+			out = append(out, fmt.Sprintf("the %s may move a card from %s to %s", role, title(m[0]), title(m[1])))
+		}
+	}
+	for _, n := range g.Nodes {
+		if n.Type != Gate || n.Cfg.Gate != "owner" {
+			continue
+		}
+		name := n.Cfg.Name
+		if name == "" {
+			name = n.ID
+		}
+		m := next.Node(n.ID)
+		switch {
+		case m == nil || m.Type != Gate:
+			out = append(out, fmt.Sprintf("your gate %q is removed", name))
+		case m.Cfg.Gate == "none":
+			out = append(out, fmt.Sprintf("your gate %q asks nobody", name))
+		case m.Cfg.Gate != "owner":
+			out = append(out, fmt.Sprintf("your gate %q is given to an agent", name))
+		default:
+			had, was, now := g.openWithout(""), g.openWithout(n.ID), next.openWithout(n.ID)
+			for _, l := range next.guardable() {
+				// a connector acts outward: a new one in front of the gate counts too
+				if now[l.id] && !was[l.id] && (had[l.id] || l.kind == Connector) {
+					out = append(out, fmt.Sprintf("%q no longer waits for your gate %q", l.words, name))
+				}
+			}
+		}
+	}
+	return out
+}
+
+type guarded struct{ id, kind, words string }
+
+// guardable is what a gate can stand in front of: stages (by key, so a re-made node is the same stage), agents and connectors.
+func (g *Graph) guardable() []guarded {
+	var out []guarded
+	for i := range g.Nodes {
+		if l, ok := label(&g.Nodes[i]); ok {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func label(n *Node) (guarded, bool) {
+	id, words := n.ID, n.Cfg.Name
+	switch n.Type {
+	case Stage:
+		id = "stage:" + n.Cfg.Key
+	case Agent, Connector:
+	default:
+		return guarded{}, false
+	}
+	if words == "" {
+		words = n.ID
+	}
+	return guarded{id, n.Type, words}, true
+}
+
+// openWithout is what a card reaches from the trigger along any edge without passing the node `gate` ("" : everything it reaches).
+func (g *Graph) openWithout(gate string) map[string]bool {
+	open, seen := map[string]bool{}, map[string]bool{gate: true}
+	var walk func(id string)
+	walk = func(id string) {
+		n := g.Node(id)
+		if seen[id] || n == nil {
+			return
+		}
+		seen[id] = true
+		if l, ok := label(n); ok {
+			open[l.id] = true
+		}
+		for _, e := range g.Edges {
+			if e.From == id && e.Kind != Policy {
+				walk(e.To)
+			}
+		}
+	}
+	if t := g.Trigger(); t != nil {
+		walk(t.ID)
+	}
+	return open
+}

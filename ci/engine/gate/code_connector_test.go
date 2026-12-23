@@ -14,6 +14,7 @@ func TestACodeProjectsCardGoesThroughItsBranchMergeRequestAndCI(t *testing.T) {
 	w := NewWorld(t, Options{})
 	host := &fakes.CodeHost{CI: "pending", Fence: true}
 	w.CN.Code = host
+	host.CI = "success" // green at the step after Implement
 	id := atTheGate(t, w, "code card")
 	key := w.Str(`SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=$1`, id)
 	if n := w.CN.Calls("restore_point"); n != 0 {
@@ -22,13 +23,15 @@ func TestACodeProjectsCardGoesThroughItsBranchMergeRequestAndCI(t *testing.T) {
 	if b := w.Str(`SELECT output->>'branch' FROM ao.effects WHERE kind='restore_point' AND card_id=$1 AND status='done' ORDER BY ended_at LIMIT 1`, id); b != "card/"+key {
 		t.Fatalf("the Implement step's restore point is %q, want the card's branch card/%s", b, key)
 	}
+	host.CI = "pending"
 	if err := w.ApproveGate(id); err != nil {
 		t.Fatal(err)
 	}
 	due := func() { w.X(`UPDATE ao.cards SET due_at=now() WHERE id=$1 AND state='ready'`, id); w.Drain() } // the recheck, or the webhook's wake (pkg/broker webhook.go)
 	w.Drain()
-	if v := w.View(id); !strings.Contains(v.Detail, "Waiting for the checks of") || w.Int(`SELECT count(*) FROM ao.evidence WHERE card_id=$1 AND kind='ci_run'`, id) != 0 {
-		t.Fatalf("while the CI runs: %s (%s), ci_run rows %d", v.State, v.Detail, w.Int(`SELECT count(*) FROM ao.evidence WHERE card_id=$1 AND kind='ci_run'`, id))
+	green := `SELECT count(*) FROM ao.evidence WHERE card_id=$1 AND kind='ci_run' AND title LIKE 'CI success for %' AND body LIKE 'ci.yml: success http://fake/runs/%'`
+	if v := w.View(id); !strings.Contains(v.Detail, "Waiting for the checks of") || w.Int(green, id) != 1 {
+		t.Fatalf("while the CI runs: %s (%s), ci_run rows %d", v.State, v.Detail, w.Int(green, id))
 	}
 	host.CI = "success"
 	due()
@@ -39,7 +42,7 @@ func TestACodeProjectsCardGoesThroughItsBranchMergeRequestAndCI(t *testing.T) {
 	if n := w.Int(`SELECT count(*) FROM ao.inbox_items WHERE card_id=$1 AND kind='notice' AND status='open' AND title LIKE 'Merge %' AND body LIKE '%protected (fence) path%'`, id); n != 1 {
 		t.Fatalf("owner notices for the fence request: %d, want 1", n)
 	}
-	if n := w.Int(`SELECT count(*) FROM ao.evidence WHERE card_id=$1 AND kind='ci_run' AND title LIKE 'CI success for %' AND body LIKE 'ci.yml: success http://fake/runs/%'`, id); n != 1 {
+	if n := w.Int(green, id); n != 1 { // the step after Implement and Publish saw the same commit green
 		t.Fatalf("ci_run evidence rows: %d, want 1", n)
 	}
 	if w.CN.Merged(key) {
@@ -66,28 +69,31 @@ func TestACodeProjectsCardGoesThroughItsBranchMergeRequestAndCI(t *testing.T) {
 	}
 }
 
-// A red CI and a refusal of the host Block the card in words, nothing merged; restore has nothing to restore on a code host and says how to undo a merge there.
-func TestACodeProjectsRedCIAndRefusalBlockInWords(t *testing.T) {
+// A red CI at Publish and a refusal of the host: the red goes back to the engineer and nothing is merged; the refusal Blocks in words.
+func TestACodeProjectsRedCIGoesBackAndARefusalBlocksInWords(t *testing.T) {
 	w := NewWorld(t, Options{})
-	host := &fakes.CodeHost{CI: "failure"}
+	host := &fakes.CodeHost{CI: "success"}
 	w.CN.Code = host
 	id := atTheGate(t, w, "red code card")
+	host.CI = "failure"
 	if err := w.ApproveGate(id); err != nil {
 		t.Fatal(err)
 	}
 	w.Drain()
-	if v := w.View(id); v.State != "blocked" || !strings.Contains(v.Detail, "The CI of the merge request http://fake/pulls/") || !strings.Contains(v.Detail, "Nothing was merged") {
-		t.Fatalf("a red CI: %s (%s)", v.State, v.Detail)
+	key := w.Str(`SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=$1`, id)
+	if v := w.View(id); v.State == "blocked" || w.CN.Merged(key) {
+		t.Fatalf("a red CI at Publish: %s (%s)", v.State, v.Detail)
 	}
 	if n := w.Int(`SELECT count(*) FROM ao.evidence WHERE card_id=$1 AND kind='ci_run' AND title LIKE 'CI failure for %'`, id); n != 1 {
 		t.Fatalf("ci_run rows of the red CI: %d", n)
 	}
-	host.CI, host.Refuse = "success", "Forgejo refused the merge (HTTP 409): the base moved"
-	if _, err := w.Cmd(w.AsOwner(), cmdRerun(id, w.View(id).Node)); err != nil {
+	host.CI, host.Refuse = "success", "Forgejo refused the merge (HTTP 403): the bot may not merge"
+	w.WalkTo(id, "n15", "waiting_gate")
+	if err := w.ApproveGate(id); err != nil {
 		t.Fatal(err)
 	}
 	w.Drain()
-	if v := w.View(id); v.State != "blocked" || !strings.Contains(v.Detail, "the base moved") {
+	if v := w.View(id); v.State != "blocked" || !strings.Contains(v.Detail, "the bot may not merge") {
 		t.Fatalf("a refused merge: %s (%s)", v.State, v.Detail)
 	}
 }

@@ -2,6 +2,7 @@
 package blockfix
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 
@@ -15,11 +16,35 @@ var ImageNotBuilt = regexp.MustCompile(`(?i)git helper|ao-tools|trying to pull|i
 // KeyRefused matches the engine's words for a run its provider refused (exit 11): "Authentication failed with provider <name>: check its key." The provider's name is the first group.
 var KeyRefused = regexp.MustCompile(`Authentication failed with provider ([a-z0-9]+(?:-[a-z0-9]+)*):`)
 
+// UnknownModel is the one sentence for a run whose provider does not know its model (a card's block and a chat or check turn's failure).
+func UnknownModel(provider, model string) string {
+	return "Provider " + provider + " does not know the model " + model + ": the name may be wrong, or not part of your subscription or account. Check the names on the provider's Models page. An agent set to Latest takes a wrong newest name until you switch it off there."
+}
+
+// ModelUnknown matches UnknownModel; the provider's name is the first group.
+var ModelUnknown = regexp.MustCompile(`Provider ([a-z0-9]+(?:-[a-z0-9]+)*) does not know the model `)
+
+// ModelsPage is the page a provider's model names are kept on.
+func ModelsPage(provider string) (href, label string) {
+	return "/integrations/providers/" + provider + "/models", "Open the Models page"
+}
+
+// SaidUnknownModel says whether the harness's report (result.json) says the provider did not know the run's model.
+func SaidUnknownModel(report []byte) bool {
+	var r struct {
+		StopReason string `json:"stop_reason"`
+	}
+	return json.Unmarshal(report, &r) == nil && r.StopReason == "model_not_found"
+}
+
 // For is the one page that fixes a stop when its finding named none, for the card, its board tile and the run page alike: a tools image that is not built is built on the Health
 // page; a key a provider refused is changed on the provider's own key page; any other setup problem (INFRA) is read on the page of what each run gets. A block of the agent's own or the owner's has no setup page ("").
 func For(tag, slug, reason string) (href, label string) {
 	if m := KeyRefused.FindStringSubmatch(reason); m != nil {
 		return "/integrations/providers/" + m[1] + "/key", "Change the key"
+	}
+	if m := ModelUnknown.FindStringSubmatch(reason); m != nil {
+		return ModelsPage(m[1])
 	}
 	if ImageNotBuilt.MatchString(reason) {
 		return boximages.Fix, "Open Health"

@@ -39,7 +39,7 @@ func refuseUnwalled() error {
 func newWalls(pool *pgxpool.Pool, runDir, instance string) *launcher.Walls {
 	first, _ := strconv.Atoi(envOr("AO_NET_FIRST", "1"))
 	last, _ := strconv.Atoi(envOr("AO_NET_LAST", "250"))
-	rd := &render.Renderer{Pool: pool}
+	rd := &render.Renderer{Pool: pool, Files: artifactsDir()}
 	opener := &broker.Opener{Pool: pool, Admin: envOr("AO_ADMIN_SOCK", "/srv/ao_app/run/admin/broker.sock")}
 	w := &launcher.Walls{
 		Step: launcher.Step{Podman: os.Getenv("PODMAN"), RunDir: runDir, Instance: instance, Render: rd.Render},

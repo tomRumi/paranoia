@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"agent_orchestrator/pkg/contract"
@@ -105,7 +106,7 @@ func credName(s ServerGrant) string {
 func shorten(err error) string {
 	m := err.Error()
 	if len(m) > 160 {
-		m = m[:160]
+		m = strings.ToValidUTF8(m[:160], "") + "... (cut; the rest is not kept)"
 	}
 	return m
 }

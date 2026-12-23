@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/agentfs"
+	"agent_orchestrator/pkg/blockfix"
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/progress"
 	"agent_orchestrator/pkg/store"
@@ -30,9 +33,18 @@ type Launcher interface {
 	Prepare(ctx context.Context, s contract.WakeSpec) (contract.WakeSpec, error)
 	Start(ctx context.Context, s contract.WakeSpec) error
 	Inspect(ctx context.Context, name string) (contract.ContainerState, error)
+	Stop(ctx context.Context, name string, grace time.Duration) error // asks the container to end, and ends it after grace
 	Remove(ctx context.Context, name string) error
 	Inventory(ctx context.Context) ([]contract.ContainerInfo, error)
 }
+
+// The bounds of one podman call: the engine's (pkg/engine: a look 3 s, a transition 15 s, a readiness call 5 min). A podman that hangs never returns by itself, and a call that never
+// returns keeps the chat's lock or the check's slot. The start has the long one: a chat run is not retried, so a slow start cut short is the turn lost.
+var (
+	inspectBound = 3 * time.Second
+	removeBound  = 15 * time.Second
+	startBound   = 5 * time.Minute
+)
 
 // Runner starts and follows card-less runs. Ready, when set, proves a run ready before its container starts (the same readiness the engine asks).
 type Runner struct {
@@ -44,6 +56,14 @@ type Runner struct {
 	Instance string
 	Poll     time.Duration // how often a running turn is inspected; zero: 2 s
 	Unit     time.Duration // the length of a "minute" of the no-progress limit (pkg/progress); zero: a minute (tests use a second)
+}
+
+// starting holds the cancel of each start under way, which Stop ends. It is not a Runner field: a Runner is copied by value.
+var starting sync.Map // startKey -> context.CancelFunc
+
+type startKey struct {
+	db  *pgxpool.Pool
+	run int64
 }
 
 // Turn is one card-less run to start.
@@ -66,8 +86,9 @@ var unsafe = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 func ContainerName(runKey string) string { return unsafe.ReplaceAllString(runKey, "-") }
 
 // Insert writes the run row with its full provenance (the agent's current version, its provider, model and harness, the env version with a pinned digest) and returns its id. A key that
-// exists already returns that run's id and false: nothing new is started. A missing piece is an error in words.
-func (r *Runner) Insert(ctx context.Context, t Turn) (int64, bool, error) {
+// exists already returns that run's id and false: nothing new is started. A missing piece is an error in words. link are the caller's writes that belong to the row (what points at it,
+// what must hold before its first call): they commit with it or the row is not made, so no run is left that nobody follows. They are called only for a row this call made.
+func (r *Runner) Insert(ctx context.Context, t Turn, link ...func(pgx.Tx, int64) error) (int64, bool, error) {
 	var id int64
 	if err := r.DB.QueryRow(ctx, `SELECT id FROM ao.runs WHERE run_key=$1`, t.RunKey).Scan(&id); err == nil {
 		return id, false, nil
@@ -75,12 +96,15 @@ func (r *Runner) Insert(ctx context.Context, t Turn) (int64, bool, error) {
 		return 0, false, err
 	}
 	var agentID, avID, provID int64
-	var model, effort, harness string
-	err := r.DB.QueryRow(ctx, `SELECT a.id, av.id, av.provider_id, av.model, av.effort, av.harness_name FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id
-		WHERE a.name=$1 AND a.archived_at IS NULL`, t.Agent).Scan(&agentID, &avID, &provID, &model, &effort, &harness)
+	var model, family, effort, harness string
+	err := r.DB.QueryRow(ctx, `SELECT a.id, av.id, av.provider_id, av.model, coalesce(av.model_family,''), av.effort, av.harness_name FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id
+		WHERE a.name=$1 AND a.archived_at IS NULL`, t.Agent).Scan(&agentID, &avID, &provID, &model, &family, &effort, &harness)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, fmt.Errorf("the agent %s does not exist or has no saved version", t.Agent)
 	} else if err != nil {
+		return 0, false, err
+	}
+	if model, err = store.RunModel(ctx, r.DB, provID, model, family); err != nil {
 		return 0, false, err
 	}
 	envID, err := r.Env(ctx, t)
@@ -107,8 +131,13 @@ func (r *Runner) Insert(ctx context.Context, t Turn) (int64, bool, error) {
 	if t.ChatID != 0 {
 		chat = t.ChatID
 	}
+	tx, err := r.DB.Begin(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
 	// the goals a turn works for are pinned like a card run's (pkg/engine/run.go): its project's, else the system project's, the same rule as its environment (Env); goals cleared on the page pin nothing, so readiness refuses
-	tag, err := r.DB.Exec(ctx, `INSERT INTO ao.runs(run_key, kind, chat_id, agent_id, phase, status, mode, agent_version_id, common_version_id, env_version_id, image_digest, harness_version_id,
+	tag, err := tx.Exec(ctx, `INSERT INTO ao.runs(run_key, kind, chat_id, agent_id, phase, status, mode, agent_version_id, common_version_id, env_version_id, image_digest, harness_version_id,
 			provider_id, model, effort, container_name, slot_pool, project_id, goals_version_id, attended)
 		VALUES ($1,$2,$3,$4,'work','starting',$5,$6,(SELECT id FROM ao.instruction_versions WHERE project_id IS NULL ORDER BY version DESC LIMIT 1),$7,$8,$9,$10,$11,$12,$13,'chat',NULLIF($14::bigint,0),
 			(SELECT g.id FROM ao.goals_versions g JOIN ao.projects p ON p.id=g.project_id WHERE p.id=coalesce(NULLIF($14::bigint,0),(SELECT id FROM ao.projects WHERE kind='system'))
@@ -119,10 +148,21 @@ func (r *Runner) Insert(ctx context.Context, t Turn) (int64, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	if err := r.DB.QueryRow(ctx, `SELECT id FROM ao.runs WHERE run_key=$1`, t.RunKey).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM ao.runs WHERE run_key=$1`, t.RunKey).Scan(&id); err != nil {
 		return 0, false, err
 	}
-	return id, tag.RowsAffected() == 1, nil
+	fresh := tag.RowsAffected() == 1
+	if fresh {
+		for _, l := range link {
+			if err := l(tx, id); err != nil {
+				return 0, false, err
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, err
+	}
+	return id, fresh, nil
 }
 
 // ChatMode is the one rule for the mode of a chat run: read-only when the system project's environment version holds a tool credential that is not marked in_ro (that secret is
@@ -200,7 +240,8 @@ type Outcome struct {
 	Status, Reason, Reply string
 }
 
-// Run starts the inserted run and follows it to its end: prepare, readiness, start, inspect until it exits or the no-progress rule ends it, then the row is ended and the container removed.
+// Run starts the inserted run and follows it to its end: prepare, readiness, start, inspect until it exits or the hung-run rule ends it (whether or not podman answers), then the row is
+// ended and the container removed.
 // The verb is deliver when the workspace holds a session (the launcher downgrades it to start when none is there). ctx is the app's life: when it ends (the app stops), at whatever
 // step, the run is not ended here; it returns Outcome "running" and the next start's sweep and Recover end it. A stop is the app's, never the run's failure.
 func (r *Runner) Run(ctx context.Context, runID int64, t Turn) Outcome {
@@ -220,43 +261,56 @@ func (r *Runner) Run(ctx context.Context, runID int64, t Turn) Outcome {
 	}
 	sp := contract.WakeSpec{RunKey: t.RunKey, Name: name, Image: img, Harness: harness, Verb: "deliver", Mode: t.Mode, CardUID: t.Workspace, Agent: t.Agent,
 		Instance: r.Instance, Message: t.Message, Attachments: t.Attachments, ScratchVolume: t.ScratchVolume}
-	sp, err = r.L.Prepare(ctx, sp)
-	if err == nil && r.Ready != nil {
-		err = r.Ready(ctx, sp)
+	sctx, cancel := context.WithTimeout(ctx, startBound) // prepare, readiness and start
+	defer cancel()
+	starting.Store(startKey{r.DB, runID}, cancel)
+	defer starting.Delete(startKey{r.DB, runID})
+	if r.stopped(ctx, runID) { // stopped between the row and here
+		return r.end(ctx, runID, name, "cancelled", "", nil)
 	}
-	if err == nil {
-		if _, e := r.DB.Exec(ctx, `UPDATE ao.runs SET status='running', started_at=now() WHERE id=$1 AND status='starting'`, runID); e != nil {
-			err = e
-		}
-	}
-	if err == nil {
-		err = r.L.Start(ctx, sp)
+	stopped, err := r.start(ctx, sctx, runID, sp)
+	if stopped { // no container starts
+		return r.end(ctx, runID, name, "cancelled", "", nil)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return stopping
 		}
-		return r.end(ctx, runID, name, "failed", "the run could not start: "+err.Error(), nil)
+		why := err.Error()
+		if errors.Is(sctx.Err(), context.DeadlineExceeded) {
+			why = fmt.Sprintf("podman does not answer (the start did not end in %s: %s)", startBound, why)
+		}
+		return r.end(ctx, runID, name, "failed", "the run could not start: "+why, nil)
+	}
+	if r.stopped(ctx, runID) { // stopped while the container was starting: Stop may have found none to stop
+		return r.end(ctx, runID, name, "cancelled", "", nil)
 	}
 	poll := r.Poll
 	if poll <= 0 {
 		poll = 2 * time.Second
 	}
 	for {
-		st, err := r.L.Inspect(ctx, name)
+		ictx, done := context.WithTimeout(ctx, inspectBound)
+		st, err := r.L.Inspect(ictx, name)
+		done()
 		switch {
 		case err == nil && st.Exists && st.Status == "exited":
-			status, reason := "ok", ""
-			if st.ExitCode != 0 {
-				status, reason = "failed", fmt.Sprintf("the harness exited with code %d", st.ExitCode)
-			}
+			status, reason := r.exitWords(ctx, runID, st)
 			o := r.end(ctx, runID, name, status, reason, &st)
 			return o
 		case err == nil && !st.Exists:
 			return r.end(ctx, runID, name, "lost", "the container is gone", nil)
-		case err == nil && st.Exists:
+		default: // running, or podman does not say
+			if r.stoppedFor(ctx, runID, removeBound) { // the graceful stop did not take: the container is removed
+				return r.end(ctx, runID, name, "cancelled", "", nil)
+			}
 			if v, perr := progress.Check(ctx, r.DB, cmp.Or(r.Unit, time.Minute), runID); perr == nil && v.Hung { // the one hung-run rule; an error means it could not tell, and the run goes on
-				return r.end(ctx, runID, name, "timeout", v.Words, nil)
+				why := v.Words
+				if err != nil {
+					said, _ := Cut(Text(err.Error()), 160)
+					why = "podman does not answer (" + said + "); " + why
+				}
+				return r.end(ctx, runID, name, "timeout", why, nil)
 			}
 		}
 		select {
@@ -265,6 +319,36 @@ func (r *Runner) Run(ctx context.Context, runID int64, t Turn) Outcome {
 		case <-time.After(poll):
 		}
 	}
+}
+
+// start prepares the run and starts its container; stopped says that Stop took the run first.
+func (r *Runner) start(ctx, sctx context.Context, runID int64, sp contract.WakeSpec) (stopped bool, err error) {
+	if sp, err = r.L.Prepare(sctx, sp); err != nil {
+		return false, err
+	}
+	if r.Ready != nil {
+		if err := r.Ready(sctx, sp); err != nil {
+			return false, err
+		}
+	}
+	tag, err := r.DB.Exec(ctx, `UPDATE ao.runs SET status='running', started_at=now() WHERE id=$1 AND status='starting'`, runID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err == nil, err
+	}
+	return false, r.L.Start(sctx, sp)
+}
+
+// exitWords is how a run whose container ended counts: ok for exit 0, else failed with the reason in words (a model the provider does not know is named).
+func (r *Runner) exitWords(ctx context.Context, runID int64, st contract.ContainerState) (status, reason string) {
+	if st.ExitCode == 0 {
+		return "ok", ""
+	}
+	var provider, model string
+	if st.ExitCode == 13 && blockfix.SaidUnknownModel(st.Report) &&
+		r.DB.QueryRow(ctx, `SELECT p.name, r.model FROM ao.runs r JOIN ao.providers p ON p.id=r.provider_id WHERE r.id=$1`, runID).Scan(&provider, &model) == nil {
+		return "failed", blockfix.UnknownModel(provider, model)
+	}
+	return "failed", fmt.Sprintf("the harness exited with code %d", st.ExitCode)
 }
 
 // end writes the run's end once (only a live row is ended), reads the answer from its outbox, and removes the container.
@@ -282,8 +366,11 @@ func (r *Runner) end(ctx context.Context, runID int64, name, status, reason stri
 	if status != "ok" {
 		why = reason
 	}
-	r.DB.Exec(context.WithoutCancel(ctx), `UPDATE ao.runs SET status=$2, reason=$3, exit_code=$4, result=coalesce($5::jsonb, result), ended_at=now() WHERE id=$1 AND status IN ('starting','running')`,
+	tag, err := r.DB.Exec(context.WithoutCancel(ctx), `UPDATE ao.runs SET status=$2, reason=$3, exit_code=$4, result=coalesce($5::jsonb, result), ended_at=now() WHERE id=$1 AND status IN ('starting','running')`,
 		runID, status, why, exit, res)
+	if err == nil && tag.RowsAffected() == 0 { // the row was ended before (Stop): that end is the run's, whatever the container then did
+		r.DB.QueryRow(context.WithoutCancel(ctx), `UPDATE ao.runs SET exit_code=coalesce($2, exit_code) WHERE id=$1 RETURNING status, coalesce(reason,'')`, runID, exit).Scan(&o.Status, &o.Reason)
+	}
 	if st != nil { // what the run did, as the harness's report says it: the same rule as a card run's (store.ReportStatsSet)
 		if err := store.RecordReport(context.WithoutCancel(ctx), r.DB, runID, st.Report); err != nil {
 			r.DB.Exec(context.WithoutCancel(ctx), `INSERT INTO ao.history(actor_id, kind, action, run_id, summary) VALUES ((SELECT id FROM ao.actors WHERE name='system'),'run','run.report_unrecorded',$1,$2)`,
@@ -297,9 +384,46 @@ func (r *Runner) end(ctx context.Context, runID int64, name, status, reason stri
 		}
 	}
 	if name != "" {
-		r.L.Remove(context.WithoutCancel(ctx), name)
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeBound)
+		defer cancel()
+		r.L.Remove(rctx, name)
 	}
 	return o
+}
+
+// stopGrace is how long a stopped run's harness gets to end by itself.
+const stopGrace = 10 * time.Second
+
+// cancelRow ends the run's row on a person's word, inside the caller's transaction, and says whether it was live. halt then ends what runs.
+func cancelRow(ctx context.Context, tx pgx.Tx, runID int64, why string) (string, bool, error) {
+	var name string
+	err := tx.QueryRow(ctx, `UPDATE ao.runs SET status='cancelled', reason=$2, cancel_requested_at=now(), ended_at=now() WHERE id=$1 AND status IN ('starting','running') RETURNING container_name`,
+		runID, why).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return name, err == nil, err
+}
+
+// halt ends the start of a cancelled run and stops its container, within removeBound.
+func (r *Runner) halt(ctx context.Context, runID int64, name string) {
+	if cancel, ok := starting.Load(startKey{r.DB, runID}); ok {
+		cancel.(context.CancelFunc)()
+	}
+	sctx, done := context.WithTimeout(context.WithoutCancel(ctx), removeBound)
+	defer done()
+	if err := r.L.Stop(sctx, name, stopGrace); err != nil { // no container yet, or podman failed: Run sees the row and removes it
+		log.Printf("chat: run R-%d was not stopped by its launcher: %v", runID, err)
+	}
+}
+
+func (r *Runner) stopped(ctx context.Context, runID int64) bool { return r.stoppedFor(ctx, runID, 0) }
+
+// stoppedFor says whether the run was cancelled at least age ago.
+func (r *Runner) stoppedFor(ctx context.Context, runID int64, age time.Duration) bool {
+	var ok bool
+	r.DB.QueryRow(ctx, `SELECT status='cancelled' AND cancel_requested_at <= now() - make_interval(secs => $2) FROM ao.runs WHERE id=$1`, runID, age.Seconds()).Scan(&ok)
+	return ok
 }
 
 // replyMax bounds an answer read from the outbox.

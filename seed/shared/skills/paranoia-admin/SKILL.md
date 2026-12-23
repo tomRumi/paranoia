@@ -39,7 +39,7 @@ A model provider's key is not made here: it goes on its provider's page (Resourc
 - **Rotate**, per field: writes a new version. The old one stays in the vault as the previous version; runs already started keep the value they were given.
 - **Check:** asks each user of the credential (a tool server, code host, model provider or skill source) to run its own check, and shows each answer. A credential nothing uses has nothing to be tried against; the page says so. The backup's `backup-offsite` is read only by the nightly job, so its Check has nothing to try: the backup status shows whether it works.
 - **Duplicate as Secret file…:** a copy of a Tool credential as a Secret file.
-- **Remove <name>…:** opens the remove dialog, below.
+- **Remove…:** opens the remove dialog, below.
 
 **Remove:** the dialog lists what holds the credential ("Held by these").
 - For each holder, **Move <holders> to another <credential>** with **Pick one…**.
@@ -49,7 +49,7 @@ A model provider's key is not made here: it goes on its provider's page (Resourc
 
 **Rename:** there is no rename. Do it in two steps:
 1. Add a credential under the new name, with the same scope, kind and fields. Retype the values: they are write-only.
-2. **Change… → Remove <old name>…**. In that dialog, **Move <holders> to another <credential>** moves the holders to the new credential as part of the removal: nothing has to be moved beforehand.
+2. On the old credential, **Change… → Remove…**. In that dialog, **Move <holders> to another <credential>** moves the holders to the new credential as part of the removal: nothing has to be moved beforehand.
 
 ## Memory (Resources → Memory)
 

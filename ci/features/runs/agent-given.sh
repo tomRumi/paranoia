@@ -56,7 +56,7 @@ a=$(get /runs/$R3 | grep -o 'id="prov-agent">[^<]*'); b=$(get /runs/$R3b | grep 
 echo "== 4. ask the owner: the question is in the Inbox with its options, the slot is released, the answer resumes the session with a new run row"
 llm askowner; K4=$(newcard "M3.2 question"); place $K4 refinement >/dev/null; until_s $K4 waiting_owner 90 && pass "the run asked and ended its turn: the card waits for the owner" || fail "state $(state $K4) $(detail $K4)"
 I4=$(q "select id from ao.inbox_items where card_id=$(cardid $K4) and kind='question' and status='open' order by id desc limit 1")
-[ -n "$I4" ] && [ "$(q "select options::text from ao.inbox_items where id=$I4")" = '["red", "blue"]' ] && pass "the question is in the Inbox with its options" || fail "inbox item '$I4' $(q "select options::text from ao.inbox_items where id=${I4:-0}")"
+[ -n "$I4" ] && [ "$(q "select jsonb_path_query_array(options::jsonb, '\$.options[*].label') from ao.inbox_items where id=$I4")" = '["red", "blue"]' ] && pass "the question is in the Inbox with its options" || fail "inbox item '$I4' $(q "select options::text from ao.inbox_items where id=${I4:-0}")"
 [ "$(q "select count(*) from ao.runs where status in ('starting','running')")" = 0 ] && pass "the slot is released while the card waits" || fail "a run is still live"
 llm answered; post -d "option=blue&cmd=m32-ans-$I4" $BASE/inbox/$I4/answer >/dev/null; until_s $K4 waiting_gate 120 && pass "the answer starts the next run and the card goes on" || fail "after the answer: $(state $K4)"
 [ "$(q "select count(*) from ao.runs where card_id=$(cardid $K4)")" = 2 ] && pass "a new run row for the answer" || fail "runs of $K4"

@@ -69,7 +69,8 @@ func (s *Service) SaveConfig(ctx context.Context, by contract.ActorID, name stri
 		if !ok {
 			return contract.Refuse(422, "Provider %q does not exist.", in.Provider)
 		}
-		v.ProviderID, v.Model, v.Effort, v.Harness = p.ID, strings.TrimSpace(in.Model), in.Effort, in.Harness
+		v.ProviderID, v.Effort, v.Harness = p.ID, in.Effort, in.Harness
+		v.Model, v.ModelFamily = agents.ParseChoice(in.Model)
 		v.SubagentModel = strings.TrimSpace(in.SubagentModel)
 		v.MaxTurns = 0 // empty: no cap
 		if t := strings.TrimSpace(in.MaxTurns); t != "" {
@@ -94,11 +95,11 @@ func (s *Service) SaveConfig(ctx context.Context, by contract.ActorID, name stri
 // newVersion is the ONE way an agent's instructions or Config change: read the current version, let change edit a copy, check the result, write it as the next version, make it current,
 // leave a history row. The version a running run holds is never touched.
 func (s *Service) newVersion(ctx context.Context, by contract.ActorID, name, summary string, change func(agents.Repos, *agents.Version) error) (int, error) {
-	return s.newVersionAs(ctx, by, name, "agent.saved", summary, change)
+	return s.newVersionAs(ctx, by, name, "agent.saved", func() string { return summary }, change)
 }
 
 // newVersionAs is newVersion with the history action named (the reach of an agent is its own action).
-func (s *Service) newVersionAs(ctx context.Context, by contract.ActorID, name, action, summary string, change func(agents.Repos, *agents.Version) error) (int, error) {
+func (s *Service) newVersionAs(ctx context.Context, by contract.ActorID, name, action string, summary func() string, change func(agents.Repos, *agents.Version) error) (int, error) {
 	if by <= 0 {
 		return 0, contract.Refuse(400, "a change needs the actor who made it")
 	}
@@ -123,7 +124,7 @@ func (s *Service) newVersionAs(ctx context.Context, by contract.ActorID, name, a
 			return err
 		}
 		next = v.Version
-		return r.History().Record(ctx, integrations.HistoryEntry{Actor: int64(by), Kind: "config", Action: action, Summary: fmt.Sprintf("%s: %s (version %d)", name, summary, next),
+		return r.History().Record(ctx, integrations.HistoryEntry{Actor: int64(by), Kind: "config", Action: action, Summary: fmt.Sprintf("%s: %s (version %d)", name, summary(), next),
 			Before: shape(before), After: shape(v)})
 	})
 	return next, err
@@ -131,7 +132,7 @@ func (s *Service) newVersionAs(ctx context.Context, by contract.ActorID, name, a
 
 // shape is the part of a version the history row keeps.
 func shape(v agents.Version) json.RawMessage {
-	b, _ := json.Marshal(map[string]any{"version": v.Version, "provider": v.Provider, "model": v.Model, "harness": v.Harness, "effort": v.Effort, "open_web": v.OpenWeb, "accept_token_exposure": v.AcceptTokenExposure, "no_tool_servers": v.NoToolServers, "browser": v.Browser})
+	b, _ := json.Marshal(map[string]any{"version": v.Version, "provider": v.Provider, "model": v.Model, "model_family": v.ModelFamily, "harness": v.Harness, "effort": v.Effort, "open_web": v.OpenWeb, "accept_token_exposure": v.AcceptTokenExposure, "no_tool_servers": v.NoToolServers, "browser": v.Browser})
 	return b
 }
 
@@ -152,6 +153,11 @@ func (s *Service) check(ctx context.Context, r agents.AgentRepo, v *agents.Versi
 	if f.Offered, err = r.EnabledModels(ctx, p.Name); err != nil {
 		return err
 	}
+	if v.ModelFamily != "" { // re-picked at every save, so a saved id that was switched off since does not stop one
+		if v.Model = agents.LatestModel(v.ModelFamily, f.Offered); v.Model == "" {
+			return contract.Refuse(422, "%s", agents.NoLatestWords(v.ModelFamily, p.Name))
+		}
+	}
 	if v.SubagentModel != "" {
 		if f.SubagentOwners, err = r.ModelOwners(ctx, v.SubagentModel); err != nil {
 			return err
@@ -166,13 +172,19 @@ func (s *Service) check(ctx context.Context, r agents.AgentRepo, v *agents.Versi
 // SaveReach saves the agent's reach as its next version. Nothing but the owner's own page calls it (the deputy-owner's gateway has no action for it, and SaveConfig keeps the switches as
 // they were), and the history row names every switch.
 func (s *Service) SaveReach(ctx context.Context, by contract.ActorID, name string, in Reach) (int, error) {
-	if in.AcceptTokenExposure && !in.OpenWeb {
-		return 0, contract.Refuse(422, "Accepting the token exposure needs open web access: it only says that the token may sit in a container that reaches the open web.")
-	}
-	if in.AcceptTokenExposure && !in.NoToolServers { // the 9A rule: a run that can write never holds the token in the open (cmd/ao openEgress checks the same, with the run's mode)
-		return 0, contract.Refuse(422, "Accepting the token exposure needs no tool servers: only an agent that can change nothing (it reads and answers, as the researcher does) may hold its token in a container that reaches the open web.")
-	}
-	return s.newVersionAs(ctx, by, name, "agent.reach", reachWords(in), func(_ agents.Repos, v *agents.Version) error {
+	words := func() string { return reachWords(in) }
+	return s.newVersionAs(ctx, by, name, "agent.reach", words, func(r agents.Repos, v *agents.Version) error {
+		// An acceptance that means nothing is stored as off: without open web, or when the broker keeps the key (the form hides the box then, and a hidden box is still posted).
+		if in.AcceptTokenExposure {
+			p, ok, err := r.Agents().ProviderByID(ctx, v.ProviderID)
+			if err != nil {
+				return err
+			}
+			in.AcceptTokenExposure = in.OpenWeb && ok && integrations.TokenInContainer(integrations.AuthKind(p.Auth))
+		}
+		if in.AcceptTokenExposure && !in.NoToolServers { // the 9A rule: a run that can write never holds the token in the open (cmd/ao openEgress checks the same, with the run's mode)
+			return contract.Refuse(422, "Accepting the token exposure needs no tool servers: only an agent that can change nothing (it reads and answers, as the researcher does) may hold its token in a container that reaches the open web.")
+		}
 		if v.OpenWeb == in.OpenWeb && v.AcceptTokenExposure == in.AcceptTokenExposure && v.NoToolServers == in.NoToolServers && v.Browser == in.Browser {
 			return contract.Refuse(422, "Nothing changed: these are the switches of version %d.", v.Version)
 		}

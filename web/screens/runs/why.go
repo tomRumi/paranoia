@@ -44,7 +44,11 @@ var rules = []rule{
 		return why{w, h, l, in.ImageChanged}
 	}},
 	{regexp.MustCompile(`(?i)skill`), func(in whyIn) why {
-		return why{"A skill this agent needs is not available. Take it off the agent's Config page, or add its source, then Re-run the card.", "/agents/" + in.Agent + "/config#skills", "Open the agent's Skills", false}
+		return why{"A skill this agent needs is not available. Take it off the agent's Settings tab, or add its source, then Re-run the card.", "/agents/" + in.Agent + "/config#skills", "Open the agent's Skills", false}
+	}},
+	{blockfix.ModelUnknown, func(in whyIn) why { // a chat or check run has no failure tag and no card: the reason alone leads to the page
+		h, l := blockfix.ModelsPage(in.Provider)
+		return why{in.Reason, h, l, false}
 	}},
 	{blockfix.ImageNotBuilt, func(in whyIn) why {
 		h, l := blockfix.For(in.Tag, in.Project, in.Reason)

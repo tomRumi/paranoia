@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"agent_orchestrator/pkg/chat"
 	"agent_orchestrator/pkg/proof"
@@ -207,6 +208,8 @@ func (c *Checks) Confirm(ctx context.Context, project int64) (string, error) {
 	return fmt.Sprintf("The project's environment %s is not fit for a check: %s. The owner fixes it on the project's Environment tab.", name, strings.Join(why, "; ")), nil
 }
 
+var errNotQueued = errors.New("the check is not queued any more")
+
 // launch starts one queued attempt: its env confirmed, its run inserted and followed. A check that cannot start is recorded cannot_check at once, in words.
 func (c *Checks) launch(ctx context.Context, rowID int64, key string, attempt int) bool {
 	k, err := c.card(ctx, key)
@@ -225,12 +228,34 @@ func (c *Checks) launch(ctx context.Context, rowID int64, key string, attempt in
 	}
 	t := chat.Turn{Kind: "check", RunKey: RunKey(k.uid, k.placement, attempt), Agent: Agent, Project: k.project, Mode: "ro", Workspace: "check-" + k.uid,
 		Message: c.checkMessage(ctx, k.project, key, k.title, k.placement, attempt)}
-	runID, fresh, err := c.R.Insert(ctx, t)
+	link := func(db interface {
+		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	}, runID int64) error {
+		tag, err := db.Exec(ctx, `UPDATE ao.deputy_checks SET run_id=$2 WHERE id=$1 AND run_id IS NULL AND verdict IS NULL`, rowID, runID)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = errNotQueued
+		}
+		return err
+	}
+	var linkErr error
+	runID, fresh, err := c.R.Insert(ctx, t, func(tx pgx.Tx, id int64) error { linkErr = link(tx, id); return linkErr })
+	if linkErr != nil { // no run was made and the check stays queued: the next tick tries again
+		log.Printf("deputy: link the check run of %s: %v", key, linkErr)
+		return false
+	}
 	if err != nil {
 		c.settle(ctx, rowID, key, "cannot_check", "The check run could not be made: "+err.Error()+".", "", "system", false)
 		return false
 	}
-	if _, err := c.DB.Exec(ctx, `UPDATE ao.deputy_checks SET run_id=$2 WHERE id=$1 AND verdict IS NULL`, rowID, runID); err != nil || !fresh {
+	if !fresh { // the run is there already. Linked by another start: that one follows it. Unlinked (left by the two writes of before): nobody does, so the check ends with what the run ended as
+		if link(c.DB, runID) == nil {
+			var status, reason string
+			if err := c.DB.QueryRow(ctx, `SELECT status, coalesce(reason,'') FROM ao.runs WHERE id=$1`, runID).Scan(&status, &reason); err != nil {
+				log.Printf("deputy: the unlinked check run of %s: %v", key, err)
+				return false
+			}
+			c.finish(ctx, rowID, key, runID, status, reason)
+		}
 		return false
 	}
 	life := c.lifeCtx()
@@ -351,7 +376,13 @@ func (c *Checks) slotAlerts(ctx context.Context) error {
 	isOff := map[string]bool{}
 	for _, p := range off {
 		isOff[p] = true
-		if err := c.Alerts.Raise(ctx, SlotAlertKey(p), OffLine(p)+".", "deputy_check_slot"); err != nil {
+		var project int64
+		if err := c.DB.QueryRow(ctx, `SELECT id FROM ao.projects WHERE slug=$1`, p).Scan(&project); errors.Is(err, pgx.ErrNoRows) {
+			continue // deleted since it was listed
+		} else if err != nil {
+			return err
+		}
+		if err := c.Alerts.Raise(ctx, project, SlotAlertKey(p), OffLine(p)+".", "deputy_check_slot"); err != nil {
 			return err
 		}
 	}
@@ -377,7 +408,7 @@ func (c *Checks) checkMessage(ctx context.Context, project int64, key, title str
 	look := "Look with your own eyes"
 	if proof.Parse(raw).Kind == "files" {
 		look = "This project's evidence is files (code, no screen), so there is no checkout and no repository host in this run, by design: /work is empty and that is not a reason for cannot_check. Your look is get_card on " + key +
-			": judge its acceptance criteria against its Change (the product's own record of the changed files, as published) and its evidence, then say what you read. cannot_check only if get_card shows no change or the criteria cannot be told from it"
+			": judge its acceptance criteria against its Change (the product's own record of the changed files, as published) and its evidence, then say what you read. When get_card shows the change cut, read every part of it with get_change (ChangeNote says how many): a pass needs all of them. cannot_check only if get_card shows no change or the criteria cannot be told from it"
 	}
 	return head + look + ", then give your verdict as this run's result with submit_result: verdict pass, fail or cannot_check; summary: what you looked at and saw; ruled_out: the pages opened and lines read."
 }

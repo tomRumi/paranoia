@@ -162,8 +162,8 @@ run_calls() {
   if [ -n "$t" ]; then
     case "$t" in
       create_card)     a="{\"title\":\"$tt\"}" ;;
-      ask_owner)       a="{\"question\":\"$tt\"}" ;;
-      file_decision)   a="{\"title\":\"$tt\"}" ;;
+      ask_owner)       a="{\"question\":\"$tt\",\"why\":\"the script says so\"}" ;;
+      file_decision)   a="{\"title\":\"$tt\",\"why\":\"the script says so\"}" ;;
       write_scope)     a="{\"scope_md\":\"$tt\"}" ;;
       attach_evidence) a="{\"kind\":\"report\",\"title\":\"$tt\",\"path\":\"evidence/$tt.txt\"}"; mkdir -p /outbox/evidence; echo "$tt" > "/outbox/evidence/$tt.txt" ;;
       *) a='{}' ;;
@@ -209,7 +209,10 @@ if [ -S "$sock" ]; then   # the agent's way: tell the broker; result.json then h
     # an agent grades only when its ready.md says it may (the grades right); the broker refuses a grade from any other agent
     crit=; if grep -q "^You may grade this card's acceptance criteria" /inbox/ready.md 2>/dev/null; then for a in $(sed -n '/^## Acceptance criteria$/,/^## What has happened to the card$/p' /inbox/history.md 2>/dev/null | sed -n 's/^- \(A[0-9][0-9]*\) (.*/\1/p' | sort -u); do crit="$crit${crit:+,}{\"id\":\"$a\",\"grade\":\"pass\",\"evidence\":\"the fake harness grades every criterion pass\"}"; done; fi   # a checker grades each acceptance criterion of the card (the ids listed in history.md) on its own
     cnf=; [ "$v" = could_not_finish ] && cnf=",\"cause\":\"agent\",\"needs\":\"$sm\""   # could_not_finish carries a cause and needs
-    sub="{\"verdict\":\"$v\",\"summary\":\"$sm\"$cnf,\"ruled_out\":[\"the fake harness checks nothing\"],\"criteria\":[$crit]$ideas}"
+    dec=; if grep -q '^Decision for the owner:' /inbox/ready.md /inbox/delta.md 2>/dev/null; then   # the duty its brief states: hand in the whole decision
+      o() { printf '{"label":"%s","consequence":"%s","pros":"nothing to do","cons":"none","cost_risk":"none","undo":"a new card","leads_to":"%s"}' "$1" "$2" "$3"; }
+      dec=",\"decision\":{\"what\":\"Accept the fake run's work?\",\"why\":\"the step is done\",\"options\":[$(o 'Accept it' 'the card goes on' go_on),$(o 'Send it back' 'the step runs again' send_back)],\"recommended\":\"Accept it\",\"reason\":\"the fake harness changes nothing that matters\"}"; fi
+    sub="{\"verdict\":\"$v\",\"summary\":\"$sm\"$cnf$dec,\"ruled_out\":[\"the fake harness checks nothing\"],\"criteria\":[$crit]$ideas}"
     r=$(factory submit_result "$sub")
     # a refusal that says no command ended ok is acted on once, as a competent agent does: run the command (a real one) and let the harness record the call, then say the same result again. The
     # product reads the run's log about once a second, so the agent waits a moment. What the product accepts is its own record (the tool lines), never text the agent attaches. The two facts (an

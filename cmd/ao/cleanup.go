@@ -9,18 +9,20 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"agent_orchestrator/pkg/gitsync"
 	"agent_orchestrator/pkg/launcher"
 )
 
 // cleaner is the app's one cleanup (owner rule 2026-11-23: a card is Done only when what it made is gone). The engine runs it on a cadence and the moment a card reaches Done
-// (engine.Deps.Sweep); `ao janitor` runs the same code by hand. What it clears: run networks and tool credentials a crash left, the workspaces of Done cards (to trash, wiped after 14 days),
-// the config of every ended run (its inbox and outbox stay while the card or chat exists), the run directories and workspaces of deleted cards and chats (to trash, wiped after 14 days), and project images that are
+// (engine.Deps.Sweep); `ao janitor` runs the same code by hand. What it clears: run networks and tool credentials a crash left, the workspaces of Done cards (their caches deleted at once, the rest to trash, wiped after 14 days),
+// the refs a refused push left of Done cards, the config of every ended run (its inbox and outbox stay while the card or chat exists), the run directories and workspaces of deleted cards and chats (to trash, wiped after 14 days), and project images that are
 // neither pinned nor the one before. Containers are the engine's own janitor (pkg/engine/janitor.go), which `ao janitor` asks first.
 type cleaner struct {
 	pool   *pgxpool.Pool
 	w      *launcher.Walls
 	runDir string
 	chat   *launcher.Walls // the chat instance's launcher (its networks are its own); nil: none
+	git    *gitsync.Store  // the projects' repositories; nil: none
 }
 
 // all runs every sweep once and returns one line per action and 1 if any sweep failed; one that fails does not keep the others from running. minAge is the age a network, a credential
@@ -114,13 +116,19 @@ func (c *cleaner) dirs(ctx context.Context, minAge time.Duration, dry bool, card
 	}
 	racts, rerr := launcher.SweepRunDirs(c.runDir, names, known, now, minAge, dry)
 	lines = append(lines, racts...)
-	errs := []error{werr, rerr}
+	gacts, gerr := c.keptRefs(ctx, done, dry)
+	lines = append(lines, gacts...)
+	errs := []error{werr, rerr, gerr}
 	if card == "" { // what belongs to no card or chat that exists is the whole-box sweep's
+		folders, err := launcher.WorkspaceNames(c.runDir) // before the owners: a workspace made in between is never taken for an orphan
+		if err != nil {
+			return lines, fmt.Errorf("the run directory cannot be listed: %w", err)
+		}
 		o, err := c.owners(ctx)
 		if err != nil {
 			return lines, fmt.Errorf("the owners of the workspaces cannot be read: %w", err)
 		}
-		oacts, oerr := launcher.SweepOwnerlessWorkspaces(c.runDir, o, now, dry)
+		oacts, oerr := launcher.SweepOwnerlessWorkspaces(c.runDir, folders, o, now, dry)
 		lines = append(lines, oacts...)
 		errs = append(errs, oerr)
 	}
@@ -132,13 +140,53 @@ func (c *cleaner) dirs(ctx context.Context, minAge time.Duration, dry bool, card
 	return lines, err
 }
 
+// keptRefs drops what a Done card's refused push left in its project's repository (gitsync.Store.TakeBack).
+func (c *cleaner) keptRefs(ctx context.Context, done []string, dry bool) (lines []string, err error) {
+	if c.git == nil {
+		return nil, nil
+	}
+	rows, err := c.pool.Query(ctx, `SELECT p.slug, p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.uid::text = ANY($1)`, done)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cards := map[string]map[string]bool{} // project, card key
+	for rows.Next() {
+		var slug, key string
+		if err := rows.Scan(&slug, &key); err != nil {
+			return nil, err
+		}
+		if cards[slug] == nil {
+			cards[slug] = map[string]bool{}
+		}
+		cards[slug][key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	verb := "removed"
+	if dry {
+		verb = "would remove"
+	}
+	for slug, keys := range cards {
+		gone, ferr := c.git.Forget(ctx, slug, keys, dry)
+		for _, ref := range gone {
+			lines = append(lines, fmt.Sprintf("%s %s of project %s (the card is Done)", verb, ref, slug))
+		}
+		if ferr != nil {
+			err = ferr
+		}
+	}
+	return lines, err
+}
+
 // runStates names the run directories to look at and what the database says of each: the run directories of runDir, or of one card's runs.
 func (c *cleaner) runStates(ctx context.Context, card string) ([]string, map[string]launcher.RunState, error) {
 	var names []string
 	if card == "" {
 		names = launcher.RunDirNames(c.runDir)
 	}
-	rows, err := c.pool.Query(ctx, `SELECT r.container_name, r.status NOT IN ('starting','running'), coalesce(r.ended_at, 'epoch'::timestamptz)
+	rows, err := c.pool.Query(ctx, `SELECT r.container_name, r.status NOT IN ('starting','running'), coalesce(r.ended_at, 'epoch'::timestamptz), r.log_deleted_at IS NOT NULL
 		FROM ao.runs r LEFT JOIN ao.cards c ON c.id=r.card_id WHERE ($1='' AND r.container_name = ANY($2)) OR ($1<>'' AND c.uid::text=$1)`, card, names)
 	if err != nil {
 		return nil, nil, err
@@ -148,7 +196,7 @@ func (c *cleaner) runStates(ctx context.Context, card string) ([]string, map[str
 	for rows.Next() {
 		var n string
 		var st launcher.RunState
-		if err := rows.Scan(&n, &st.Ended, &st.EndedAt); err != nil {
+		if err := rows.Scan(&n, &st.Ended, &st.EndedAt, &st.Deleted); err != nil {
 			return nil, nil, err
 		}
 		known[n] = st

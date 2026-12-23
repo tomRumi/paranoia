@@ -34,6 +34,7 @@ if [ ! -x "$C/claude" ]; then
   chmod 0755 "$C/claude"
 fi
 glue "$C" claude '["anthropic_oauth","anthropic_key"]'
+install -m 0644 harness/claude/stream.sh "$C/stream.sh"
 if [ -n "$REL" ]; then
   # the fake harness: POSIX sh, no download. It takes the sign-in kind of the placeholder provider and of the fake-provider test module (none): the one kind it is made for, so a form on
   # fake moves to claude or pi when a provider with a real sign-in is picked (web/screens/setup harnessOpts). `ao harness install` needs the kinds named.

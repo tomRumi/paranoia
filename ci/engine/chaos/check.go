@@ -279,7 +279,7 @@ func (e *Env) checkCardPages(ctx context.Context) {
 			id        string
 			want      bool
 			onlyIfHas bool
-		}{{`id="gate-approve"`, ca.State == "waiting_gate", true}, {`id="rerun"`, ca.State == "blocked", false}, {`id="cancel"`, ca.State == "running", false}} {
+		}{{`id="gate-approve-`, ca.State == "waiting_gate", true}, {`id="rerun"`, ca.State == "blocked", false}, {`id="cancel"`, ca.State == "running", false}} {
 			if has := strings.Contains(body, ctl.id); has != ctl.want && (has || !ctl.onlyIfHas) {
 				e.find("false report", "card page of %s: %s the control %s, the database has the card %s", key, map[bool]string{true: "offers", false: "does not offer"}[has], ctl.id, ca.State)
 			}
