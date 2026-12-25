@@ -66,7 +66,7 @@ func TestLiveCodeProject(t *testing.T) {
 		work := filepath.Join(t.TempDir(), "work")
 		os.MkdirAll(work, 0o777)
 		os.Chmod(work, 0o777)
-		if err := gs.Prepare(w.Ctx, Project, key, work); err != nil {
+		if _, err := gs.Prepare(w.Ctx, Project, key, work, false); err != nil {
 			t.Fatalf("prepare %s (the branch the Implement step opened): %v", key, err)
 		}
 		change(work)

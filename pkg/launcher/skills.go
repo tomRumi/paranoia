@@ -21,12 +21,13 @@ type Given struct {
 	Skills []string `json:"skills"`
 	Hidden []string `json:"hidden,omitempty"` // the mounted skills whose SKILL.md says user-invocable: false (SkillMounts.Hidden)
 	Egress []string `json:"egress"`
+	Base   int64    `json:"base,omitempty"` // the shared build cache the run starts on (ao.build_bases)
 }
 
 // placeSkills is Prepare's skills step (design v3 M4 §6.1, §6.3): the Skills hook places the run's skills (it records their commits on the run), and Gave records what the
 // launcher gives the run: the pinned image, the skills it mounts, the egress list it wrote. Both are asked again on every launch tick and change nothing the second time.
-func (w *Walls) placeSkills(ctx context.Context, sp contract.WakeSpec, hosts []string) error {
-	g := Given{Image: sp.Image, Egress: hosts}
+func (w *Walls) placeSkills(ctx context.Context, sp contract.WakeSpec, hosts []string, base int64) error {
+	g := Given{Image: sp.Image, Egress: hosts, Base: base}
 	if w.Skills != nil {
 		m, err := w.Skills(ctx, sp)
 		if pe := missingImage(err); pe != nil { // a skill_write run is not given a clone its take-back's image could not hand back

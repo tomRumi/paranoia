@@ -69,7 +69,7 @@ func TestForgejoTellsCancelledFromFailedAndReadsTheLogFromTheJobsComment(t *test
 	if c := must("ci_status", card); c["state"] != CIGreen || c["merged"] == true {
 		t.Fatalf("green: %v", c)
 	}
-	must("merge", card)
+	must("merge", map[string]any{"card": "P1-7", "sha": sha})
 	if c := must("ci_status", card); c["merged"] != true {
 		t.Fatalf("ci_status after the merge of %v: %v", mr["url"], c)
 	}

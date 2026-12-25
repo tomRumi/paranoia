@@ -16,7 +16,7 @@ type credentialRepo repos
 
 // credentialCols reads a row with the scope its path gives it: projects/<slug>/... is that project's (the project's id when it still exists), anything else is shared.
 const credentialCols = `SELECT r.id, r.name, r.bao_path, r.bao_field, r.connector_only, r.kind, r.label, coalesce(p.id, 0), CASE WHEN split_part(r.bao_path,'/',1)='projects' THEN split_part(r.bao_path,'/',2) ELSE '' END
-	FROM ao.secret_refs r LEFT JOIN ao.projects p ON split_part(r.bao_path,'/',1)='projects' AND p.slug=split_part(r.bao_path,'/',2)`
+	FROM (SELECT * FROM ao.secret_refs WHERE session_chat IS NULL) r LEFT JOIN ao.projects p ON split_part(r.bao_path,'/',1)='projects' AND p.slug=split_part(r.bao_path,'/',2)`
 
 func scanCredential(row pgx.Row) (integrations.Credential, error) {
 	var c integrations.Credential

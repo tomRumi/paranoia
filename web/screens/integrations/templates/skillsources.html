@@ -1,4 +1,4 @@
-{{define "skill_source_card"}}<div class="box" data-skill-source="{{.Name}}"><div class="box-h"><a class="b" href="{{.Href}}">{{.Name}}</a> <span class="xs mu">{{if .Local}}local{{else}}git{{end}}</span> <span class="xs mu num" data-skill-count>{{.Count}} skill{{if ne .Count 1}}s{{end}}</span></div>
+{{define "skill_source_card"}}<div class="box" data-skill-source="{{.Name}}"><div class="box-h"><a class="link b" href="{{.Href}}">{{.Name}}</a> <span class="xs mu">{{if .Local}}local{{else}}git{{end}}</span> <span class="xs mu num" data-skill-count>{{.Count}} skill{{if ne .Count 1}}s{{end}}</span></div>
 <div class="col gap4" style="padding:8px 12px">
 <p class="xs mu">{{.KindWords}}</p>
 <div class="xs"><span class="mu">Address:</span> <span class="mono" data-url style="overflow-wrap:anywhere">{{.URL}}</span> · <span class="mu">branch</span> <span class="mono">{{.Ref}}</span>{{if not .Local}} · <span class="mu">credential:</span> <span data-cred>{{if .Cred}}{{.Cred}}{{else}}none (a public repository){{end}}</span>{{end}}</div>
@@ -35,7 +35,7 @@
 {{if .Refusal}}<div class="refuse" role="alert" id="src-refusal"><div class="m"><b>Refused.</b> {{.Refusal}}{{with .InUse}}<ul id="src-in-use">{{range .}}<li><a href="{{.Href}}">{{.Words}}</a></li>{{end}}</ul>{{end}}</div></div>{{end}}
 <div class="row between"><h1>{{$s.Name}} <span class="xs mu">skill source</span></h1><a class="btn s g" href="/integrations/skills">All skill sources</a></div>
 {{template "skill_source_card" $s}}
-{{if $s.Local}}<p class="xs" id="src-local-edit">Open SKILL.md to edit a skill; a save is a new commit, which the next run mounts.</p>{{end}}
+{{if $s.Local}}<p class="xs" id="src-local-edit">Open a skill to edit its SKILL.md; a save is a new commit, which the next run mounts.</p>{{end}}
 {{if and .CanEdit $s.Local}}<details class="box" id="skill-add"{{if .Refusal}} open{{end}}><summary class="btn d">New skill</summary>
 <form method="post" action="/integrations/skills/new" class="col gap4" id="skill-form" autocomplete="off" style="padding:var(--sp-2) var(--sp-3)">
 <label class="lbl" for="k-name">Name <span class="xs mu">lower-case letters, digits and hyphens; agents' and projects' lists name it so</span></label><input class="inp" id="k-name" name="name" required maxlength="63" pattern="[a-z0-9][a-z0-9\-]*" value="{{.New.Name}}">
@@ -43,10 +43,9 @@
 <p class="xs mu">A save is a commit in your name. It gives the skill to no agent: add it to an agent's or a project's skills.</p>
 <div class="row"><button class="btn big d" id="k-save">Save skill</button></div></form></details>{{end}}
 <div class="box" id="src-skills"><div class="box-h">Skills <span class="xs mu num">{{len $s.Skills}}</span></div>
-<table class="tbl stk"><thead><tr><th>Name</th><th>Description</th><th>Listed by</th><th></th></tr></thead><tbody>
-{{range $s.Skills}}<tr data-skill="{{.Name}}"><td class="b mono tok">{{.Name}}</td><td class="xs" data-desc>{{.Desc}}</td><td class="xs" data-listed data-label="Listed by">{{range $i, $u := .Listed}}{{if $i}}, {{end}}<a href="{{$u.Href}}">{{$u.Words}}</a>{{else}}<span class="mu">no list</span>{{end}}</td>
-<td class="xs"><a href="{{.Href}}">{{if $s.Local}}Open SKILL.md{{else}}View SKILL.md{{end}}</a></td></tr>
-{{else}}<tr><td colspan="4" class="mu">{{if $s.Words}}{{$s.Words}}{{else}}No skill in this commit.{{end}}</td></tr>{{end}}</tbody></table></div>
+<table class="tbl stk"><thead><tr><th>Name</th><th>Description</th><th>Listed by</th></tr></thead><tbody>
+{{range $s.Skills}}<tr data-skill="{{.Name}}" data-go="{{.Href}}"><td class="b mono tok"><a class="link" href="{{.Href}}">{{.Name}}</a></td><td class="xs" data-desc>{{.Desc}}</td><td class="xs" data-listed data-label="Listed by">{{range $i, $u := .Listed}}{{if $i}}, {{end}}<a href="{{$u.Href}}">{{$u.Words}}</a>{{else}}<span class="mu">no list</span>{{end}}</td></tr>
+{{else}}<tr><td colspan="3" class="mu">{{if $s.Words}}{{$s.Words}}{{else}}No skill in this commit.{{end}}</td></tr>{{end}}</tbody></table></div>
 {{if and .CanEdit (not $s.Local)}}<div class="col gap4" id="src-actions"><div class="row gap4"><form method="post" action="/integrations/skills/fetch"><input type="hidden" name="name" value="{{$s.Name}}"><button class="btn s d" id="src-fetch-now">Fetch now</button></form>
 <form method="post" action="/integrations/skills/remove"><input type="hidden" name="name" value="{{$s.Name}}"><button class="btn s o" id="src-remove" data-remove-dialog="/integrations/remove?kind=skill_source&name={{$s.Name | urlquery}}">Remove…</button></form>
 </div><span class="xs mu">Fetch now brings the copy to the branch's head and checks that the repository answers. Remove takes the source's skills out of the agents and projects that list them; its credential stays on the Credentials page.</span></div>{{end}}

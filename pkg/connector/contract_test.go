@@ -211,7 +211,7 @@ func contractCode(t *testing.T, call func(string, map[string]any) map[string]any
 	if c := call("ci_status", card); c["state"] == CINone || c["url"] != m1["url"] {
 		t.Errorf("ci_status of the card's open request: %v", c)
 	}
-	if m := call("merge", card); m["url"] != m1["url"] {
+	if m := call("merge", map[string]any{"card": card["card"], "sha": m1["sha"]}); m["url"] != m1["url"] {
 		t.Errorf("merge answered for another request: %v", m)
 	}
 }

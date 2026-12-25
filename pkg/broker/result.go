@@ -140,7 +140,7 @@ func (lr *liveRun) checkResult(ctx context.Context, r typedResult) error {
 	}
 	graded := map[string]string{}
 	for _, c := range r.Criteria {
-		k := strings.ToUpper(strings.TrimSpace(c.ID))
+		k := store.CriterionID(c.ID)
 		if !known[k] {
 			return fmt.Errorf("criterion %s is not a row of this card; its criteria are %s: grade those, by id", k, strings.Join(ids, ", "))
 		}

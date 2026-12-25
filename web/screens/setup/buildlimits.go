@@ -51,8 +51,8 @@ func (s *S) limitsSave(w http.ResponseWriter, r *http.Request, u *core.User) {
 			return
 		}
 		err := s.Settings.SetPaused(r.Context(), contract.ActorID(u.ID), a == "pause")
-		next := r.PostForm.Get("next") // the redirect stays local: a path of this site (the web edge's check)
-		if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		next := core.LocalPath(r.PostForm.Get("next"))
+		if next == "" {
 			next = "/settings/limits"
 		}
 		if err != nil {

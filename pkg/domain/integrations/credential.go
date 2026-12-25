@@ -43,7 +43,8 @@ type Credential struct {
 	Label         string // what pages show; defaults to Name
 	Scope         Scope
 	Class         CredentialClass
-	ConnectorOnly bool // a tool credential only a connector or code host gets
+	ConnectorOnly bool  // a tool credential only a connector or code host gets
+	SessionChat   int64 // a login typed for one chat session (secret_refs.session_chat): only that session's grant reads it
 	Vault         VaultRef
 	Value         ValueMeta
 	UsedBy        []Use
@@ -115,6 +116,9 @@ func ProjectOfVault(v VaultRef) string {
 // CredentialAllowed is the one rule of which secret a call may be handed (it was the broker's lookupRef, grant.go): a connector_only credential only to a connector (or code host),
 // and one under projects/<slug>/ only to that project. project "" is a call of no project, which gets shared credentials only. The broker, every picker and every save call it.
 func CredentialAllowed(c Credential, project string, forConnector bool) error {
+	if c.SessionChat != 0 {
+		return fmt.Errorf("the secret %s was typed for one chat session only", c.Name)
+	}
 	if c.ConnectorOnly && !forConnector {
 		return fmt.Errorf("the secret %s is marked for the connector only and is never given to a run", c.Name)
 	}

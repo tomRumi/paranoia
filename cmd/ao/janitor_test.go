@@ -94,3 +94,45 @@ func TestAChildsWorkspacesEndWithItsParentNotItsOwnDone(t *testing.T) {
 		t.Fatalf("with the parent Done the child's workspaces end with it: %v", got)
 	}
 }
+
+// PAR-135 A3, A4: merged is a Done card with a commit its publish recorded and no rw run after it. "Mark done" records none.
+func TestWhichCardsAreMerged(t *testing.T) {
+	ctx, pool := seeded(t, "rw", 983)
+	var uid string
+	pool.QueryRow(ctx, `SELECT c.uid::text FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id WHERE r.run_key='k-rw'`).Scan(&uid)
+	merged := func(card string) bool {
+		got, err := mergedCards(ctx, pool, card)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(got, uid)
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE ao.runs SET started_at=now()-interval '2 hours' WHERE run_key='k-rw'`)
+	exec(`UPDATE ao.cards SET state='done' WHERE uid='` + uid + `'`)
+	if merged("") {
+		t.Fatal("a Done card without a recorded merge")
+	}
+	exec(`INSERT INTO ao.effects(card_id, key, kind, policy, status, output, ended_at) SELECT card_id, 'p983', 'publish', 'verify_first', 'done', '{}', now()-interval '1 hour' FROM ao.runs WHERE run_key='k-rw'`)
+	if merged("") {
+		t.Fatal("a publish that recorded no commit")
+	}
+	exec(`UPDATE ao.effects SET output='{"sha":"abc"}' WHERE key='p983'`)
+	if !merged("") || !merged(uid) || merged("99999999-9999-4999-8999-999999999999") {
+		t.Fatal("a published Done card is merged, alone or among all")
+	}
+	exec(`UPDATE ao.cards SET state='running' WHERE uid='` + uid + `'`)
+	if merged("") {
+		t.Fatal("a card that is not Done")
+	}
+	exec(`UPDATE ao.cards SET state='done' WHERE uid='` + uid + `'`)
+	exec(`UPDATE ao.runs SET started_at=now() WHERE run_key='k-rw'`)
+	if merged("") {
+		t.Fatal("work written after the publish is not merged")
+	}
+}

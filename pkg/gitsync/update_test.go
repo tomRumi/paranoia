@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -71,5 +73,185 @@ func TestUpdateBringsMainIntoTheCardsBranch(t *testing.T) {
 	}
 	if git(t, repo, "rev-parse", "card/DEMO-1") != before {
 		t.Fatal("a conflict must leave the branch as it was")
+	}
+}
+
+// PAR-174 A2, A3: only a merge of main that git makes by itself goes unnamed; a commit's author and message prove nothing.
+func TestUnseenNamesEveryCommitButCleanMergesOfMain(t *testing.T) {
+	script, _ := filepath.Abs("../../ops/git/gitsync.sh")
+	s := &Store{Script: script, Dir: t.TempDir()}
+	ctx := context.Background()
+	seedProject(t, s)
+	repo, _ := s.Repo("demo")
+	tree := func(branch string, do func(w string)) string {
+		w := filepath.Join(t.TempDir(), "w")
+		git(t, repo, "worktree", "add", "-q", "-f", w, branch)
+		do(w)
+		git(t, repo, "worktree", "remove", "--force", w)
+		return git(t, repo, "rev-parse", branch)
+	}
+	commit := func(branch, file, text, message string) string {
+		return tree(branch, func(w string) {
+			os.WriteFile(filepath.Join(w, file), []byte(text), 0o644)
+			git(t, w, "add", "-A")
+			git(t, w, "commit", "-qm", message)
+		})
+	}
+	unseen := func(head, seen string) []string {
+		list, err := s.Unseen(ctx, "demo", head, seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range list {
+			out = append(out, c.Subject)
+		}
+		slices.Sort(out)
+		return out
+	}
+	want := func(what, head, seen string, subjects ...string) {
+		t.Helper()
+		if got := unseen(head, seen); !slices.Equal(got, subjects) {
+			t.Fatalf("%s: unseen %q, want %q", what, got, subjects)
+		}
+	}
+	git(t, repo, "branch", "card/DEMO-1", "main")
+	seen := commit("card/DEMO-1", "mine.txt", "mine\n", "mine")
+	want("the commit a step saw", seen, seen)
+
+	for _, file := range []string{"one.txt", "two.txt"} {
+		commit("main", file, "theirs\n", file)
+		if _, _, err := s.Update(ctx, "demo", "DEMO-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean := git(t, repo, "rev-parse", "card/DEMO-1")
+	want("main brought in twice", clean, seen)
+	want("never seen", clean, "", "Merge main into card/DEMO-1", "Merge main into card/DEMO-1", "mine")
+
+	after := commit("card/DEMO-1", "late.txt", "late\n", "a late commit")
+	want("a commit after the test", after, seen, "a late commit")
+
+	commit("main", "three.txt", "theirs\n", "three.txt")
+	forged := tree("card/DEMO-1", func(w string) {
+		git(t, w, "merge", "-q", "--no-ff", "--no-commit", "main")
+		os.WriteFile(filepath.Join(w, "slipped.txt"), []byte("in\n"), 0o644)
+		git(t, w, "add", "-A")
+		git(t, w, "-c", "user.name=agent_orchestrator", "-c", "user.email=paranoia@localhost", "commit", "-qm", "Merge main into card/DEMO-1")
+	})
+	want("a merge with a file of its own", forged, after, "Merge main into card/DEMO-1")
+
+	commit("main", "four.txt", "theirs\n", "four.txt")
+	hand := tree("card/DEMO-1", func(w string) { git(t, w, "merge", "-q", "--no-ff", "-m", "my own merge of main", "main") })
+	want("a hand merge with the tree git would make", hand, forged)
+
+	commit("card/DEMO-1", "notes.txt", "card\n", "card notes")
+	resolved := git(t, repo, "rev-parse", "card/DEMO-1")
+	commit("main", "notes.txt", "main\n", "main notes")
+	solved := tree("card/DEMO-1", func(w string) {
+		cmd := exec.Command("git", "-C", w, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "main")
+		if out, _ := cmd.CombinedOutput(); !strings.Contains(string(out), "CONFLICT") {
+			t.Fatalf("no conflict to settle: %s", out)
+		}
+		os.WriteFile(filepath.Join(w, "notes.txt"), []byte("both\n"), 0o644)
+		git(t, w, "add", "-A")
+		git(t, w, "commit", "-qm", "settled by hand")
+	})
+	want("a conflict settled by hand", solved, resolved, "settled by hand")
+
+	long := strings.Repeat("é", 5000)
+	named := commit("card/DEMO-1", "long.txt", "long\n", long)
+	want("a very long subject is cut", named, solved, strings.Repeat("é", 200)+"…")
+
+	silent := func(file string) string {
+		return tree("card/DEMO-1", func(w string) {
+			os.WriteFile(filepath.Join(w, file), []byte("in\n"), 0o644)
+			git(t, w, "add", "-A")
+			git(t, w, "commit", "-q", "--allow-empty-message", "-m", "")
+		})
+	}
+	empty := silent("quiet.txt")
+	want("a commit with no message", empty, named, "")
+	want("one with no message before a named one", commit("card/DEMO-1", "after.txt", "a\n", "after it"), named, "", "after it")
+
+	commit("main", "five.txt", "theirs\n", "five.txt")
+	before := git(t, repo, "rev-parse", "card/DEMO-1")
+	quiet := tree("card/DEMO-1", func(w string) {
+		git(t, w, "merge", "-q", "--no-ff", "--no-commit", "main")
+		os.WriteFile(filepath.Join(w, "smuggled.txt"), []byte("in\n"), 0o644)
+		git(t, w, "add", "-A")
+		git(t, w, "commit", "-q", "--allow-empty-message", "-m", "")
+	})
+	want("a merge with a file of its own and no message", quiet, before, "")
+
+	git(t, repo, "update-ref", "refs/heads/card/DEMO-1", "main")
+	old := git(t, repo, "rev-parse", "main~1")
+	want("a branch reset to an older commit of main", old, seen, git(t, repo, "log", "-1", "--format=%s", old))
+}
+
+// PAR-174: the helper's script for a read-only run, run here without its container: the clone follows a rewritten branch, and work it alone holds is not reset away.
+func TestAReadOnlyPrepareKeepsWorkTheBranchNeverHad(t *testing.T) {
+	src, err := os.ReadFile("../../ops/git/gitsync.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, _ := strings.Cut(string(src), "\nprepare)\n")
+	_, body, _ = strings.Cut(body, "sh -c '\n")
+	body, _, ok := strings.Cut(body, "' ;;")
+	if !ok {
+		t.Fatal("no prepare script found")
+	}
+	commit := func(w, file string) {
+		os.WriteFile(filepath.Join(w, file), []byte(file+"\n"), 0o644)
+		git(t, w, "add", "-A")
+		git(t, w, "commit", "-qm", file)
+	}
+	for name, c := range map[string]struct {
+		do            func(clone string)
+		rewrite, seen bool
+	}{
+		"a clean clone":                       {func(string) {}, false, true},
+		"a clean clone, the branch rewritten": {func(string) {}, true, true},
+		"a commit never taken back":           {func(w string) { commit(w, "own.txt") }, false, false},
+		"an uncommitted change":               {func(w string) { os.WriteFile(filepath.Join(w, "one.txt"), []byte("half"), 0o644) }, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			bare, up, clone := filepath.Join(dir, "b.git"), filepath.Join(dir, "up"), filepath.Join(dir, "clone")
+			git(t, dir, "init", "-q", "--bare", "-b", "main", bare)
+			git(t, dir, "clone", "-q", bare, up)
+			git(t, up, "checkout", "-q", "-B", "main")
+			commit(up, "base.txt")
+			git(t, up, "checkout", "-q", "-b", "card/X")
+			commit(up, "one.txt")
+			git(t, up, "push", "-q", "origin", "main", "card/X")
+			git(t, dir, "clone", "-q", "-b", "card/X", bare, clone)
+			c.do(clone)
+			if c.rewrite {
+				git(t, up, "reset", "-q", "--hard", "main")
+			}
+			commit(up, "two.txt")
+			git(t, up, "push", "-q", "-f", "origin", "card/X")
+
+			sh := exec.Command("sh", "-c", strings.NewReplacer("cd /work", "cd "+clone, "/repo", bare, "/tmp/err", filepath.Join(dir, "err")).Replace(body))
+			sh.Env = append(os.Environ(), "B=card/X", "RO=ro", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+			out, _ := sh.Output()
+			tip := git(t, up, "rev-parse", "HEAD")
+			if c.seen {
+				if strings.TrimSpace(string(out)) != tip || git(t, clone, "rev-parse", "HEAD") != tip {
+					t.Fatalf("printed %q, want the branch's %s", out, tip)
+				}
+				return
+			}
+			if strings.Contains(string(out), tip) {
+				t.Fatalf("printed %q although the clone holds other work", out)
+			}
+			if name == "a commit never taken back" && git(t, clone, "log", "--format=%s", "--grep=^own.txt$") == "" {
+				t.Fatal("the clone's commit is gone")
+			}
+			if name == "an uncommitted change" && !strings.Contains(git(t, clone, "diff"), "half") {
+				t.Fatal("the clone's change is gone")
+			}
+		})
 	}
 }

@@ -55,7 +55,7 @@ func openCard(f *fakeForgejo, call func(string, map[string]any) (map[string]any,
 	call("branch_open", map[string]any{"card": card})
 	f.push("card/"+card, sha)
 	call("mr_open", map[string]any{"card": card})
-	return map[string]any{"card": card}
+	return map[string]any{"card": card, "sha": sha}
 }
 
 // PR #83: the smoke workflow was green and the required gates check red, and the config named smoke.yml only: the merge verb called it green. Protection says both are required.

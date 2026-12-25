@@ -1,6 +1,7 @@
 package main
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"context"
 	"errors"
 	"fmt"
@@ -68,7 +69,7 @@ func connectorHealthLine(ctx context.Context, call func(ctx context.Context, pro
 func oneLine(b []byte, n int) string {
 	s := strings.Join(strings.Fields(string(b)), " ")
 	if len(s) > n {
-		s = s[:n] + "..."
+		s = cut.At(s, n) + "..."
 	}
 	return s
 }

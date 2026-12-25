@@ -851,3 +851,25 @@ func TestAChecksHistoryRowHoldsItsWholeSummary(t *testing.T) {
 		t.Errorf("the check's history row does not hold the whole summary")
 	}
 }
+
+// PAR-187: while the deputy-owner's provider is held no check starts, and the queued one starts after.
+func TestACheckWaitsOutTheProvidersLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.agent.onStart = func(sp contract.WakeSpec) {
+		f.read(t, sp, f.key())
+		f.submit(sp, "pass")
+	}
+	f.exec(t, `UPDATE ao.providers SET hold_since=now(), hold_until=now()+interval '1 hour', hold_kind='session limit', hold_timed=true`)
+	for range 2 {
+		if n, err := f.checks.Tick(ctx); err != nil || n != 0 {
+			t.Fatalf("held: %d started, %v", n, err)
+		}
+	}
+	f.exec(t, `UPDATE ao.providers SET hold_since=NULL, hold_until=NULL`)
+	n, err := f.checks.Tick(ctx)
+	f.checks.Wait()
+	if verdict, summary, _ := f.latest(f.key()); err != nil || n != 1 || verdict != "pass" {
+		t.Fatalf("after the hold: %d started, %v, %q %q", n, err, verdict, summary)
+	}
+}

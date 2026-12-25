@@ -11,9 +11,10 @@ import (
 
 // holds is the one rule for which writes wait for Do it. A run with open egress: every write. A research-marked run (slice 10C, holds by impact): an act of a delegation class that is not
 // free after research (config.FreeAfterResearch: backlog triage is), unless the owner allowed that class after research; a switch that cannot be read holds. Its own comments,
-// proposals, checks and alert acks are low-impact, reversible and visible, so they stay free; an action that only reads is never held.
+// proposals, checks and alert acks are low-impact, reversible and visible, so they stay free; an action that only reads is never held. propose_start is itself a question to the owner:
+// it changes nothing until they press Start, so it is never held.
 func (s *Server) holds(ctx context.Context, by deputy.Caller, name, args string) bool {
-	if Classes[name] != "write" || s.readsOnly(name, args) {
+	if Classes[name] != "write" || name == "propose_start" || s.readsOnly(name, args) {
 		return false
 	}
 	if by.OpenEgress {

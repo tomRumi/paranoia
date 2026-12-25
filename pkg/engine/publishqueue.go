@@ -47,11 +47,11 @@ func (e *eng) stepAside(tx Tx, c *card, key string) {
 	}
 }
 
-// baseMoved is a merge the host did not take because main moved: never a failure. The next look brings the branch up to date; a card that had stood aside joins at the back.
-func (e *eng) baseMoved(tx Tx, c *card, key string) {
+// baseMoved is a merge the host did not take because main or the branch moved: never a failure. The next look brings the branch up to date; a card that had stood aside joins at the back.
+func (e *eng) baseMoved(tx Tx, c *card, key, words string) {
 	tx.X(`UPDATE ao.effects SET output=(coalesce(output,'{}')-'aside')||'{"head":""}',
 		started_at=CASE WHEN coalesce(output ? 'aside', false) THEN clock_timestamp() ELSE started_at END WHERE key=$1`, key)
-	e.recheck(tx, c, "main moved on: the card's branch is brought up to date and waits for its checks")
+	e.recheck(tx, c, words)
 }
 
 // broughtUp keeps on the card's history which commit of main was brought into its branch, once.

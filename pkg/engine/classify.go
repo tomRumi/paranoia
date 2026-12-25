@@ -11,6 +11,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
+	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/ready"
 )
@@ -18,21 +19,23 @@ import (
 // What one look at a running container decides (design 4.3 "running", exit table 4.5): a pure function of what was seen, no database and no clock of its own, so a
 // test walks the table. applyOutcome acts on the outcome in the card's transaction; nothing else decides a run's fate.
 const ( // what the card does next
-	thenPoll    = "poll"    // the run goes on: look again soon
-	thenAsk     = "ask"     // podman did not answer: leave the run alone and ask again
-	thenBlock   = "block"   // Blocked, with tag and words
-	thenRetry   = "retry"   // an infrastructure failure: start a fresh run if the node has retries left, else Blocked (tag, words)
-	thenWait    = "wait"    // the provider asked for a pause
-	thenAdvance = "advance" // the run finished well: route by its verdict
-	thenNudge   = "nudge"   // the run ended its turn with no result submitted: it is asked once, in the same session, before the card is Blocked
-	thenPark    = "park"    // the run finished its turn with a question open for the owner: the card waits for the answer (design 5.5)
+	thenPoll     = "poll"     // the run goes on: look again soon
+	thenAsk      = "ask"      // podman did not answer: leave the run alone and ask again
+	thenBlock    = "block"    // Blocked, with tag and words
+	thenRetry    = "retry"    // an infrastructure failure: start a fresh run if the node has retries left, else Blocked (tag, words)
+	thenWait     = "wait"     // the provider asked for a pause
+	thenAdvance  = "advance"  // the run finished well: route by its verdict
+	thenNudge    = "nudge"    // the run ended its turn with no result submitted: it is asked once, in the same session, before the card is Blocked
+	thenPark     = "park"     // the run finished its turn with a question open for the owner: the card waits for the answer (design 5.5)
+	thenResearch = "research" // the run finished its turn to wait for the researcher: the card waits for it (research.go)
 )
 
 type ending struct{ status, tag, reason string }
 
 type outcome struct {
-	end     *ending // how the run ends; nil when it goes on
-	exit    bool    // record the container's exit code and result with the ending
+	hold    *hold.State // the hold this run's ending set (holdAfter)
+	end     *ending     // how the run ends; nil when it goes on
+	exit    bool        // record the container's exit code and result with the ending
 	then    string
 	tag     string     // thenBlock, thenRetry: the Blocked tag
 	why     string     // thenBlock, thenRetry: the words; thenWait: what the provider said
@@ -54,6 +57,8 @@ type seen struct {
 	tookBack error
 	// question: the run left a question open for the owner (ask_owner), found by the caller in the database. Only an exit 0 turns it into a park.
 	question bool
+	// research: the run's agent waits for the researcher (research.go). Only an exit 0 with no result turns it into a park.
+	research bool
 	// hung: the words of pkg/progress, set by the look when a live run is to be stopped (no progress for N minutes, or past the horizon); "" otherwise.
 	hung    string
 	hungTag string // the Blocked tag for it: AGENT (no progress) or OWNER (the horizon)
@@ -82,6 +87,9 @@ func classify(s seen) outcome {
 	}
 	// exited
 	code := st.ExitCode
+	if resultStands(code, st.Report) && (handedIn(st.Result) || s.question && code != 15) { // what the agent handed in counts, whatever the model said after; a cap with a question open stays a cap
+		code = 0
+	}
 	stopped := func(status, tag, reason, why string) outcome {
 		return outcome{end: &ending{status, tag, reason}, exit: true, then: thenBlock, tag: tag, why: why}
 	}
@@ -98,6 +106,8 @@ func classify(s seen) outcome {
 	case code == 0:
 		var res reported
 		switch {
+		case (len(st.Result) == 0 || json.Unmarshal(st.Result, &res) != nil || res.Verdict == "") && s.research:
+			return outcome{end: &ending{"parked", "", researchWait}, exit: true, then: thenResearch}
 		case len(st.Result) == 0 || json.Unmarshal(st.Result, &res) != nil || res.Verdict == "":
 			o := stopped("failed", "AGENT", "Harness ended without a typed result, exit 0", "The run ended without a typed result (no verdict). Re-run it or move the card.")
 			o.then = thenNudge
@@ -226,4 +236,17 @@ func capWords(report json.RawMessage) string {
 		w += " Last statement: " + strings.TrimRight(cut.Keep(s), ". ") + "."
 	}
 	return w + " Re-run continues it."
+}
+
+// mayHaveAsked says whether a run with this ending may have ended its turn by asking the owner: it ended well, or its result stands and it was not stopped at a cap.
+func mayHaveAsked(code int, report json.RawMessage) bool {
+	return code == 0 || code != 15 && resultStands(code, report)
+}
+
+// limitMet is the model limit a run ended on: only the harness's exit 12 says so, whatever a report claims.
+func limitMet(code int, report json.RawMessage) *hold.Limit {
+	if code != 12 {
+		return nil
+	}
+	return hold.FromReport(report)
 }

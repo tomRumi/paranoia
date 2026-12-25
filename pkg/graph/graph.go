@@ -81,6 +81,7 @@ type Cfg struct {
 	TimeoutMinutes int          `json:"timeout_minutes,omitempty"` // read from old versions only; ignored, and never written (MarshalJSON): a run has no time limit of its own, only the no-progress rule (pkg/progress)
 	Retries        int          `json:"retries,omitempty"`
 	RestorePoint   bool         `json:"restore_point,omitempty"`
+	OnlyWithSite   bool         `json:"only_with_site,omitempty"` // a check of the running site: skipped, on its pass edge, when the project has no site
 	Gate           string       `json:"gate,omitempty"`
 	Approver       string       `json:"approver,omitempty"`
 	Consumes       string       `json:"consumes,omitempty"`

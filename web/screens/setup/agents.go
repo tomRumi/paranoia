@@ -4,10 +4,14 @@ package setup
 // are its) and draws; it holds no SQL.
 
 import (
+	"agent_orchestrator/pkg/provision"
+	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"time"
 
 	"agent_orchestrator/pkg/broker"
 	"agent_orchestrator/pkg/contract"
@@ -48,6 +52,25 @@ func (s *S) agentOr404(w http.ResponseWriter, r *http.Request) (agents.Version, 
 		http.Error(w, "database is not answering", 503)
 	}
 	return v, vs, err == nil
+}
+
+// memoryMake makes the memory tokens that are missing: those a save could not make because the memory service did not answer.
+func (s *S) memoryMake(w http.ResponseWriter, r *http.Request, u *core.User) {
+	if s.Memory == nil || !core.SameOrigin(r) {
+		http.Error(w, "Memory tokens are made from this site, on an instance with a broker.", http.StatusForbidden)
+		return
+	}
+	if _, _, found := s.agentOr404(w, r); !found {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := s.Memory.Complete(ctx); err != nil {
+		slog.Warn("memory tokens are still missing", "error", err)
+		s.showConfig(w, r, u, http.StatusBadGateway, "Not every memory token could be made: the memory service or the vault did not answer. Nothing else changed; try again once it answers.", "")
+		return
+	}
+	http.Redirect(w, r, "/agents/"+r.PathValue("name")+"/config", http.StatusSeeOther)
 }
 
 func (s *S) showInstr(w http.ResponseWriter, r *http.Request, u *core.User, status int, refusal, ok string) {
@@ -111,7 +134,17 @@ func (s *S) showConfig(w http.ResponseWriter, r *http.Request, u *core.User, sta
 		http.Error(w, "database is not answering", 503)
 		return
 	}
-	s.page(w, r, u, status, name+" settings", []core.Crumb{{Label: name}, {Label: "Settings"}}, "agent_config", map[string]any{"Name": name, "ChatEnv": s.Agents.ChatEnv(r.Context()), "V": v, "Tab": "settings", "Current": saved.Version, "Exposable": exposable, "Providers": provs, "PermFields": permRows(v.Permissions, false), "PermActions": permRows(v.Permissions, true), "SubmitLabel": contract.SubmitLabel, "ToolTexts": toolTexts(v.Permissions), "GradeLine": gradeLine(v.Permissions), "Fields": fields, "Efforts": efforts, "Versions": versionRows(vs), "Refusal": refusal, "Ok": ok})
+	var lacks []provision.Fix
+	lacksUnread := false
+	if s.Memory != nil {
+		lacks, err = s.Memory.AgentLacks(r.Context(), name)
+		lacksUnread = err != nil
+	}
+	lackButton := lacksUnread
+	for _, l := range lacks {
+		lackButton = lackButton || l.Button
+	}
+	s.page(w, r, u, status, name+" settings", []core.Crumb{{Label: name}, {Label: "Settings"}}, "agent_config", map[string]any{"Name": name, "Lacks": lacks, "LacksUnread": lacksUnread, "LackButton": lackButton, "ChatEnv": s.Agents.ChatEnv(r.Context()), "V": v, "Tab": "settings", "Current": saved.Version, "Exposable": exposable, "Providers": provs, "PermFields": permRows(v.Permissions, false), "PermActions": permRows(v.Permissions, true), "SubmitLabel": contract.SubmitLabel, "ToolTexts": toolTexts(v.Permissions), "GradeLine": gradeLine(v.Permissions), "Fields": fields, "Efforts": efforts, "Versions": versionRows(vs), "Refusal": refusal, "Ok": ok})
 }
 
 // modelFields is the Model and Subagent model selects: the models of ONE provider (the service's Choose). The page draws them, and the provider select redraws them when it changes (configModels).

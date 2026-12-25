@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"agent_orchestrator/pkg/domain/config"
@@ -47,10 +48,10 @@ func (s ServerGrant) holdsAfterResearch(ownerRead bool) bool {
 	return !s.Keeps || !ownerRead
 }
 
-// hasOpenEgress reads the run's open_egress flag: the one decision that its list holds the open-egress entry.
+// hasOpenEgress says whether a person typed the turn of a run with open web on: open_egress, or writes_held, a session about a project that gets no open web but holds its writes all the same.
 func (lr *liveRun) hasOpenEgress(ctx context.Context) (bool, error) {
 	var open bool
-	err := lr.b.Pool.QueryRow(ctx, `SELECT open_egress FROM ao.runs WHERE id=$1`, lr.grant.RunID).Scan(&open)
+	err := lr.b.Pool.QueryRow(ctx, `SELECT open_egress OR writes_held FROM ao.runs WHERE id=$1`, lr.grant.RunID).Scan(&open)
 	return open, err
 }
 
@@ -58,7 +59,7 @@ func (lr *liveRun) hasOpenEgress(ctx context.Context) (bool, error) {
 // because a turn is marked the moment a research answer reaches it) is held by holdsAfterResearch unless the owner turned on deputy_after_research_toolservers.
 func (g *gateway) holdRule(ctx context.Context, tool string) (string, error) {
 	var open, marked bool
-	if err := g.lr.b.Pool.QueryRow(ctx, `SELECT open_egress, research_marked FROM ao.runs WHERE id=$1`, g.lr.grant.RunID).Scan(&open, &marked); err != nil {
+	if err := g.lr.b.Pool.QueryRow(ctx, `SELECT open_egress OR writes_held, research_marked FROM ao.runs WHERE id=$1`, g.lr.grant.RunID).Scan(&open, &marked); err != nil {
 		return "", err
 	}
 	if open {
@@ -82,6 +83,12 @@ func (b *Broker) ownerRead(ctx context.Context, server, tool string) bool {
 	var ok bool
 	err := b.Pool.QueryRow(ctx, `SELECT t.class='read' AND t.owner_class FROM ao.mcp_tools t JOIN ao.mcp_servers m ON m.id=t.server_id WHERE m.name=$1 AND m.removed_at IS NULL AND t.name=$2`, server, tool).Scan(&ok)
 	return err == nil && ok
+}
+
+// changesNothing says whether a call leaves the server as it was. The class "read" alone does not say it of a server that keeps what it is sent: a memory mount's learn and retire are classed
+// read so that a read-only run may learn, so of such a server only recall changes nothing.
+func (g *gateway) changesNothing(ctx context.Context, tool string) bool {
+	return g.lr.b.ownerRead(ctx, g.sg.Name, tool) && (!g.sg.Keeps || tool == "recall")
 }
 
 // holdAttended stores the call as a proposal when the run's hold rule (holdRule: open egress, or a research-marked turn) holds it. held is true when the call must not go on; res is then what the agent is told.
@@ -113,6 +120,21 @@ func (g *gateway) holdAttended(ctx context.Context, tool string, args any) (res 
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "proposed; waiting for the owner. Nothing was done. The owner sees it in the thread with Do it and Drop; the result will be in the thread when they decide."}}}, true
 }
 
+// accessHolds refuses a confirmed call on a session's server when the session's access does not cover it now.
+func accessHolds(ctx context.Context, db *pgxpool.Pool, g Grant, sg ServerGrant, tool string, args []byte) error {
+	if !sg.Access {
+		return nil
+	}
+	why, err := accessRefusal(ctx, db, g, sg, tool, args)
+	if err != nil {
+		return fmt.Errorf("this session's access cannot be read, so the call was not made: %s", shorten(err))
+	}
+	if why != "" {
+		return fmt.Errorf("the call was not made: %s", why)
+	}
+	return nil
+}
+
 // RunProposal runs one confirmed proposal of a tool server: the app has claimed the row (status running, decided_by set). The call, its server and its run are read from the row, never from
 // the request, so the admin socket cannot make a call nobody proposed. It then goes the way a run's own call goes: the grant is built again from the rows as they are now (not the one stored
 // when the run started: a credential or server the owner has since removed is not used), the call is logged in tool_calls before it leaves and settled after, a server that keeps what it is
@@ -138,6 +160,9 @@ func (b *Broker) RunProposal(ctx context.Context, id int64) (string, error) {
 	sg := g.Server(server)
 	if sg == nil {
 		return "", fmt.Errorf("the run has no server %s now (the owner may have removed it), so the call was not made", server)
+	}
+	if err := accessHolds(ctx, b.Pool, g, *sg, tool, args); err != nil {
+		return "", err
 	}
 	lr := &liveRun{b: b, grant: g}
 	var class string

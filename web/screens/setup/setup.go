@@ -21,6 +21,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	dagents "agent_orchestrator/pkg/domain/agents"
 	domain "agent_orchestrator/pkg/domain/integrations"
+	"agent_orchestrator/pkg/provision"
 	agsvc "agent_orchestrator/pkg/service/agents"
 	svc "agent_orchestrator/pkg/service/integrations"
 	prsvc "agent_orchestrator/pkg/service/projects"
@@ -57,6 +58,8 @@ type Deps struct {
 	Projects *prsvc.Service
 	// Settings is the service behind the instance settings pages (pkg/service/settings). nil: the service on this database.
 	Settings *stsvc.Service
+	// Memory finds and makes the memory tokens agents lack (pkg/provision); nil on an instance without a broker: the pages say nothing of them.
+	Memory *provision.P
 }
 
 // S holds the screens.
@@ -81,7 +84,7 @@ func Register(d Deps) *S {
 		d.CodeHosts = &svc.CodeHosts{UoW: store.UnitOfWork{DB: d.DB}}
 	}
 	if d.Agents == nil {
-		d.Agents = &agsvc.Service{UoW: store.AgentUnit{DB: d.DB}}
+		d.Agents = agentService(d.DB, d.Memory)
 	}
 	if d.Projects == nil {
 		pb := wfbind.ProjectBinder{DB: d.DB, Catalog: d.Catalog}
@@ -115,11 +118,13 @@ func Register(d Deps) *S {
 	m.HandleFunc("GET /agents/{name}/config", a(true, s.configPage))
 	m.HandleFunc("POST /agents/{name}/config", a(false, s.configSave))
 	m.HandleFunc("POST /agents/{name}/reach", a(false, s.reachSave))
+	m.HandleFunc("POST /agents/{name}/memory", a(false, s.owner(s.memoryMake)))
 	m.HandleFunc("GET /agents/{name}/config/models", a(true, s.configModels))
 	m.HandleFunc("GET /projects/{slug}/instructions", a(true, s.projInstrPage))
 	m.HandleFunc("POST /projects/{slug}/instructions", a(false, s.projInstrSave))
 	m.HandleFunc("GET /projects/{slug}/settings", a(true, s.projSettingsPage))
 	m.HandleFunc("POST /projects/{slug}/settings", a(false, s.projSettingsSave))
+	m.HandleFunc("POST /projects/{slug}/tags/{id}", a(false, s.owner(s.tagSave)))
 	// the MCP box moved to Resources → Tool servers (design v3 M3 §7.4): its three routes are 308s to the same action there; the slots are answered on the Environment form (web/screens/environment)
 	m.HandleFunc("POST /projects/{slug}/mcp", a(false, s.mcpMoved("/integrations/tools")))
 	m.HandleFunc("POST /projects/{slug}/mcp/check", a(false, s.mcpMoved("/integrations/tools/check")))
@@ -318,4 +323,13 @@ func pageRoot(path string) core.Crumb {
 		}
 	}
 	return core.Crumb{Label: "Setup", Href: "/setup"}
+}
+
+// agentService is the agents' service of an instance that was not handed one.
+func agentService(db *pgxpool.Pool, mem *provision.P) *agsvc.Service {
+	s := &agsvc.Service{UoW: store.AgentUnit{DB: db}}
+	if mem != nil { // a nil *P in the interface field would not read as none
+		s.Memory = mem
+	}
+	return s
 }

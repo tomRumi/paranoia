@@ -39,6 +39,7 @@ type rec struct {
 	paused []bool
 	keys   []string
 	failOn map[string]error // a method that fails whatever the call
+	edit   []any            // what the last cards.EditBacklog was given: title, body, tags
 	in     dsch.Input       // the last schedule input a fake schedules service was given
 
 	allSkills              bool     // the local source gives every run all its skills
@@ -336,10 +337,16 @@ func (f ls) Save(_ context.Context, by int64, who, name, _ string, _ svc.SkillWr
 	return svc.SavedSkill{Name: name, Version: 1}, f.r.hit("skills.Save", by)
 }
 
+type od struct{ r *rec }
+
+func (f od) SaveOrderOf(_ context.Context, _ string, _ []string, by contract.ActorID) error {
+	return f.r.hit("orders.SaveOrderOf", int64(by))
+}
+
 func services(r *rec) (actions.Services, *pv) {
 	p := &pv{r: r}
 	return actions.Services{Workflows: wf{r}, Agents: ag{r}, Environments: en{r}, Projects: pr{r}, Settings: st{r}, Providers: p, ToolServers: ts{r}, SkillSources: sk{r}, Skills: ls{r},
-		Cards: cd{r}, Provision: pn{r}, CodeHosts: ch{r}, Images: im{r}, Deploy: dp{r}, Schedules: sc{r}, Moves: mv{r}}, p
+		Cards: cd{r}, Provision: pn{r}, CodeHosts: ch{r}, Images: im{r}, Deploy: dp{r}, Schedules: sc{r}, Moves: mv{r}, Orders: od{r}}, p
 }
 
 // gateway is the registry over the fakes, with the classes in on switched on, and every ping kept.
@@ -405,7 +412,8 @@ var sample = map[string]string{
 	"environments_get":       `{"project":"shop"}`, "agents_get": `{"agent":"engineer"}`, "agents_get_common": `{}`, "agents_get_project": `{"project":"shop"}`,
 	"cards_edit": `{"card":"SHOP-1","title":"t","body":"b"}`, "cards_set_priority": `{"card":"SHOP-1","priority":"high"}`, "cards_set_list": `{"card":"SHOP-1","list":"later"}`,
 	"cards_add_criteria": `{"card":"SHOP-1","criteria":["one"]}`, "cards_edit_criterion": `{"card":"SHOP-1","id":"A1","text":"two"}`, "cards_delete_criterion": `{"card":"SHOP-1","id":"A1"}`,
-	"moves_move": `{"card":"SHOP-1","stage":"build","reason":"r"}`, "moves_block": `{"card":"SHOP-1","reason":"r"}`, "moves_unblock": `{"card":"SHOP-1","reason":"r"}`, "moves_rerun": `{"card":"SHOP-1","reason":"r"}`,
+	"projects_set_order": `{"project":"shop","cards":["SHOP-1"]}`,
+	"moves_move":         `{"card":"SHOP-1","stage":"build","reason":"r"}`, "moves_block": `{"card":"SHOP-1","reason":"r"}`, "moves_unblock": `{"card":"SHOP-1","reason":"r"}`, "moves_rerun": `{"card":"SHOP-1","reason":"r"}`,
 	"setup_templates": `{}`, "setup_create_project": `{"slug":"newshop","prefix":"NS","workflow":"software","kind":"software"}`, "setup_code_hosts": `{}`, "setup_repos": `{"host":"forge"}`,
 	"setup_pick_repo": `{"project":"shop","host":"forge","repo":"o/shop"}`, "setup_create_repo": `{"project":"shop","host":"forge"}`,
 	"updates_request_deploy": `{}`, "updates_deploy_status": `{}`, "updates_rebuild_image": `{"project":"shop"}`, "updates_image_builds": `{"project":"shop"}`,
@@ -469,7 +477,7 @@ func TestEveryActionCallsItsOneMethodAsTheDeputyAndPingsOnce(t *testing.T) {
 	for _, a := range g.Actions {
 		r := &rec{}
 		g, pings, _ := gateway(r, allClasses()...)
-		out, err := g.Do(context.Background(), deputy, a.Name, json.RawMessage(sample[a.Name]))
+		out, err := g.Do(contract.WithOwnerAsked(context.Background()), deputy, a.Name, json.RawMessage(sample[a.Name]))
 		if err != nil {
 			t.Errorf("%s: %v", a.Name, err)
 			continue
@@ -578,7 +586,7 @@ var pinned = []string{
 	"cards.AddBacklogCriteria", "cards.BacklogProject", "cards.DeleteBacklogCriterion", "cards.EditBacklog", "cards.EditBacklogCriterion", "cards.SetList", "cards.SetPriorityBacklog", "codehosts.CreateRepoForProject", "codehosts.List", "codehosts.PickForProject", "codehosts.Repos",
 	"deploy.Request", "deploy.RequestMemory", "deploy.StatusWords", "images.Builds", "images.Rebuild", "provision.Create", "provision.Templates",
 	"environments.CardLessTools", "environments.Find", "environments.PinImage", "environments.Save",
-	"projects.Page", "projects.SaveSettings",
+	"orders.SaveOrderOf", "projects.Page", "projects.SaveSettings",
 	"providers.Add", "providers.AddModels", "providers.ChangeModel", "providers.Check", "providers.Remove", "providers.SetEnabled",
 	"schedules.Create", "schedules.List", "schedules.Remove", "schedules.Update",
 	"settings.Limits", "settings.SaveBuildLimits", "settings.SaveLimit", "settings.SaveRunLimits", "settings.SetPaused",
@@ -900,6 +908,7 @@ func TestThePolicyRefusesTheSystemProjectWhateverTheKind(t *testing.T) {
 		"agents_save_project":            `{"project":"paranoia","text":"x"}`,
 		"projects_get_settings":          `{"project":"paranoia"}`,
 		"projects_save_settings":         `{"project":"paranoia","settings":{"Goals":"g"}}`,
+		"projects_set_order":             `{"project":"paranoia","cards":[]}`,
 		"workflows_get":                  `{"slug":"ao-wf"}`,
 		"workflows_of_project":           `{"project":"paranoia"}`,
 		"workflows_save":                 `{"slug":"ao-wf","base":1,"graph":{"schema":1}}`,
@@ -1141,6 +1150,7 @@ var shape = map[string]struct {
 	"agents_save_project":            {"agents", false},
 	"cards_edit":                     {"cards", false},
 	"cards_set_list":                 {"cards", false},
+	"projects_set_order":             {"projects", false},
 	"cards_add_criteria":             {"cards", false},
 	"cards_edit_criterion":           {"cards", false},
 	"cards_delete_criterion":         {"cards", false},
@@ -1270,5 +1280,16 @@ func TestTheSchedulesClassIsOffByDefaultAndCallsTheOwnersService(t *testing.T) {
 	}
 	if len(*pings) != 2 { // the create and the update; the refused update and the read tell the owner nothing
 		t.Errorf("pings %v", *pings)
+	}
+}
+
+// The order is set only when the owner asks for it in a chat, whatever the switches say.
+func TestTheOrderIsSetOnlyWhenTheOwnerAsks(t *testing.T) {
+	r := &rec{}
+	g, pings, _ := gateway(r, allClasses()...)
+	_, err := g.Do(context.Background(), deputy, "projects_set_order", json.RawMessage(sample["projects_set_order"]))
+	var ref contract.Refusal
+	if !errors.As(err, &ref) || ref.Code != 403 || slices.Contains(r.calls, "orders.SaveOrderOf") || len(*pings) != 0 {
+		t.Errorf("err %v calls %v pings %v", err, r.calls, *pings)
 	}
 }

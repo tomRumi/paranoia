@@ -77,7 +77,12 @@
      "ack_alert": "write",
      "act": "write",
      "list_actions": "read",
-     "research": "read"
+     "research": "read",
+     "site_status": "read",
+     "project_papers": "read",
+     "answer_question": "write",
+     "raise_decision": "write",
+     "propose_start": "write"
     }
    }
   ]

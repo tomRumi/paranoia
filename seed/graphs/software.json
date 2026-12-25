@@ -310,7 +310,8 @@
     "mcp": [
      "playwright"
     ],
-    "retries": 1
+    "retries": 1,
+    "only_with_site": true
    }
   },
   {

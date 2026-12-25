@@ -201,7 +201,7 @@ func (t toolServerRepo) ref(ctx context.Context, q DBTX, name string) (*int64, e
 		return nil, nil
 	}
 	var id int64
-	if err := q.QueryRow(ctx, `SELECT id FROM ao.secret_refs WHERE name=$1 AND removed_at IS NULL`, name).Scan(&id); err != nil {
+	if err := q.QueryRow(ctx, `SELECT id FROM ao.secret_refs WHERE name=$1 AND removed_at IS NULL AND session_chat IS NULL`, name).Scan(&id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, contract.Refuse(422, "There is no credential named %q (see Integrations, Credentials).", name)
 		}

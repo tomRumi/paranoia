@@ -22,6 +22,7 @@ type SessionVM struct {
 	Why         string // when and why it ended
 	Deletes     string // when it is deleted
 	Ending      string // what its end has not done yet
+	Project     string // the project the session is about
 }
 
 // ListVM is the open agent's sessions, those that ended apart.
@@ -56,14 +57,17 @@ func (c *C) registerSessions(m *http.ServeMux, a func(bool, func(http.ResponseWr
 }
 
 func day(at string, s chat.Session) SessionVM {
-	v := SessionVM{ID: s.ID, Label: s.Label, Title: s.Title, Date: s.At.UTC().Format("2006-01-02"), Schedule: s.Schedule, Archived: s.EndedAt != nil, Ending: strings.Join(s.Ending, ", ")}
+	v := SessionVM{ID: s.ID, Label: s.Label, Title: s.Title, Date: s.At.UTC().Format("2006-01-02"), Schedule: s.Schedule, Archived: s.EndedAt != nil, Ending: strings.Join(s.Ending, ", "), Project: s.Project}
 	if s.EndedAt == nil {
 		return v
 	}
 	v.Why = "Ended " + s.EndedAt.UTC().Format(at)
-	if s.EndedWhy == "button" {
+	switch s.EndedWhy {
+	case "button":
 		v.Why += " by " + s.EndedBy
-	} else {
+	case "project":
+		v.Why += ", because its project was archived"
+	default:
 		v.Why += ", because it was idle"
 	}
 	if s.DeleteAt != nil {
@@ -79,7 +83,7 @@ func (c *C) sessions(ctx context.Context, u *core.User, agent string, current in
 	idle := c.Chats.Limit(ctx, chat.IdleEndSetting, chat.DefaultIdleEnd)
 	for _, s := range ss {
 		v := day("2006-01-02 15:04 UTC", s)
-		if s.EndedAt != nil && s.EndedWhy != "button" && idle > 0 {
+		if s.EndedAt != nil && s.EndedWhy == "idle" && idle > 0 {
 			v.Why = strings.Replace(v.Why, "it was idle", "it was idle "+strconv.FormatInt(idle, 10)+" hours", 1)
 		}
 		v.On = s.ID == current
@@ -156,6 +160,7 @@ func (c *C) writeThread(w http.ResponseWriter, r *http.Request, u *core.User, ag
 	}
 	if serr != nil {
 		vm.Error = serr.Error()
+		vm.Picked = r.PostFormValue("about")
 	}
 	vm.Sent, vm.Started = serr == nil && did.send, serr == nil && did.start
 	if !vm.Sent {
@@ -189,7 +194,13 @@ func (c *C) start(w http.ResponseWriter, r *http.Request, u *core.User) {
 	ups, err := uploads(w, r, c.maxUpload())
 	var id int64
 	if err == nil {
-		id, _, err = c.Chats.StartFrom(r.Context(), agent, u.ID, r.FormValue("key"), r.FormValue("text"), c.sentFrom(r, u), ups...)
+		var about int64
+		if v := r.FormValue("about"); v != "" {
+			about, err = strconv.ParseInt(v, 10, 64)
+		}
+		if err == nil {
+			id, _, err = c.Chats.StartAbout(r.Context(), agent, u.ID, r.FormValue("key"), r.FormValue("text"), about, c.sentFrom(r, u), ups...)
+		}
 	}
 	if id != 0 && prefix(r) == "" { // the pane leaves the page's address as it is
 		w.Header().Set("HX-Push-Url", "/chat/"+agent+"/"+strconv.FormatInt(id, 10))
@@ -346,7 +357,7 @@ const sessionTplText = `
 
 {{define "sessions"}}<div class="cs" id="sessions"{{if .OOB}} hx-swap-oob="true"{{end}}>{{range .Live}}{{template "session_row" (row $ .)}}{{end}}<a class="btn btn-sm btn-outline-secondary cs-new" id="new-session" href="/chat/{{.Agent}}/new">New session</a>{{if .Archived}}<details class="cs-arch" id="archived"{{if .Unfolded}} open{{end}}><summary>Archived ({{len .Archived}})</summary>{{range .Archived}}{{template "session_row" (row $ .)}}{{end}}</details>{{end}}</div>{{end}}
 
-{{define "session_row"}}<div class="cs-row{{if .On}} on{{end}}" data-session="{{.ID}}"><a class="cs-i" href="/chat/{{.Agent}}/{{.ID}}"{{if .On}} aria-current="page"{{end}}><span class="cs-t"><span class="cs-l">{{.Label}}</span><small>{{.Date}}</small></span>{{if .Schedule}}<small class="cs-why">Made by a schedule, which owns it</small>{{end}}{{if .Why}}<small class="cs-why">{{.Why}}{{if .Deletes}}. {{.Deletes}}{{end}}</small>{{end}}</a>{{if not .Schedule}}<div class="dropdown"><button type="button" class="cs-m" id="session-menu-{{.ID}}" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-expanded="false" aria-label="Actions for session {{.Label}}"{{if .TakeFocus}} autofocus{{end}}>{{ic "more"}}</button><ul class="dropdown-menu"><li><button type="button" class="dropdown-item" data-rename aria-label="Rename session {{.Label}}" hx-get="/chat/{{.Agent}}/{{.ID}}/rename?on={{.Current}}" hx-target="closest .cs-row" hx-swap="outerHTML">Rename</button></li><li><button type="button" class="dropdown-item text-danger" aria-label="Delete session {{.Label}}" data-bs-toggle="modal" data-bs-target="#session-modal" hx-get="/chat/{{.Agent}}/{{.ID}}/delete?on={{.Current}}" hx-target="#session-modal-content">Delete</button></li></ul></div>{{end}}</div>{{end}}
+{{define "session_row"}}<div class="cs-row{{if .On}} on{{end}}" data-session="{{.ID}}"><a class="cs-i" href="/chat/{{.Agent}}/{{.ID}}"{{if .On}} aria-current="page"{{end}}><span class="cs-t"><span class="cs-l">{{.Label}}</span><small>{{.Date}}</small></span>{{with .Project}}<small class="cs-why">About project {{.}}</small>{{end}}{{if .Schedule}}<small class="cs-why">Made by a schedule, which owns it</small>{{end}}{{if .Why}}<small class="cs-why">{{.Why}}{{if .Deletes}}. {{.Deletes}}{{end}}</small>{{end}}</a>{{if not .Schedule}}<div class="dropdown"><button type="button" class="cs-m" id="session-menu-{{.ID}}" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-expanded="false" aria-label="Actions for session {{.Label}}"{{if .TakeFocus}} autofocus{{end}}>{{ic "more"}}</button><ul class="dropdown-menu"><li><button type="button" class="dropdown-item" data-rename aria-label="Rename session {{.Label}}" hx-get="/chat/{{.Agent}}/{{.ID}}/rename?on={{.Current}}" hx-target="closest .cs-row" hx-swap="outerHTML">Rename</button></li><li><button type="button" class="dropdown-item text-danger" aria-label="Delete session {{.Label}}" data-bs-toggle="modal" data-bs-target="#session-modal" hx-get="/chat/{{.Agent}}/{{.ID}}/delete?on={{.Current}}" hx-target="#session-modal-content">Delete</button></li></ul></div>{{end}}</div>{{end}}
 
 {{define "rename"}}<form class="cs-row cs-ren" data-session="{{.ID}}" hx-post="/chat/{{.Agent}}/{{.ID}}/rename" hx-target="#sessions" hx-swap="outerHTML"><input type="hidden" name="on" value="{{.Current}}"><input class="form-control form-control-sm" id="session-title" name="title" value="{{.Title}}" maxlength="80" placeholder="{{.Label}}" aria-label="Name of session {{.Label}}" autocomplete="off" autofocus><button class="btn btn-sm btn-primary">Save</button><button type="button" class="btn btn-sm btn-outline-secondary" data-cancel hx-get="/chat/{{.Agent}}/sessions?on={{.Current}}&focus={{.ID}}" hx-target="#sessions" hx-swap="outerHTML">Cancel</button></form>{{end}}
 

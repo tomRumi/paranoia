@@ -90,7 +90,7 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 		step = func() bool {
 			var fp string
 			if err := w.DB.QueryRow(ctx, `SELECT md5(coalesce(string_agg(id||':'||state||':'||state_detail||':'||stage_key||':'||priority||':'||backlog_list||':'||title, ',' ORDER BY id),'')
-				||'|'||(SELECT coalesce(string_agg(i.id::text, ',' ORDER BY i.id),'') FROM ao.inbox_items i WHERE `+core.OwnerOpenSQL+`)) FROM ao.cards WHERE project_id=$1`, p.ID).Scan(&fp); err != nil {
+				||'|'||(SELECT coalesce(string_agg(i.id::text, ',' ORDER BY i.id),'') FROM ao.inbox_items i WHERE `+core.OwnerOpenSQL+`)||'|'||`+boardTagsPrint+`) FROM ao.cards WHERE project_id=$1`, p.ID).Scan(&fp); err != nil {
 				return false
 			}
 			if fp == last {
@@ -101,8 +101,8 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 			if err != nil {
 				return false
 			}
-			vm.OOB = true // the pills and the strip live outside #board: they ride along as out-of-band swaps, so a decision that appears or goes is shown without a reload
-			payload := string(w.render("cols", vm.Cols) + w.render("pills", vm) + w.render("strip", vm))
+			vm.OOB, vm.Tags.OOB = true, true // the pills, the tag row and the strip live outside #board: they ride along as out-of-band swaps, so a decision that appears or goes is shown without a reload
+			payload := string(w.render("cols", vm.Cols) + w.render("pills", vm) + w.render("tagrow", vm) + w.render("strip", vm))
 			if naive.On("plant_sse_lie") { // soak plant: the stream tells the browser that a running card does not run
 				payload = strings.Replace(payload, `class="live"`, `class="idle"`, 1)
 			}
@@ -145,7 +145,7 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 		}
 		step = changes(wr, func() (string, error) {
 			var fp string
-			err := w.DB.QueryRow(ctx, `SELECT md5(c.state||c.state_detail||coalesce(c.engine_node,'')||c.attempts||c.rounds::text||c.priority||c.stage_key||c.placement_seq||(SELECT coalesce(string_agg(r.id||r.status, ','),'') FROM ao.runs r WHERE r.card_id=c.id)||(SELECT count(*) FROM ao.decisions d WHERE d.card_id=c.id)) FROM ao.cards c WHERE c.id=$1`, id).Scan(&fp)
+			err := w.DB.QueryRow(ctx, `SELECT md5(c.state||c.state_detail||coalesce(c.engine_node,'')||c.attempts||c.rounds::text||c.priority||c.stage_key||c.placement_seq||(SELECT coalesce(string_agg(r.id||r.status, ','),'') FROM ao.runs r WHERE r.card_id=c.id)||(SELECT count(*) FROM ao.decisions d WHERE d.card_id=c.id)||`+cardTagsPrint+`) FROM ao.cards c WHERE c.id=$1`, id).Scan(&fp)
 			if err != nil {
 				return "", err
 			}

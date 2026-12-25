@@ -204,7 +204,7 @@ func Derived(g *rules.Graph, base Pos, bp rules.Position) []Pos {
 }
 
 // stateBound: the resting places a card has at the ENTRANCE of the flow that are not a gate, a finished run or Done: placed and not looked at yet, run row written and not
-// launched, waiting for an agent slot, waiting because the engine is paused, waiting for the provider, waiting for the owner's answer to the agent's question, and blocked
+// launched, waiting for an agent slot, waiting because the engine is paused, waiting for the provider, waiting for the owner's answer to the agent's question, waiting for the researcher, and blocked
 // with the engine's own question open (rounds exceeded). Until the gate fix round the table had none of these positions, so no command was ever tried on a card in them.
 func stateBound(g *rules.Graph) []Pos {
 	stage := g.StageOf("n3")
@@ -279,6 +279,17 @@ func stateBound(g *rules.Graph) []Pos {
 			p := at("waiting_owner", w, id)
 			p.Parked, p.Item = true, item
 			return id, p
+		}, nil, false},
+		{"waiting_research@n3 (the agent waits for the researcher)", func(w *World) (int64, rules.Position) {
+			id := w.NewCard("pos")
+			w.WalkTo(id, "n3", "running")
+			w.X(`INSERT INTO ao.card_research(card_id, run_id, question) SELECT card_id, id, 'is it so?' FROM ao.runs WHERE card_id=$1 AND status IN ('starting','running')`, id)
+			w.Finish(id, fakes.Exit{Code: 0})
+			w.Settle()
+			if v := w.View(id); v.State != "waiting_research" {
+				w.T.Fatalf("an exit 0 with no result and an open question waits for the researcher: %s", v)
+			}
+			return id, at("waiting_research", w, id)
 		}, nil, false},
 		{"blocked@n4 (rounds exceeded: the engine's question is open)", func(w *World) (int64, rules.Position) {
 			id := w.NewCard("pos")

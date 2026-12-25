@@ -1,6 +1,6 @@
 {{define "runs_list"}}<div class="doc wide"><nav class="nav nav-pills gap-1" aria-label="Filter"><a class="nav-link py-1{{if eq .Filter "all"}} active{{end}}" href="/runs">All</a><a class="nav-link py-1{{if eq .Filter "live"}} active{{end}}" href="/runs?f=live">Live</a><a class="nav-link py-1{{if eq .Filter "failed"}} active{{end}}" href="/runs?f=failed">Failed</a></nav>
 {{table .Table}}</div>{{end}}
-{{define "run_link"}}<a class="fw-semibold" href="/runs/{{.ID}}">R-{{.ID}}</a>{{end}}
+{{define "run_link"}}<a class="link fw-semibold" href="/runs/{{.ID}}">R-{{.ID}}</a>{{end}}
 {{define "run_status"}}<span class="d-inline-flex align-items-center gap-1">{{st .Icon}}<span class="badge text-bg-secondary">{{.Status}}</span></span>{{end}}
 {{define "run_page"}}<div class="doc wide" data-page="run" data-run="{{.ID}}">
 <div class="d-flex flex-wrap align-items-center gap-2">{{st .Icon 18}}<h1 class="h4 m-0">R-{{.ID}} <span class="fw-normal text-body-secondary">{{.Agent}}{{if .Card}} on <a href="/card/{{.Card}}">{{.Card}}</a>{{end}}</span></h1><span class="badge text-bg-secondary" id="run-status">{{.Status}}</span>{{if .FailTag}}<span class="badge spill bad" id="run-tag">{{.TagWord}}</span>{{end}}

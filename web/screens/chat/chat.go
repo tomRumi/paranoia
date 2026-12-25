@@ -19,6 +19,7 @@ import (
 	"agent_orchestrator/pkg/chat"
 	"agent_orchestrator/pkg/deputy"
 	dagents "agent_orchestrator/pkg/domain/agents"
+	"agent_orchestrator/pkg/richtext"
 	schsvc "agent_orchestrator/pkg/service/schedules"
 	stsvc "agent_orchestrator/pkg/service/settings"
 	"agent_orchestrator/pkg/store"
@@ -69,6 +70,10 @@ func Register(e core.Env, d Deps) *C {
 	m.HandleFunc("POST /chat/{agent}/{chat}/end-research", a(false, c.endResearch))
 	m.HandleFunc("POST /chat/{agent}/{chat}/proposals/{id}/do", a(false, c.proposalDo))
 	m.HandleFunc("POST /chat/{agent}/{chat}/proposals/{id}/drop", a(false, c.proposalDrop))
+	m.HandleFunc("POST /chat/{agent}/{chat}/access/{id}/allow", a(false, c.accessAllow))
+	m.HandleFunc("POST /chat/{agent}/{chat}/access/{id}/refuse", a(false, c.accessRefuse))
+	m.HandleFunc("POST /chat/{agent}/{chat}/access/{id}/take-back", a(false, c.accessTakeBack))
+	m.HandleFunc("POST /chat/{agent}/{chat}/access-confirm", a(false, c.accessConfirm))
 	m.HandleFunc("GET /chat-pane", a(false, c.pane))
 	m.HandleFunc("POST /deputy/check/{key}", a(false, c.checkNow))
 	m.HandleFunc("POST /deputy/check-all", a(false, c.checkAll))
@@ -93,7 +98,7 @@ func Register(e core.Env, d Deps) *C {
 // Templates are the screen's templates (tests render them without a database).
 func Templates() *template.Template {
 	t := template.New("").Funcs(core.Funcs()).Funcs(template.FuncMap{"sformRow": sformRow, "sformNew": sformNew, "row": row})
-	for _, text := range []string{tplText, threadTplText, schedTplText, screenTplText, afterTplText, proposalTplText, researchTplText, sessionTplText, runs.LineTpl} { // the last: the run page's own line template
+	for _, text := range []string{tplText, threadTplText, schedTplText, screenTplText, afterTplText, proposalTplText, researchTplText, sessionTplText, accessTplText, runs.LineTpl} { // the last: the run page's own line template
 		t = template.Must(t.Parse(text))
 	}
 	return t
@@ -181,8 +186,8 @@ func (c *C) index(w http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	for _, a := range agents {
 		var recent string
-		c.DB.QueryRow(r.Context(), `SELECT left(m.body,60) FROM ao.messages m JOIN ao.chats ch ON ch.id=m.chat_id JOIN ao.agents a ON a.id=ch.agent_id WHERE a.name=$1 AND ch.created_by=$2 ORDER BY m.id DESC LIMIT 1`, a, u.ID).Scan(&recent)
-		if recent == "" {
+		c.DB.QueryRow(r.Context(), `SELECT left(m.body,$3) FROM ao.messages m JOIN ao.chats ch ON ch.id=m.chat_id JOIN ao.agents a ON a.id=ch.agent_id WHERE a.name=$1 AND ch.created_by=$2 ORDER BY m.id DESC LIMIT 1`, a, u.ID, richtext.LineMax+1).Scan(&recent) // one more, so Line knows there is more
+		if recent = richtext.Line(recent); recent == "" {
 			recent = "Idle"
 		}
 		vm.Agents = append(vm.Agents, PickAgent{a, recent})
@@ -215,8 +220,15 @@ func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int
 		return vm, err
 	}
 	if vm.ChatID == 0 {
-		return vm, nil
+		var err error
+		vm.Projects, err = c.Chats.Projects(ctx)
+		return vm, err
 	}
+	about, err := c.aboutVM(ctx, vm.ChatID)
+	if err != nil {
+		return vm, err
+	}
+	vm.About = about
 	// the pane is drawn with every page, so it draws the end of the thread only; the Chat page draws all of it
 	last := 0
 	if x != "" {
@@ -235,7 +247,7 @@ func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int
 	for _, m := range vm.Msgs {
 		vm.Pending = vm.Pending || m.Pending
 	}
-	vm.Proposals = c.proposalsVM(ctx, vm.ChatID)
+	vm.Proposals, vm.Starts = c.proposalsVM(ctx, vm.ChatID), c.startsVM(ctx, vm.ChatID)
 	vm.CanEndResearch = c.Research != nil && u.CanDecide() && c.Research.Live(ctx, vm.ChatID)
 	return vm, c.markStop(ctx, &vm)
 }

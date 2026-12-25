@@ -21,6 +21,8 @@ import (
 type Service struct {
 	UoW wf.UnitOfWork
 	Ask wf.Asker
+	// Saved runs after a workflow's new version is stored: an agent it names gets what it lacks (pkg/provision AfterSave). nil: nothing does.
+	Saved func(context.Context)
 }
 
 // Meta is what the canvas needs besides the graph: the names it offers (agents, move roles, server slots) and the findings of the graph's own rules as it opens (a stored version may break
@@ -148,6 +150,9 @@ func (s *Service) write(ctx context.Context, slug string, e edit, build func(wf.
 		ver, err = s.saveVersion(ctx, r, &x, e)
 		return err
 	})
+	if err == nil && s.Saved != nil {
+		s.Saved(ctx)
+	}
 	return ver, sent, err
 }
 

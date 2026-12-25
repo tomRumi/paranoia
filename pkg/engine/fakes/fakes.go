@@ -55,6 +55,8 @@ type Launcher struct {
 	// InspectErr, when set, makes Inspect fail (a flaky podman call).
 	InspectErr error
 	PrepareErr error
+	// HeadOf is the commit Prepare says the run is given (WakeSpec.Head); nil = none.
+	HeadOf func(s contract.WakeSpec) string
 	// PrepareHook and InspectHook run at the top of Prepare and Inspect with no launcher lock held: a test makes one block (a podman call that hangs) or fail.
 	PrepareHook func(ctx context.Context, s contract.WakeSpec) error
 	InspectHook func(ctx context.Context, name string) error
@@ -76,6 +78,9 @@ func (l *Launcher) Prepare(ctx context.Context, s contract.WakeSpec) (contract.W
 		if err := h(ctx, s); err != nil {
 			return s, err
 		}
+	}
+	if l.HeadOf != nil {
+		s.Head = l.HeadOf(s)
 	}
 	return s, l.PrepareErr
 }

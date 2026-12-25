@@ -190,6 +190,11 @@ type Added struct {
 // sign-in option's field) and the history row; then the key goes to the vault through the broker, and the module's check runs. A failed check keeps the provider and says why,
 // so the owner fixes the key without losing the row. A sign-in option whose check is none is not checked. name "" is the module's default name; key is required unless the sign-in kind is none.
 func (s *Providers) Add(ctx context.Context, by int64, module string, auth integrations.AuthKind, name, key string) (Added, error) {
+	return s.add(ctx, by, module, auth, name, key, "")
+}
+
+// add is Add; proven, when set, is what proved the key already (a sign-in), and is recorded as its check instead of asking the module.
+func (s *Providers) add(ctx context.Context, by int64, module string, auth integrations.AuthKind, name, key, proven string) (Added, error) {
 	if s.Broker == nil || s.Vault == nil {
 		return Added{}, s.noBroker()
 	}
@@ -212,8 +217,20 @@ func (s *Providers) Add(ctx context.Context, by int64, module string, auth integ
 	if opt.Check == "none" { // the sign-in option needs no check (the fake provider's none): the module is not asked
 		return Added{Provider: p}, nil
 	}
-	c, err := s.Check(ctx, by, name)
-	return Added{Provider: p, Check: c}, err
+	c, err := s.check(ctx, by, name, proven)
+	return Added{Provider: p, Check: c}, afterSave(err)
+}
+
+// keySaved marks an error that came after the key was written to the vault: the key is saved, only what followed failed.
+type keySaved struct{ error }
+
+func (e keySaved) Unwrap() error { return e.error }
+
+func afterSave(err error) error {
+	if err == nil {
+		return nil
+	}
+	return keySaved{err}
 }
 
 // addRequest holds an Add to the module's manifest: an installed module, one of its sign-in options (default: its default), a usable name (default: the module's), and a key
@@ -298,6 +315,10 @@ func (s *Providers) addRows(ctx context.Context, r integrations.Repos, by int64,
 
 // SetKey writes a new version of the provider's key (also the rotation: the vault keeps the old one; runs already started keep the value they were given), then checks it.
 func (s *Providers) SetKey(ctx context.Context, by int64, name, key string) (integrations.Check, error) {
+	return s.setKey(ctx, by, name, key, "")
+}
+
+func (s *Providers) setKey(ctx context.Context, by int64, name, key, proven string) (integrations.Check, error) {
 	if s.Broker == nil || s.Vault == nil {
 		return integrations.Check{}, s.noBroker()
 	}
@@ -316,19 +337,29 @@ func (s *Providers) SetKey(ctx context.Context, by int64, name, key string) (int
 	if err := checkValue(key); err != nil {
 		return integrations.Check{}, err
 	}
+	if proven != "" { // the provider may have been added again, with an API key, while the sign-in was open
+		if err := signInTakes(p); err != nil {
+			return integrations.Check{}, err
+		}
+	}
 	if err := s.Vault.Write(ctx, p.Key.Name, key, by); err != nil {
 		return integrations.Check{}, err
 	}
 	if p.Module == "" {
 		return integrations.Check{}, nil
 	}
-	return s.Check(ctx, by, name)
+	c, err := s.check(ctx, by, name, proven)
+	return c, afterSave(err)
 }
 
 // Check runs the module's check of the provider (its key, read by the broker for that call) and keeps the outcome on the row. A provider added by hand has no module to ask.
 // It also takes the module's hosts again (an updated module may name others): held to the never list first, so a host on it is the check's failed outcome, in words, and the
 // recorded hosts stay as they were (readiness then names the provider for a host that the list took later).
 func (s *Providers) Check(ctx context.Context, by int64, name string) (integrations.Check, error) {
+	return s.check(ctx, by, name, "")
+}
+
+func (s *Providers) check(ctx context.Context, by int64, name, proven string) (integrations.Check, error) {
 	if s.Broker == nil {
 		return integrations.Check{}, s.noBroker()
 	}
@@ -355,7 +386,10 @@ func (s *Providers) Check(ctx context.Context, by int64, name string) (integrati
 			hosts = nil
 		}
 	}
-	if c.Text == "" {
+	switch {
+	case c.Text == "" && proven != "":
+		c.OK, c.Text = true, proven
+	case c.Text == "":
 		out, err := s.Broker.ProviderCall(ctx, name, "check", nil)
 		if err == nil {
 			var a integrations.CheckAnswer

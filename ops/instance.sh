@@ -39,9 +39,14 @@ if [ -n "$N" ] && [ -n "${AO_PORT:-}" ]; then
 fi
 # the access choice (R40), AO_ACCESS in $MARKER, recorded by ops/install.sh --access: local = AO, Forgejo and ntfy listen on loopback only (reached by an SSH tunnel); tailscale = AO
 # listens on the box's tailnet address too (an instance; production only through its serve entry, env_files) and AO, Forgejo and ntfy (https port NTFY_TS_PORT, R41 b) get `tailscale serve` entries. Read here only: the listen address, Forgejo and the serve entries follow ACCESS.
-ACCESS=$(sed -n 's/^AO_ACCESS=//p' "$MARKER" 2>/dev/null || true)
+# access_of [root] : that choice; a test root in front (the box check's test)
 # not recorded: a production install from before the choice (it has an app.env) counts as tailscale, as production was always on the tailnet then; anything else is local
-[ -n "$ACCESS" ] || { [ -z "$N" ] && [ -f $ETC/app.env ] && ACCESS=tailscale || ACCESS=local; }
+access_of() {
+  local a; a=$(sed -n 's/^AO_ACCESS=//p' "${1:-}$MARKER" 2>/dev/null || true)
+  [ -n "$a" ] || { [ -z "$N" ] && [ -f "${1:-}$ETC/app.env" ] && a=tailscale || a=local; }
+  echo "$a"
+}
+ACCESS=$(access_of)
 # the repositories of a box that deploys its own main (ops/autodeploy.sh and its units, ops/forgejo/repo.sh): AO_SRC_REPO and AO_HMS_SRC_REPO (owner/name) in $MARKER, written once by root on
 # such a box; without them, the names ops/forgejo/repo.sh creates by default
 SRC_REPO=$(sed -n 's/^AO_SRC_REPO=//p' "$MARKER" 2>/dev/null || true); SRC_REPO=${SRC_REPO:-paranoia/paranoia}

@@ -156,12 +156,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 					bad(Finding{Node: n.ID}, "%s: server slot %q is not a known slot", n.ID, m)
 				}
 			}
-			if c.Mode != "ro" && c.Mode != "rw" {
-				bad(Finding{Node: n.ID}, "%s: mode must be ro or rw", n.ID)
-			}
-			if c.Mode == "rw" && hasConnector && has(c.MCP, environment.TargetSlot) && !c.RestorePoint {
-				bad(Finding{Node: n.ID}, "%s: an rw step on the target needs restore_point because the graph has a connector", n.ID)
-			}
+			checkAgentCfg(g, n, hasConnector, bad)
 		case Connector:
 			if c.Action != "publish" && c.Action != "checks" {
 				bad(Finding{Node: n.ID}, "%s: connector action %q is not known", n.ID, c.Action)
@@ -367,6 +362,23 @@ func Check(g *Graph, cat Catalog) []Finding {
 	dfs(g.Trigger().ID)
 	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Text < errs[j].Text })
 	return errs
+}
+
+// checkAgentCfg checks what an agent step's own settings must say.
+func checkAgentCfg(g *Graph, n Node, hasConnector bool, bad func(Finding, string, ...any)) {
+	c := n.Cfg
+	if c.Mode != "ro" && c.Mode != "rw" {
+		bad(Finding{Node: n.ID}, "%s: mode must be ro or rw", n.ID)
+	}
+	if c.OnlyWithSite {
+		next, _ := g.NextOf(n.ID)
+		if _, ok := g.EdgeOf(next, "pass"); !ok {
+			bad(Finding{Node: n.ID}, "%s: a step for projects with a site only needs a condition with a pass edge after it, which a project without a site takes", n.ID)
+		}
+	}
+	if c.Mode == "rw" && hasConnector && has(c.MCP, environment.TargetSlot) && !c.RestorePoint {
+		bad(Finding{Node: n.ID}, "%s: an rw step on the target needs restore_point because the graph has a connector", n.ID)
+	}
 }
 
 func nextOr(g *Graph, id string) string { t, _ := g.NextOf(id); return t }

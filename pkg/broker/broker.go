@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -36,6 +37,8 @@ type Broker struct {
 	Poll time.Duration
 	// CallLimit bounds one call to a tool server. Zero: from the Limits page (callLimit); a test sets a short one.
 	CallLimit time.Duration
+	// ResearchUnit and ResearchPoll are the research wait's "minute" and how often its row is read (research.go); zero: a minute and a second. Tests set short ones.
+	ResearchUnit, ResearchPoll time.Duration
 	// UpstreamTLS is the TLS configuration of the connections to target servers (nil: the system's roots). Tests give it the certificate of their own server.
 	UpstreamTLS *tls.Config
 	// ModelPrivateOK lets the model route (modelproxy.go) dial a private or loopback address and use plain http: a test's own provider. Production leaves it false: https only, and a
@@ -173,6 +176,7 @@ func (b *Broker) sync(ctx context.Context) error {
 	for _, lr := range gone {
 		lr.close()
 	}
+	b.closeTakenBack(ctx)
 	return nil
 }
 
@@ -276,7 +280,7 @@ func (lr *liveRun) logRefused(server, tool, why string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if len(tool) > 200 {
-		tool = tool[:200]
+		tool = cut.At(tool, 200)
 	}
 	_, err := lr.b.Pool.Exec(ctx, `INSERT INTO ao.tool_calls(run_id, server, tool, class, allowed, status, refusal)
 		SELECT id,$2::text,$3::text,'-',false,'refused',$4::text FROM ao.runs WHERE id=$1 AND log_deleted_at IS NULL FOR SHARE`, lr.grant.RunID, server, tool, why)
@@ -298,7 +302,7 @@ func (lr *liveRun) logDone(id int64, status string, isErr bool, millis int64, re
 		why = strings.ReplaceAll(why, x, "[redacted]")
 	}
 	if len(why) > 1000 {
-		why = why[:1000] + "..."
+		why = cut.At(why, 1000) + "..."
 	}
 	if _, err := lr.b.Pool.Exec(ctx, `UPDATE ao.tool_calls SET status=$2, is_error=$3, millis=$4, result_sha=NULLIF($5,''), refusal=NULLIF($6,'') WHERE id=$1`, id, status, isErr, millis, sha, why); err != nil {
 		lr.b.logf("run %s: cannot finish a tool_calls row: %v", lr.grant.RunKey, err)

@@ -2,6 +2,7 @@
 package core
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"context"
 	"embed"
 	"encoding/json"
@@ -375,10 +376,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, u *User) {
 }
 
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
+	return cut.At(s, n)
 }
 
 // VersionLine is the footer's line (version), for a page that shows what runs.

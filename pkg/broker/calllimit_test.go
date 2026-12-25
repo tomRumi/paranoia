@@ -18,7 +18,7 @@ func TestAHungToolCallIsEndedAtTheLimit(t *testing.T) {
 	w.up.block = make(chan struct{})
 	t.Cleanup(func() { close(w.up.block) })
 	w.serve()
-	w.b.CallLimit = 3 * time.Second
+	w.b.CallLimit = 6 * time.Second // wide margins: a busy machine added more than a second to a 3 s limit (2026-12-24)
 	cs := w.session("site")
 
 	type answer struct {
@@ -43,8 +43,8 @@ func TestAHungToolCallIsEndedAtTheLimit(t *testing.T) {
 			got[i] = answer{res.Content[0].(*mcp.TextContent).Text, time.Since(t0)}
 		}()
 	}
-	// 3.5 s: the first call is past its limit, the second still hangs
-	time.Sleep(3500 * time.Millisecond)
+	// 6.5 s: the first call is past its limit, the second still hangs
+	time.Sleep(6500 * time.Millisecond)
 	read := func() {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
@@ -58,13 +58,13 @@ func TestAHungToolCallIsEndedAtTheLimit(t *testing.T) {
 	wg.Wait()
 	read()
 	for i, a := range got {
-		for _, want := range []string{"update_page", "site", "3s", "UNKNOWN"} {
+		for _, want := range []string{"update_page", "site", "6s", "UNKNOWN"} {
 			if !strings.Contains(a.text, want) {
 				t.Errorf("call %d: %q does not say %q", i, a.text, want)
 			}
 		}
-		if a.took > 4*time.Second {
-			t.Errorf("call %d was answered after %s, with a limit of 3s", i, a.took)
+		if a.took > 9*time.Second { // one after the other the second would take 10.5 s
+			t.Errorf("call %d was answered after %s, with a limit of 6s", i, a.took)
 		}
 	}
 	var sent, unknown int

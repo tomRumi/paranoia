@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	realbroker "agent_orchestrator/pkg/broker"
 	domain "agent_orchestrator/pkg/domain/integrations"
 	"agent_orchestrator/pkg/ready"
+	"agent_orchestrator/pkg/secrets"
 	"agent_orchestrator/pkg/seed"
 	svc "agent_orchestrator/pkg/service/integrations"
 	"agent_orchestrator/pkg/store"
@@ -72,12 +74,17 @@ func (b *broker) ProviderCall(_ context.Context, provider, verb string, in map[s
 type provSite struct {
 	*site
 	b       *broker
+	box     *signInBox
 	mv      *movedAgents
 	setting func(key, raw string)
 	agentOn func(agent, provider, model string)                    // an agent version on the provider's model (it keeps the provider)
 	run     func(key, provider string, no int) int64               // a run on the provider (the database must be seeded)
 	end     func(run int64, status string, exit int, at time.Time) // the run ends
 	harness func(name, version, auth string, proven bool)          // a current harness version
+	provs   *svc.Providers
+	signins *svc.SignIns
+	rows    func() string                                 // every row of the database, as text
+	admin   func(vault *secrets.Client) *realbroker.Admin // the real broker's admin socket on this database
 }
 
 func newProvSite(t *testing.T) *provSite { return newProvSiteOpt(t, false) }
@@ -112,10 +119,16 @@ func newProvSiteOpt(t *testing.T, seeded bool) *provSite {
 	agentOn := func(agent, provider, model string) { dbtest.AgentVersion(t, ctx, pool, agent, provider, model, boss) }
 	mv := &movedAgents{move: agentOn}
 	provs := &svc.Providers{UoW: uow, Broker: b, Vault: v, GlobalMount: "agent_orchestrator", NeverHit: ready.NeverHit, Agents: mv}
-	integrations.Register(integrations.Deps{Core: srv, Credentials: creds, Providers: provs})
+	box := &signInBox{}
+	signins := &svc.SignIns{Providers: provs, Box: box}
+	integrations.Register(integrations.Deps{Core: srv, Credentials: creds, Providers: provs, SignIns: signins})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &provSite{site: &site{ts: ts, v: v, creds: creds, uow: uow}, b: b, mv: mv,
+	return &provSite{box: box, provs: provs, signins: signins,
+		rows: func() string { return dbtest.EveryRow(t, ctx, pool) },
+		admin: func(vault *secrets.Client) *realbroker.Admin {
+			return &realbroker.Admin{B: &realbroker.Broker{Pool: pool, Vault: vault}, Writer: vault}
+		}, site: &site{ts: ts, v: v, creds: creds, uow: uow}, b: b, mv: mv,
 		setting: func(key, raw string) { dbtest.Setting(t, ctx, pool, key, raw) },
 		agentOn: agentOn,
 		run: func(key, provider string, no int) int64 {

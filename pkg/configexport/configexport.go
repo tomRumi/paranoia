@@ -46,7 +46,7 @@ var queries = []string{
 	// secret refs: name, vault path and field (the value is in the vault, never in the database). The memory tokens' refs (memory/<namespace>/<field>) are the install's: `ao memory seed`
 	// and project creation write them on each box, under the box's vault mount (AO_BAO_MOUNT, pkg/provision refs).
 	`SELECT ARRAY['secret-refs.json'], coalesce(jsonb_agg(jsonb_build_object('name',name,'path',bao_path,'field',bao_field,'connector_only',connector_only,'kind',kind,'label',label) ORDER BY name), '[]') FROM ao.secret_refs
-		WHERE removed_at IS NULL AND name NOT LIKE 'memory/%'`,
+		WHERE removed_at IS NULL AND session_chat IS NULL AND name NOT LIKE 'memory/%'`,
 	// skill sources (migration 0729): the git sources, each with its credential by name (the value is in the vault). The local source is the migration's own row, so it is in the file only
 	// when its switch "Every run gets all its skills" is on (migration 0748); a box with no git source and no switch writes no file (an export the binary before 0729 can still import).
 	`SELECT ARRAY['skill-sources.json'], jsonb_agg(jsonb_build_object('name',s.name,'url',s.url,'ref',s.ref,'credential',c.name,'all_skills',s.all_skills) ORDER BY s.name) FROM ao.skill_sources s
@@ -82,7 +82,7 @@ var queries = []string{
 	// envs and their current version: servers, slot answers (a server's name, or "none") and secret files by name
 	`SELECT ARRAY['envs', e.name || '.json'], jsonb_build_object('description',e.description,'kind',e.kind,'project',p.slug,
 		'version',(SELECT jsonb_build_object('image_ref',v.image_ref,'image_digest',v.image_digest,'tools',v.tools,'egress',v.egress,'memory',v.memory,'cpus',v.cpus,'pids',v.pids,'shm',v.shm,
-			'state_max_mb',v.state_max_mb,'browser',v.browser,'allow_dangerous',v.allow_dangerous,'skills',to_jsonb(v.skills),
+			'state_max_mb',v.state_max_mb,'browser',v.browser,'allow_dangerous',v.allow_dangerous,'skills',to_jsonb(v.skills),'cache_folders',to_jsonb(v.cache_folders),'cache_command',v.cache_command,
 			'slots',(SELECT coalesce(jsonb_object_agg(k, CASE WHEN jsonb_typeof(a)='number' THEN to_jsonb((SELECT name FROM ao.mcp_servers WHERE id=(a#>>'{}')::bigint)) ELSE a END), '{}')
 				FROM jsonb_each(v.slots) AS s(k, a)),
 			'mcp_servers',coalesce((SELECT jsonb_agg(m.name ORDER BY m.name) FROM ao.mcp_servers m WHERE m.id=ANY(v.mcp_server_ids)), '[]'),

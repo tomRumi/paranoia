@@ -177,7 +177,7 @@ func TestEveryShortenedLineNamesTheWholeText(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := wake(t, ctx, pool, "cut-now", "deliver")
-	marks := regexp.MustCompile(`\(cut; whole text: /inbox/([a-zA-Z0-9.-]+)\)`)
+	marks := regexp.MustCompile(`\(cut; whole text: /inbox/([a-zA-Z0-9.-]+), \d+ characters\)`)
 	all := ""
 	for _, f := range []string{"inbox/history.md", "inbox/delta.md"} {
 		for _, line := range strings.Split(string(got[f]), "\n") {

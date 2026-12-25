@@ -1,5 +1,6 @@
 {{define "pane"}}<section class="pane{{if eq .Kind "approval"}} gate-b{{end}}" data-pane="{{.Kind}}" aria-label="{{.Heading}}">
 <div class="small text-body-secondary">{{.Heading}}{{if .GateName}}: <span class="b">{{.GateName}}</span>{{end}}</div>
+{{range .Warnings}}<div class="alert alert-warning d-flex gap-2 align-items-start m-0 research-warning" role="alert">{{ic "shield"}}<div class="min-w-0 text-break"><b>Paranoia:</b> {{.}}</div></div>{{end}}
 <div class="pane-part"><div class="form-label">What</div><div class="rich">{{.What}}</div></div>
 <div class="pane-part"><div class="form-label">Why now</div><div class="rich">{{if .Why}}{{.Why}}{{else}}<p>Not said.</p>{{end}}</div></div>
 {{if .Detail}}<details class="long-text"><summary class="small text-body-secondary">Full text</summary><div class="rich">{{.Detail}}</div></details>{{end}}

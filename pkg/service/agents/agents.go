@@ -17,6 +17,14 @@ import (
 // Service reads and saves agents' versions.
 type Service struct {
 	UoW agents.UnitOfWork
+	// Memory gives a saved agent its memory tokens (pkg/provision P); nil: this instance makes none.
+	Memory Memory
+}
+
+// Memory is what a new agent needs of the memory service; both do nothing where none is connected.
+type Memory interface {
+	CheckName(ctx context.Context, name string) error
+	AfterSave(ctx context.Context) // never fails a save
 }
 
 const versionsShown = 20

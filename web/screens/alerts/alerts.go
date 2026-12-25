@@ -3,6 +3,7 @@
 package alerts
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -231,10 +232,7 @@ func (s *S) answer(w http.ResponseWriter, r *http.Request, u *core.User, err err
 }
 
 func clipWords(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
+	return cut.At(s, n)
 }
 
 func (s *S) settings(w http.ResponseWriter, r *http.Request, u *core.User) {

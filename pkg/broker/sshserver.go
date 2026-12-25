@@ -29,7 +29,7 @@ var sshUserRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}$`)
 
 // dialSSH connects a client to a fresh built-in SSH server (what dialServer does for the builtin address).
 func (b *Broker) dialSSH(ctx context.Context, sg ServerGrant, run int64) (*mcp.ClientSession, error) {
-	if sg.Cred == nil || sg.Scheme != integrations.SignInSSHKey {
+	if !sg.Access && (sg.Cred == nil || sg.Scheme != integrations.SignInSSHKey) { // in a session the key may be one of its own, chosen at the call (sshLogin)
 		return nil, fmt.Errorf("%w: %s has no SSH key", errCredential, sg.Name)
 	}
 	if err := sg.credentialFitsScheme(); err != nil {
@@ -103,6 +103,14 @@ func (b *Broker) sshCall(ctx context.Context, sg ServerGrant, run int64, args js
 	lim, err := b.sshSettings(ctx)
 	if err != nil {
 		return toolError(err.Error())
+	}
+	if sg.Access {
+		if sg, err = b.sshLogin(ctx, sg, in.User, SSHHost(in.Host)); err != nil {
+			return toolError(err.Error())
+		}
+	}
+	if sg.Cred == nil || sg.Scheme != integrations.SignInSSHKey || sg.credentialFitsScheme() != nil {
+		return toolError(fmt.Sprintf("%s has no SSH key", sg.Name))
 	}
 	key, kerr := b.Vault.Read(ctx, sg.Cred.Mount, sg.Cred.Path, sg.Cred.Field)
 	kh, herr := b.Vault.Read(ctx, sg.Cred.Mount, sg.Cred.Path, sshKnownHostsFd)

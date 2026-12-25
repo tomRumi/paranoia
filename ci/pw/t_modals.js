@@ -32,7 +32,7 @@ const read=(p,sel)=>p.evaluate(([sel,props])=>{const e=document.querySelector(se
   const labels=(sel)=>sel.evaluate(()=>[...document.querySelectorAll('#dlgf .lbl')].map(x=>x.textContent.trim()));
   const la=await labels(app.locator('body')),lm=await labels(mock.locator('body'));
   // the fields are the app's current form, not the mockup's: the owner decided the criteria table (Scope, and Acceptance criteria one per line, where the mockup has one "Scope and acceptance criteria" box); the label also says what Start needs (commit 504573f4, web/screens/work/templates/dialog.html:5: a card needs a criterion to be placed in a working stage)
-  const FIELDS=['Title','Notes','Scope','Acceptance criteria, one per line (Start needs at least one)','Attachments','Project','Backlog list'];
+  const FIELDS=['Title','Notes','Scope','Acceptance criteria, one per line (Start needs at least one)','Tags','Attachments','Project','Backlog list'];
   L.ok(`${w}px new card: the decided fields in their order (${FIELDS.join(', ')})`,la.join('|')===FIELDS.join('|'),`app ${la.join(',')} / mockup ${lm.join(',')}`);
   await app.keyboard.press('Escape');await mock.keyboard.press('Escape');
   L.ok(`${w}px: Escape closes the dialog`,(await app.locator('#dlgf').count())===0);

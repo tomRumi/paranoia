@@ -17,7 +17,7 @@ const TrashKeep = 14 * 24 * time.Hour
 // is not a workspace and is not touched. untaken names the workspaces (by directory name) whose last rw run has no record that its work was taken back into the project's repository: such a
 // workspace may hold the only copy of a commit, so it stays and is reported. One workspace that cannot be moved is reported and the sweep goes on; the error returned joins them. dry only
 // reports. It returns one line per action.
-func SweepWorkspaces(runDir string, doneUIDs []string, untaken map[string]bool, now time.Time, dry bool) ([]string, error) {
+func SweepWorkspaces(runDir string, doneUIDs []string, untaken map[string]bool, held func(ws string) bool, now time.Time, dry bool) ([]string, error) {
 	var acts []string
 	var errs []error
 	for _, uid := range doneUIDs {
@@ -30,13 +30,16 @@ func SweepWorkspaces(runDir string, doneUIDs []string, untaken map[string]bool, 
 			if !e.IsDir() || !strings.HasPrefix(e.Name(), pre) {
 				continue
 			}
-			line, err := dropCaches(runDir, e.Name(), dry) // a cache is not work: it goes although the workspace may stay, and a failed delete does not stop the move
+			line, err := dropCachesUnless(held, runDir, e.Name(), dry) // a cache is not work: it goes although the workspace may stay, and a failed delete does not stop the move
 			if line != "" {
 				acts = append(acts, line)
 			}
 			if err != nil {
 				acts = append(acts, err.Error())
 				errs = append(errs, err)
+			}
+			if held != nil && held(e.Name()) {
+				continue // the line above said so
 			}
 			if untaken[e.Name()] {
 				acts = append(acts, fmt.Sprintf("workspace %s of a Done card STAYS: its work is not taken back into the project's repository", e.Name()))
@@ -64,7 +67,7 @@ func SweepWorkspaces(runDir string, doneUIDs []string, untaken map[string]bool, 
 				if !e.IsDir() || !strings.HasPrefix(e.Name(), "ws-") {
 					continue
 				}
-				line, err := dropCaches(filepath.Join(runDir, "trash", d.Name()), e.Name(), dry)
+				line, err := dropCachesUnless(held, filepath.Join(runDir, "trash", d.Name()), e.Name(), dry)
 				if line != "" {
 					acts = append(acts, "in trash: "+line)
 				}

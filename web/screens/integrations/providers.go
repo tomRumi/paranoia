@@ -40,13 +40,14 @@ type providerVM struct {
 	Agents                        []useVM
 	Hosts                         []string
 	Wire, BaseURL, Note           string
+	CanSignIn                     bool
 	RefusedRun                    int64  // the run the provider refused since its key was last written (0: none)
 	RefusedWords                  string // "refused by <provider> at <time> UTC"
 }
 
 type optionVM struct {
 	Kind, Label, HowTo, Words, CheckWords string
-	Default, NoKey                        bool
+	Default, NoKey, SignIn                bool
 }
 
 type moduleVM struct {
@@ -86,7 +87,7 @@ func providerOf(p domain.Provider, mods map[string]domain.ProviderModule, agents
 	if m, ok := mods[p.Module]; ok && m.Err == "" {
 		v.Test = m.Manifest.Test
 		if o, ok := m.Manifest.AuthOption(p.Auth); ok {
-			opt, v.SignIn, v.HowTo = o, o.Label, o.HowTo
+			opt, v.SignIn, v.HowTo, v.CanSignIn = o, o.Label, o.HowTo, o.SignIn != nil
 		}
 	}
 	v.KeyWords = opt.KeyWords()
@@ -127,7 +128,7 @@ func moduleOf(m domain.ProviderModule, refused string) moduleVM {
 		v.Title = m.Name
 	}
 	for _, o := range m.Manifest.Auth {
-		v.Options = append(v.Options, optionVM{Kind: string(o.Kind), Label: o.Label, HowTo: o.HowTo, Words: o.KeyWords(), CheckWords: signInCheckWords(o.Check), Default: o.Default, NoKey: o.Kind == domain.AuthNone})
+		v.Options = append(v.Options, optionVM{Kind: string(o.Kind), Label: o.Label, HowTo: o.HowTo, Words: o.KeyWords(), CheckWords: signInCheckWords(o.Check), Default: o.Default, NoKey: o.Kind == domain.AuthNone, SignIn: o.SignIn != nil})
 	}
 	return v
 }
@@ -153,6 +154,7 @@ var providerDone = map[string]string{
 	"disabled": "Switched off: agents can no longer be saved with it. Runs of agent versions that already use it are not stopped.",
 	"removed":  "Model provider removed, with its models, its key's rows and its vault entry (every version).",
 	"models":   "Models saved.",
+	"signedin": "Signed in: Claude answered with the token, and it is saved.",
 }
 
 func (s *S) providersPage(w http.ResponseWriter, r *http.Request, u *core.User) {
@@ -183,7 +185,7 @@ func (s *S) providerNew(w http.ResponseWriter, r *http.Request, u *core.User) {
 		http.Error(w, "Only the owner adds a model provider.", http.StatusForbidden)
 		return
 	}
-	s.showNew(w, r, u, 200, r.URL.Query().Get("module"), map[string]any{"Next": safeNext(r.URL.Query().Get("next"))})
+	s.showNew(w, r, u, 200, r.URL.Query().Get("module"), map[string]any{"Next": core.LocalPath(r.URL.Query().Get("next"))})
 }
 
 // showNew is the add form of one module (the component M6's first run embeds: template provider_add_form, with Next).
@@ -202,7 +204,7 @@ func (s *S) showNew(w http.ResponseWriter, r *http.Request, u *core.User, status
 	for _, o := range m.Manifest.Auth {
 		names = append(names, domain.DefaultProviderName(m.Name, m.Manifest, o.Kind))
 	}
-	data["Module"], data["DefaultNames"] = mv, strings.Join(names, " or ")
+	data["Module"], data["DefaultNames"], data["SignIns"] = mv, strings.Join(names, " or "), s.SignIns != nil
 	s.show(w, r, u, status, "Add "+mv.Title, "provider_new", data)
 }
 
@@ -216,7 +218,7 @@ func (s *S) providerAdd(w http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	module, auth, name := r.PostForm.Get("module"), domain.AuthKind(r.PostForm.Get("auth")), strings.TrimSpace(r.PostForm.Get("name"))
 	key := strings.TrimSpace(value(r, "key")) // a token pasted with a line end is the token
-	next := safeNext(r.PostForm.Get("next"))
+	next := core.LocalPath(r.PostForm.Get("next"))
 	got, err := s.Providers.Add(r.Context(), u.ID, module, auth, name, key)
 	if err != nil {
 		if got.Provider.ID != 0 { // added; the key did not reach the vault, or the check did not run: the provider's page shows it, with its box
@@ -287,6 +289,7 @@ func (s *S) showProviderAs(w http.ResponseWriter, r *http.Request, u *core.User,
 		data["Bar"], data["Done"] = bar, ""
 		v.Check.SaidAbove = !bar.OK // a red banner says it with its fix buttons: the line of the last check only points to it
 	}
+	v.CanSignIn = v.CanSignIn && s.SignIns != nil
 	data["P"], data["ModulesError"] = v, modErr
 	if v.OAuth {
 		on, err := s.Providers.UnattendedOAuth(r.Context())

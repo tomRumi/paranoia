@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -86,6 +87,17 @@ func newBao(t *testing.T) *bao {
 			delete(b.data, key)
 			delete(b.ver, key)
 			w.WriteHeader(204)
+		case r.Method == "LIST" && parts[1] == "metadata" && tok == "tok-w": // the entries right under a path; a folder ends in /
+			var keys []string
+			for k := range b.data {
+				if rest, ok := strings.CutPrefix(k, key); ok {
+					if dir, _, deeper := strings.Cut(rest, "/"); deeper {
+						rest = dir + "/"
+					}
+					keys = append(keys, rest)
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"keys": keys}})
 		case parts[1] == "metadata" && r.Method == "GET":
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"current_version": b.ver[key]}})
 		default:
@@ -130,6 +142,8 @@ type upstream struct {
 	args    atomic.Value // the raw arguments of the last update_page
 }
 
+const basicUser, basicPassword = "site-editor", "typed-pass-0b7c2e91"
+
 func newUpstream(t *testing.T) *upstream {
 	u := &upstream{store: "original"}
 	s := mcp.NewServer(&mcp.Implementation{Name: "site", Version: "1"}, nil)
@@ -160,7 +174,7 @@ func newUpstream(t *testing.T) *upstream {
 	})
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a := r.Header.Get("Authorization"); a != "Bearer "+upstreamToken && a != "Bearer "+upstreamROToken {
+		if a := r.Header.Get("Authorization"); a != "Bearer "+upstreamToken && a != "Bearer "+upstreamROToken && a != "Basic "+base64.StdEncoding.EncodeToString([]byte(basicUser+":"+basicPassword)) {
 			u.badAuth.Add(1)
 			http.Error(w, "unauthorized", 401)
 			return

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/connector"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/memory"
 )
 
@@ -48,7 +49,7 @@ func (c AdminClient) postFor(ctx context.Context, path string, in any, cap time.
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != 200 {
-		return nil, &AdminError{Status: resp.StatusCode, Path: path, Body: string(bytes.TrimSpace(b[:min(len(b), 400)]))}
+		return nil, &AdminError{Status: resp.StatusCode, Path: path, Body: cut.Short(string(bytes.TrimSpace(b)), 400)}
 	}
 	return b, nil
 }
@@ -95,7 +96,7 @@ func (c AdminClient) Installed(ctx context.Context) ([]connector.Offered, error)
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != 200 {
-		return nil, &AdminError{Status: resp.StatusCode, Path: "/connectors", Body: string(bytes.TrimSpace(b[:min(len(b), 400)]))}
+		return nil, &AdminError{Status: resp.StatusCode, Path: "/connectors", Body: cut.Short(string(bytes.TrimSpace(b)), 400)}
 	}
 	var out []connector.Offered
 	return out, json.Unmarshal(b, &out)

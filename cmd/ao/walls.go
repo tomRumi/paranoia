@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"agent_orchestrator/pkg/basecache"
 	"agent_orchestrator/pkg/broker"
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/egress"
@@ -39,7 +40,7 @@ func refuseUnwalled() error {
 func newWalls(pool *pgxpool.Pool, runDir, instance string) *launcher.Walls {
 	first, _ := strconv.Atoi(envOr("AO_NET_FIRST", "1"))
 	last, _ := strconv.Atoi(envOr("AO_NET_LAST", "250"))
-	rd := &render.Renderer{Pool: pool, Files: artifactsDir()}
+	rd := &render.Renderer{Pool: pool, Files: artifactsDir(), ImportWait: 15 * time.Second}
 	opener := &broker.Opener{Pool: pool, Admin: envOr("AO_ADMIN_SOCK", "/srv/ao_app/run/admin/broker.sock")}
 	w := &launcher.Walls{
 		Step: launcher.Step{Podman: os.Getenv("PODMAN"), RunDir: runDir, Instance: instance, Render: rd.Render},
@@ -61,6 +62,9 @@ func newWalls(pool *pgxpool.Pool, runDir, instance string) *launcher.Walls {
 		w.Skills, w.TakeBack = skillMounts(pool, st, runDir), takeBack(st, runDir)
 	}
 	w.Gave = recordGiven(pool)
+	w.Base = func(ctx context.Context, sp contract.WakeSpec) (*launcher.Base, error) {
+		return basecache.Choose(ctx, pool, runDir, sp.RunKey, sp.Image)
+	}
 	gs := gitStore()
 	if gs != nil {
 		gs.Remote = gitRemote(pool) // a code connector's project: its repository is on the code host (gitremote.go)
@@ -154,7 +158,8 @@ func hostsOf(ctx context.Context, pool *pgxpool.Pool, sp contract.WakeSpec) ([]s
 //     change nothing (mode ro, the agent set to no tool servers): the 9A rule keeps the token out of every open run that can write, the deputy-owner's above all. A credential file is never
 //     accepted.
 //
-// A run that is let out but holds a secret keeps its normal list, acts as a chat does, and the thread says why once.
+// A run that is let out but holds a secret keeps its normal list, acts as a chat does, and the thread says why once. A typed turn of a session about a project is never let out
+// (PAR-110): it gets runs.writes_held instead, so its writes stay the owner's click as they would with open web.
 func openEgress(ctx context.Context, pool *pgxpool.Pool, sp contract.WakeSpec) (bool, error) {
 	var attended, web, exposure, noTools bool
 	var mode string
@@ -178,6 +183,13 @@ func openEgress(ctx context.Context, pool *pgxpool.Pool, sp contract.WakeSpec) (
 				AND NOT EXISTS (SELECT 1 FROM ao.messages m WHERE m.run_id=$3 AND m.role='system' AND m.reply_to IS NULL)`, *chat, openOffWords, runID)
 		}
 		return false, nil
+	}
+	// here the run would be let out: a session about a project is not, and records the hold that open web would have put on its writes
+	if attended && chat != nil {
+		tag, err := pool.Exec(ctx, `UPDATE ao.runs SET writes_held=true WHERE id=$1 AND EXISTS (SELECT 1 FROM ao.chats WHERE id=$2 AND project_id IS NOT NULL)`, runID, *chat)
+		if err != nil || tag.RowsAffected() > 0 {
+			return false, err
+		}
 	}
 	if _, err := pool.Exec(ctx, `UPDATE ao.runs SET open_egress=true WHERE id=$1`, runID); err != nil {
 		return false, err

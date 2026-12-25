@@ -69,6 +69,10 @@ func TestThePanesMessageKeepsItsPageOnlyWhenItIsSent(t *testing.T) {
 	if _, err := seed.Apply(ctx, pool, "../../../seed", seed.Options{ProjectsDir: "../../../ci/fixtures/projects", HarnessDir: hd, ContractOK: true}); err != nil {
 		t.Fatal(err)
 	}
+	// the seed leaves the system project's image to the box's build; here its digest is given, so that a turn starts and is under way until it is stopped
+	if _, err := pool.Exec(ctx, `UPDATE ao.env_versions SET image_digest='sha256:'||repeat('a',64) WHERE id=(SELECT e.current_version_id FROM ao.envs e JOIN ao.projects p ON p.id=e.project_id WHERE p.kind='system')`); err != nil {
+		t.Fatal(err)
+	}
 	hash, _ := core.HashPassword("a long enough password")
 	owner := dbtest.User(t, ctx, pool, "boss", "owner", hash)
 	dbtest.User(t, ctx, pool, "helper", "member", hash)

@@ -6,6 +6,7 @@
 package deputy
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"context"
 	"errors"
 	"fmt"
@@ -80,11 +81,17 @@ const NoEnv = `NOT EXISTS (SELECT 1 FROM ao.envs e WHERE e.project_id=p.id)`
 type Caller struct {
 	RunID int64
 	Kind  string // chat or check
-	// OpenEgress: the run has open egress (runs.open_egress: the deputy-owner's typed chat turn whose container holds no key). So its writes are proposals the owner confirms (pkg/deputy Proposals).
+	// OpenEgress: the run has open egress (runs.open_egress: the deputy-owner's typed chat turn whose container holds no key), or would have had it were its session not about a project
+	// (runs.writes_held). So its writes are proposals the owner confirms (pkg/deputy Proposals).
 	OpenEgress bool
 	// ResearchMarked: the run has received a research answer (runs.research_marked, pkg/chat: in this turn, or earlier in its chat). Its writes of a held class wait for the owner's Do it
 	// (slice 10C, pkg/deputy/tools Call), whatever its egress.
 	ResearchMarked bool
+	// Asked: the owner typed this turn (runs.attended): its moves are on the owner's word, not the deputy-owner's own.
+	Asked bool
+	// Project: the run was woken for this one project (its chat's runs_project_id), and acts on nothing else; 0: any other run. Slug is that project's.
+	Project int64
+	Slug    string
 }
 
 // CallerOf is the ONE rule for who may use the deputy-owner's tools: a live run of the deputy-owner with no card. Any other run (a card run, another agent's, an ended one) is refused.
@@ -93,9 +100,12 @@ func CallerOf(ctx context.Context, db interface {
 }, runID int64) (Caller, error) {
 	var agent, kind, status string
 	var card *int64
-	var attended, marked bool
-	err := db.QueryRow(ctx, `SELECT a.name, r.kind, r.status, r.card_id, r.open_egress, r.research_marked FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id WHERE r.id=$1`, runID).
-		Scan(&agent, &kind, &status, &card, &attended, &marked)
+	var attended, marked, typed bool
+	var bound int64
+	var slug string
+	err := db.QueryRow(ctx, `SELECT a.name, r.kind, r.status, r.card_id, r.open_egress OR r.writes_held, r.research_marked, r.attended, coalesce(ch.runs_project_id,0), coalesce(p.slug,'')
+		FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id LEFT JOIN ao.chats ch ON ch.id=r.chat_id LEFT JOIN ao.projects p ON p.id=ch.runs_project_id WHERE r.id=$1`, runID).
+		Scan(&agent, &kind, &status, &card, &attended, &marked, &typed, &bound, &slug)
 	if errors.Is(err, pgx.ErrNoRows) || runID == 0 {
 		return Caller{}, fmt.Errorf("refused: the call names no run of this app")
 	} else if err != nil {
@@ -107,7 +117,7 @@ func CallerOf(ctx context.Context, db interface {
 	if status != "starting" && status != "running" {
 		return Caller{}, fmt.Errorf("refused: run R-%d has ended (%s)", runID, status)
 	}
-	return Caller{RunID: runID, Kind: kind, OpenEgress: attended, ResearchMarked: marked}, nil
+	return Caller{RunID: runID, Kind: kind, OpenEgress: attended, ResearchMarked: marked, Asked: typed, Project: bound, Slug: slug}, nil
 }
 
 type card struct {
@@ -153,5 +163,5 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "..."
+	return cut.At(s, n) + "..."
 }

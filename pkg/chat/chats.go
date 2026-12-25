@@ -23,7 +23,13 @@ type Chats struct {
 	Files    *store.Cards // the artifact store of the card attachments, which holds the pictures of a message; nil: a message carries none
 	// OnEnd are the functions called at every end of a session, however it ended (end.go). Set before the app serves.
 	OnEnd []Ender
-	locks sync.Map // chat id -> *sync.Mutex
+	// Vault and Keeper take the logins typed into an access request (access.go); nil: none can be typed.
+	Vault  SecretStore
+	Keeper Keeper
+	// RedactProject masks secret shapes in the answers of a session about a project, where a command may print one; nil: nothing is masked.
+	RedactProject func([]byte) []byte
+	decidingLocks sync.Map
+	locks         sync.Map // chat id -> *sync.Mutex
 	// ending keeps one caller at a time on the end functions of a session.
 	ending sync.Map
 	// pictures keeps a picture's move to the trash from crossing a message that stores the same bytes.
@@ -151,12 +157,12 @@ func (c *Chats) turn(ctx context.Context, chatID, msgID int64, page, text string
 		return
 	}
 	var agent string
-	var by int64
-	if err := c.R.DB.QueryRow(ctx, `SELECT a.name, ch.created_by FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE ch.id=$1`, chatID).Scan(&agent, &by); err != nil {
+	var by, project int64
+	if err := c.R.DB.QueryRow(ctx, `SELECT a.name, ch.created_by, coalesce(ch.project_id,0) FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE ch.id=$1`, chatID).Scan(&agent, &by, &project); err != nil {
 		c.say(ctx, chatID, msgID, "system", "The turn could not start: "+err.Error(), 0, 0)
 		return
 	}
-	mode, why, err := c.R.ChatMode(ctx)
+	mode, why, err := c.R.ChatMode(ctx, project)
 	if err != nil {
 		c.say(ctx, chatID, msgID, "system", "The turn could not start: "+err.Error(), 0, by)
 		return
@@ -170,7 +176,7 @@ func (c *Chats) turn(ctx context.Context, chatID, msgID int64, page, text string
 		c.say(ctx, chatID, msgID, "system", "The turn could not start: "+err.Error(), 0, by)
 		return
 	}
-	t := Turn{Kind: "chat", RunKey: fmt.Sprintf("chat:%d:m%d", chatID, msgID), Agent: agent, Mode: mode, Workspace: fmt.Sprintf("chat-%d", chatID), ChatID: chatID, Attachments: pics}
+	t := Turn{Kind: "chat", RunKey: fmt.Sprintf("chat:%d:m%d", chatID, msgID), Agent: agent, Mode: mode, Workspace: fmt.Sprintf("chat-%d", chatID), ChatID: chatID, Project: project, Attachments: pics}
 	told := c.decisions(ctx, chatID, msgID)
 	t.Message = told + page + text
 	runID, fresh, err := c.R.Insert(ctx, t, func(tx pgx.Tx, id int64) error { return c.claimMessage(ctx, tx, chatID, msgID, id) })
@@ -185,6 +191,9 @@ func (c *Chats) turn(ctx context.Context, chatID, msgID int64, page, text string
 		c.R.DB.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, run_id, summary) VALUES ($1,'run','chat.mode',$2,$3)`, by, runID, "Chat run "+mode+": "+why)
 	}
 	o := c.R.Run(ctx, runID, t)
+	if project != 0 && c.RedactProject != nil && o.Reply != "" {
+		o.Reply = string(c.RedactProject([]byte(o.Reply)))
+	}
 	switch {
 	case o.Status == "ok" && o.Reply != "":
 		c.say(ctx, chatID, msgID, "agent", o.Reply, runID, by)
@@ -250,6 +259,8 @@ func (c *Chats) decisions(ctx context.Context, chatID, msgID int64) string {
 		}
 		if answer != nil {
 			b.WriteString(*answer + "\n\n")
+		} else if strings.HasPrefix(l, AccessLine) {
+			b.WriteString("[The owner on this session's access] " + l + "\n\n")
 		} else {
 			b.WriteString("[The owner decided a write you proposed] " + l + "\n\n")
 		}

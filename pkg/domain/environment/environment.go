@@ -85,6 +85,7 @@ type Inputs struct {
 	Names         map[int64]string // the names of the credentials the environment's files name (secret_refs.name), by id
 	Targets       []Target         // the project's live targets (ao.project_targets), by name: what a node that names the slot TargetSlot gets
 	NoToolServers bool             // the run's agent version is set to no tool servers: Compose gives it no server and no credential file
+	Session       bool             // a turn of a chat session about a project (PAR-110): it gets the project's targets' servers, and reaches those and the listed ones only after the owner's click
 }
 
 // ToolUse is one tool server of a plan and why the run has it.
@@ -94,6 +95,7 @@ type ToolUse struct {
 	Kind    string `json:"kind"`
 	Carried bool   `json:"carried,omitempty"` // a stdio server: the image carries it (else the run is not given it)
 	Why     string `json:"why"`               // WhyEnv, WhySlot ("slot <s> of node <n>"), WhyEveryRun or WhyOwn
+	Access  bool   `json:"access,omitempty"`  // of a session about a project: no call to it without the owner's Allow in that session
 }
 
 // SkillUse is one skill of a plan and why the run has it.

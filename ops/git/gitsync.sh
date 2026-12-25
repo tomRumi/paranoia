@@ -3,16 +3,20 @@
 # with hooks off and every object checked (transfer.fsckObjects). An agent's /work is one clone per agent per card. The host NEVER runs git in an agent-writable tree: everything that reads
 # or writes one happens in a short-lived helper container with no network, no capabilities, a read-only root and no secrets (gate ci/gates/no-host-git.sh holds this file to that).
 #   gitsync.sh init <bare> [<source-dir>]            make the bare repository (main; the files of <source-dir>, if given, as its first commit). Idempotent.
-#   gitsync.sh prepare <bare> <work> <image> <branch>  BEFORE a wake: in a helper (<work> rw, the bare repository read-only) clone it into <work> if it is empty, fetch <branch> from it and bring the
+#   gitsync.sh prepare <bare> <work> <image> <branch> [ro]  BEFORE a wake: in a helper (<work> rw, the bare repository read-only) clone it into <work> if it is empty, fetch <branch> from it and bring the
 #                                                    clone up to it (a fast-forward, else a merge); with no such branch yet, start it. main is fetched too, as origin/main: the run reads it as it is now. A conflict stops: exit 3, "CONFLICT file file ..." on stdout, nothing changed.
+#                                                    With "ro" (a run that only reads) the clone follows <branch>, a rewritten one too; uncommitted changes and commits the branch never had stay. Prints <branch>'s commit when HEAD is it (with "ro": and no tracked file is changed), else nothing.
 #   gitsync.sh takeback <bare> <work> <image> <branch>  AFTER an rw wake: in a helper (<work> read-only) bundle <branch>; then, here, fetch THAT ONE ref from the bundle into the bare repository
-#                                                    (a bundle is data: no hook runs, objects are checked, nothing else in it is taken). Work that is NOT on <branch> (uncommitted or untracked files, commits on another branch, an unreadable /work)
+#                                                    (a bundle is data: no hook runs, objects are checked, nothing else in it is taken). The bundle holds only what the bare repository does not. Work that is NOT on <branch> (uncommitted or untracked files, commits on another branch, an unreadable /work)
 #                                                    is an error, exit 7, in words: the run's work is not taken back, and the engine blocks the card with that sentence.
 #   gitsync.sh diff <bare> <branch>                  what <branch> changes against main, read from the bare repository only (no agent tree, no external diff or text conversion; output capped at 200000 bytes, and then its last line says so).
 #                                                    With no such branch yet, nothing: the card has changed no file. The product's own record of the changed files (design 6.6 evidence kind files).
 #   gitsync.sh update <bare> <branch>                before the code host's CI is read, and before a publish: main brought into <branch>, on the bare repository only (git merge-tree: no tree
 #                                                    on disk). Prints the branch's head; nothing when the branch is missing or holds nothing beyond main. A conflict: exit 3, "CONFLICT" and then
 #                                                    one file per line, and the branch stays as it was.
+#   gitsync.sh head <bare> <branch>                  the commit <branch> holds; nothing when the branch is missing or holds nothing beyond main.
+#   gitsync.sh unseen <bare> <head> [<seen>]         the commits of <head> that nobody who saw <seen> has seen, one "sha<TAB>author<TAB>subject" a line: all beyond <seen> and main but clean merges of
+#                                                    main (two parents, one of them main's, the tree exactly what git merges by itself). No <seen>, or one <head> does not build on: everything beyond main.
 #   gitsync.sh has <bare> <rev>                      exit 0 when the bare repository holds the commit <rev> (the product asks before it goes to the code host for it).
 #   gitsync.sh snapshot <bare> <work> <image> [<rev>]  an agent's /work with no card (a chat, a check): in a helper, clone the repository into <work> if it is empty and put the tree at <rev> (a full
 #                                                    commit id), with no <rev> at main, as a detached head. The tree is reset every time (nothing in it is kept, nothing is ever taken back). A <rev> the repository does not hold: exit 10.
@@ -39,10 +43,24 @@ helper() { # <podman run arguments after the flags: mounts, -e, the image, the c
     -e GIT_CONFIG_KEY_2=core.fsmonitor -e GIT_CONFIG_VALUE_2=false -e GIT_CONFIG_KEY_3=protocol.file.allow -e GIT_CONFIG_VALUE_3=always -e GIT_CONFIG_KEY_4=core.sshCommand -e GIT_CONFIG_VALUE_4=false \
     "$@"
 }
+# inmain <bare> <commit> <main>: the parent of a two-parent merge of main that git merges by itself to the very same tree; fails for any other commit (author and message are never trusted)
+inmain() {
+  local bare=$1 c=$2 m=$3 p t n=0 main=""
+  read -ra p <<<"$(G --git-dir="$bare" rev-list --parents -1 "$c")"
+  [ "${#p[@]}" = 3 ] || return 1
+  for t in "${p[1]}" "${p[2]}"; do
+    if G --git-dir="$bare" merge-base --is-ancestor "$t" "$m"; then n=$((n+1)); main=$t; fi
+  done
+  [ "$n" = 1 ] || return 1
+  # merge-tree prints a tree on a conflict too: only its exit status says the merge is clean
+  t=$(G --git-dir="$bare" merge-tree --write-tree --no-messages "${p[1]}" "${p[2]}" 2>/dev/null) || return 1
+  [ "$t" = "$(G --git-dir="$bare" rev-parse "$c^{tree}")" ] || return 1
+  echo "$main"
+}
 # a helper image that is not on this box is exit 9 (prepare and takeback), said in words before podman is asked to start it: podman would try to pull a localhost image and fail on the network
 needimage() { podman image exists "$1" || { echo "the image $1 is not built on this box" >&2; exit 9; }; }
 mkbare() { [ -d "$1" ] || { mkdir -p "$1"; G init -q --bare -b main "$1"; G --git-dir="$1" config core.hooksPath /dev/null; G --git-dir="$1" config transfer.fsckObjects true; }; }
-cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
+cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|head|unseen|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
 case $cmd in
 init)
   bare=$1; src=${2:-}
@@ -59,15 +77,20 @@ init)
   echo "$bare" ;;
 prepare)
   bare=$1; work=$2; image=$3; branch=$4; needimage "$image"
-  helper -v "$work":/work:rw -v "$bare":/repo:ro -e B="$branch" "$image" sh -c '
+  helper -v "$work":/work:rw -v "$bare":/repo:ro -e B="$branch" -e RO="${5:-}" "$image" sh -c '
     set -e; cd /work
-    if [ ! -e .git ]; then git clone -q --no-hardlinks /repo . 2>/tmp/err || { echo "cannot clone the project repository into /work: $(tr "\n" " " </tmp/err)" >&2; exit 4; }; fi
+    if [ ! -e .git ]; then git clone -q --no-local /repo . 2>/tmp/err || { echo "cannot clone the project repository into /work: $(tr "\n" " " </tmp/err)" >&2; exit 4; }; fi
     git ls-remote --exit-code /repo "refs/heads/$B" >/dev/null 2>/tmp/err && has=1 || { rc=$?; [ "$rc" = 2 ] || { echo "cannot read the project repository: $(tr "\n" " " </tmp/err)" >&2; exit 5; }; has=0; }
+    clean() { [ -z "$(git status --porcelain --untracked-files=no)" ]; }
     if [ "$has" = 1 ]; then
+      old=$(git rev-parse -q --verify "refs/remotes/origin/$B" || :)   # what this clone was last given
       git fetch -q /repo "+refs/heads/$B:refs/remotes/origin/$B"
       if git show-ref -q --verify "refs/heads/$B"; then
         git checkout -q "$B" 2>/dev/null || { echo "CONFLICT $(git status --porcelain | cut -c4- | tr "\n" " ")"; exit 3; }
-        if ! git merge -q --no-edit "origin/$B" >/dev/null 2>&1; then
+        # a read-only run follows the branch, a rewritten one included, unless the clone holds work the branch never had: that stays, and no commit is printed
+        if [ -n "$RO" ] && clean && { git merge-base --is-ancestor HEAD "origin/$B" || git merge-base --is-ancestor HEAD "${old:-origin/$B}"; }; then
+          git reset -q --keep "origin/$B" 2>/dev/null || { echo "CONFLICT $(git status --porcelain | cut -c4- | tr "\n" " ")"; exit 3; }
+        elif ! git merge -q --no-edit "origin/$B" >/dev/null 2>&1; then
           f=$(git diff --name-only --diff-filter=U | tr "\n" " "); [ -n "$f" ] || f=$(git status --porcelain | cut -c4- | tr "\n" " ")
           git merge --abort >/dev/null 2>&1 || true; echo "CONFLICT $f"; exit 3
         fi
@@ -83,9 +106,17 @@ prepare)
       git fetch -q /repo "+refs/heads/main:refs/remotes/origin/main" 2>/tmp/err || { echo "cannot read main of the project repository: $(tr "\n" " " </tmp/err)" >&2; exit 5; }
     else
       [ $? -eq 2 ] || { echo "cannot read main of the project repository: $(tr "\n" " " </tmp/err)" >&2; exit 5; }
+    fi
+    if [ "$has" = 1 ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$B")" ] && { [ -z "$RO" ] || clean; }; then
+      git rev-parse HEAD
     fi' ;;
 takeback)
   bare=$1; work=$2; image=$3; branch=$4; needimage "$image"; out=$(mktemp -d); chmod 777 "$out"; trap 'rm -rf "$out"' EXIT
+  # What the box holds already (the newest commits of main and of the branch, either of which may be missing): the bundle leaves out those the copy has too. A file: too long for one argument.
+  : >"$out/have"
+  for r in main "$branch"; do
+    if G --git-dir="$bare" rev-parse -q --verify "refs/heads/$r^{commit}" >/dev/null; then G --git-dir="$bare" rev-list -n 1000 "refs/heads/$r" >>"$out/have"; fi
+  done
   # The helper first checks that nothing the agent did is left outside the card's branch (exit 7, in words): a take-back that ships only the branch and says nothing about the rest ends
   # "ok" for a run whose work the next agent never sees (slice-5 recheck N1). Only then is the branch bundled.
   helper -v "$work":/in:ro -v "$out":/out:rw -e B="$branch" "$image" sh -c '
@@ -100,7 +131,10 @@ takeback)
       [ "$stray" -eq 0 ] || m="$m $stray commit(s) not on $B (the checkout is on $(git branch --show-current | grep . || echo a detached head))"
       echo "$m" >&2; exit 7
     fi
-    git bundle create /out/x.bundle "refs/heads/$B" >/dev/null 2>/out/err || { echo "cannot bundle $B: $(tr "\n" " " </out/err)" >&2; exit 6; }'
+    git cat-file --batch-check="%(objectname) %(objecttype)" </out/have 2>/dev/null | sed -n "s/^\([0-9a-f]*\) commit\$/^\1/p" >/tmp/not
+    # nothing new is an empty bundle, which git refuses: the last commit goes then, so that the fetch below still makes or checks the branch
+    if [ "$(git rev-list --count "refs/heads/$B" --stdin </tmp/not 2>/dev/null)" = 0 ]; then set -- -1; else set -- --stdin; fi
+    git bundle create /out/x.bundle "refs/heads/$B" "$@" </tmp/not >/dev/null 2>/out/err || { echo "cannot bundle $B: $(tr "\n" " " </out/err)" >&2; exit 6; }'
   G --git-dir="$bare" fetch -q "$out/x.bundle" "refs/heads/$branch:refs/heads/$branch"; echo "$branch" ;;
 update)
   bare=$1; branch=$2
@@ -109,8 +143,7 @@ update)
   if G --git-dir="$bare" merge-base --is-ancestor "$h" "$m"; then exit 0; fi   # nothing beyond main
   # printed: the head, and after it the commit of main that this update brought in, if it did
   if G --git-dir="$bare" merge-base --is-ancestor "$m" "$h"; then
-    b=""   # our own merge at the tip (its push may have failed last time) is still said
-    if [ "$(G --git-dir="$bare" log -1 --format='%ce %s' "$h")" = "paranoia@localhost Merge main into $branch" ]; then b=$(G --git-dir="$bare" rev-parse -q --verify "$h^2") || b=""; fi
+    b=$(inmain "$bare" "$h" "$m") || b=""   # a clean merge of main at the tip (its push may have failed last time) is still said
     echo "$h $b"; exit 0
   fi
   rc=0; out=$(G --git-dir="$bare" merge-tree --write-tree --name-only --no-messages "$h" "$m") || rc=$?
@@ -119,6 +152,23 @@ update)
   c=$(G --git-dir="$bare" -c user.name=agent_orchestrator -c user.email=paranoia@localhost commit-tree "$out" -p "$h" -p "$m" -m "Merge main into $branch")
   G --git-dir="$bare" update-ref "refs/heads/$branch" "$c" "$h"
   echo "$c $m" ;;
+head)
+  bare=$1; branch=$2
+  h=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch^{commit}") || exit 0
+  G --git-dir="$bare" merge-base --is-ancestor "$h" refs/heads/main || echo "$h" ;;
+unseen)
+  bare=$1; h=$2; seen=${3:-}
+  [[ $h =~ ^[0-9a-f]{40}$ ]] && [[ -z $seen || $seen =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit id" >&2; exit 2; }
+  m=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/main^{commit}")
+  say() { G --git-dir="$bare" log --no-walk=unsorted --format='%H%x09%an%x09%s' "$@"; }
+  if [ -n "$seen" ] && G --git-dir="$bare" cat-file -e "$seen^{commit}" 2>/dev/null && G --git-dir="$bare" merge-base --is-ancestor "$seen" "$h"; then
+    list=$(G --git-dir="$bare" rev-list "$h" "^$seen" "^$m")
+    for c in $list; do inmain "$bare" "$c" "$m" >/dev/null || say "$c"; done
+  else
+    # rewritten, reset to something else, or never seen: all of it; a branch reset to an older commit of main still names its head
+    list=$(G --git-dir="$bare" rev-list "$h" "^$m")
+    say ${list:-$h}
+  fi ;;
 has)
   [[ $2 =~ ^[0-9a-f]{7,40}$ ]] || exit 1
   G --git-dir="$1" cat-file -e "$2^{commit}" 2>/dev/null ;;
@@ -127,10 +177,14 @@ snapshot)
   [ -z "$rev" ] || [[ $rev =~ ^[0-9a-f]{7,40}$ ]] || { echo "$rev is not a commit id" >&2; exit 2; }
   helper -v "$work":/work:rw -v "$bare":/repo:ro -e R="$rev" "$image" sh -c '
     set -e; cd /work
-    if [ ! -e .git ]; then git clone -q --no-hardlinks /repo . 2>/tmp/err || { echo "cannot clone the project repository into /work: $(tr "\n" " " </tmp/err)" >&2; exit 4; }; fi
+    if [ ! -e .git ]; then git clone -q --no-local /repo . 2>/tmp/err || { echo "cannot clone the project repository into /work: $(tr "\n" " " </tmp/err)" >&2; exit 4; }; fi
     git fetch -q /repo "+refs/heads/main:refs/remotes/origin/main" 2>/tmp/err || { echo "cannot read main of the project repository: $(tr "\n" " " </tmp/err)" >&2; exit 5; }
     t=${R:-origin/main}
-    git cat-file -e "$t^{commit}" 2>/dev/null || { echo "the project repository does not hold the revision $R" >&2; exit 10; }
+    # the clone holds what a branch or tag reaches; a commit the box has beyond that is fetched by its full id
+    if [ -n "$R" ] && ! git cat-file -e "$t^{commit}" 2>/dev/null; then
+      if f=$(git --git-dir=/repo rev-parse -q --verify "$R^{commit}"); then git fetch -q /repo "$f" 2>/tmp/err || { echo "cannot read $R of the project repository: $(tr "\n" " " </tmp/err)" >&2; exit 5; }; fi
+    fi
+    git cat-file -e "$t^{commit}" 2>/dev/null || { find . -mindepth 1 -delete; echo "the project repository does not hold the revision $R" >&2; exit 10; }
     git checkout -q -f --detach "$t" && git clean -qfdx' ;;
 diff)
   bare=$1; branch=$2

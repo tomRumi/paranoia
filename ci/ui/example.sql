@@ -51,6 +51,19 @@ from ao.cards c join ao.projects p on p.id=c.project_id join ao.runs r on r.card
  (902,'question',null,'Which calendar should the booking page use?','Both work. The first is free, the second sends reminders and costs 5 a month.','["The free one","The one with reminders"]'),
  (903,'failure',null,'DEMO-903 is blocked: the box image is not built','the box image localhost/ao-tools-build:1 is not built on this box','[]')
 ) as x(no,kind,gate,title,body,options) on x.no=c.no where p.slug='demo';
+-- research (PAR-170): DEMO-901's architect asked twice (a flagged answer, so its gate pane warns, and a failed one), DEMO-902's is left open (the app closes it at its start)
+insert into ao.runs(run_key,kind,agent_id,status,mode,agent_version_id,env_version_id,image_digest,harness_version_id,provider_id,model,effort,container_name,project_id,card_id,node_id,stage_key,started_at,ended_at)
+select 'ui-asker:p1:'||r.run_key,'step',a.id,'ok','ro',a.current_version_id,r.env_version_id,r.image_digest,r.harness_version_id,r.provider_id,r.model,r.effort,'ui-asker-'||r.run_key,r.project_id,r.card_id,'n3','refinement',now()-interval '50 minutes',now()-interval '40 minutes'
+from ao.runs r, ao.agents a where a.name='architect' and r.run_key in ('ui-run-901','ui-run-902');
+insert into ao.card_research(card_id,run_id,question,state,answer,screen_outcome,screen_score,why,closed_at)
+select r.card_id,r.id,x.question,x.state,x.answer,x.outcome,x.score,x.why,case when x.state in ('answered','failed') then now()-interval '45 minutes' end
+from ao.runs r join (values
+ ('ui-asker:p1:ui-run-901',1,'Does the form plugin the site uses still get security fixes, and which version is the last one?','answered','Yes. The last version is **4.2**, released this month.
+
+- Source: https://example.org/plugin/changelog/with/a/very/long/path/that/never/breaks/because/it/has/no/spaces/at/all','flagged',0.97::float8,null),
+ ('ui-asker:p1:ui-run-901',2,'Is there a European service that sends the answer mails?','failed',null,null,null,'the researcher''s run R-12 ended failed: the provider did not answer'),
+ ('ui-asker:p1:ui-run-902',1,'Do both calendars send reminders by text message?','running',null,null,null,null)
+) as x(run_key,n,question,state,answer,outcome,score,why) on x.run_key=r.run_key order by r.id,x.n;
 -- Chat sessions with the engineer: two open ones, one of them named at length, one that ended, and one a schedule made. The run of the done card DEMO-904 is one whose session was deleted.
 insert into ao.schedules(name,prompt,spec,next_run_at,created_by) select 'Weekly updates','Check for updates.','daily at 06:00', now()+interval '300 days', id from ao.actors where name='uitest';
 insert into ao.chats(agent_id,title,created_by,schedule_id,created_at,ended_at,ended_why,ended_by)
@@ -85,3 +98,37 @@ select chat_id,'agent','Add it on the Models page:
 - press *Save*
 
 Open [the Models page](/integrations/providers), or read [the provider''s own guide](https://example.org/guide). A long address wraps: https://example.org/a/very/long/path/that/has/no/spaces/at/all/and/keeps/going/and/going/further/than/the/pane/is/wide',id,created_by from q;
+
+-- a session with the architect about the project demo (PAR-110, t_access.js): one server allowed, one request with no login waiting, one SSH request
+insert into ao.mcp_servers(name,transport,url,ro_strategy) values ('demo_tracker','http','https://tracker.example.org/mcp','gateway_allowlist'),('demo_shop','http','https://shop.example.org/mcp','gateway_allowlist'),('demo_box','http','builtin://ssh','no_writes');
+insert into ao.project_targets(project_id,name,may_change,tool_server_id) select p.id,'live-shop',false,s.id from ao.projects p, ao.mcp_servers s where p.slug='demo' and s.name='demo_shop';
+with c as (insert into ao.chats(agent_id,created_by,project_id) select a.id,u.id,p.id from ao.agents a, ao.actors u, ao.projects p where a.name='architect' and u.name='uitest' and p.slug='demo' returning id,created_by),
+     m as (insert into ao.messages(chat_id,role,body,created_by) select id,'user','Which orders of last week are still open?',created_by from c returning id,chat_id),
+     x as (insert into ao.session_access(chat_id,server_id,ssh_user,ssh_host,reason,state,fingerprint)
+       select c.id,s.id,v.u,v.h,v.why,v.state,v.fp from c, (values ('demo_tracker','','','To read the open tickets about the orders.','allowed',''),
+         ('demo_shop','','','To list the orders of last week that are not yet shipped.','requested',''),
+         ('demo_box','deploy','box.example.org:22','To read the log of the nightly order export.','requested','SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG')) as v(server,u,h,why,state,fp) join ao.mcp_servers s on s.name=v.server returning id)
+insert into ao.messages(chat_id,role,body,created_by) select c.id,'system','Access: allowed demo_tracker for this session.',c.created_by from c;
+-- a tool server whose last check failed: its row offers fix buttons, so it is not a link (PAR-109)
+update ao.mcp_servers set last_check_at=now(), last_check_ok=false, last_check_text='connection refused', last_check_class='unreachable', last_check_detail='dial tcp 127.0.0.1:8311: connect: connection refused' where name='deputy_tools';
+-- an answered session with the engineer whose newest message is marked and longer than a line, for the Chat page (t_chatline.js).
+with c as (insert into ao.chats(agent_id,created_by) select a.id,u.id from ao.agents a, ao.actors u where a.name='engineer' and u.name='uitest' returning id,created_by),
+     q as (insert into ao.messages(chat_id,role,body,created_by) select id,'user','What does a long talk cost?',created_by from c returning id,chat_id,created_by)
+insert into ao.messages(chat_id,role,body,reply_to,created_by)
+select chat_id,'agent','Each reply starts a new **run**, but not a new **conversation**. What was said before is read again from the thread, so a long talk costs more with every message, and a new session starts clean.',id,created_by from q;
+-- The overview's box about who starts cards, both kinds (PAR-136): check lets the deputy-owner start them (its one Build place is taken), demo leaves it to the owner.
+with d as (select p.id pid, w.current_version_id wfv from ao.projects p join ao.workflows w on w.id=p.workflow_id where p.slug='check'),
+     o as (select id from ao.actors where name='uitest')
+insert into ao.cards(project_id,no,title,body_md,priority,stage_key,backlog_list,workflow_version_id,state,created_by,placement_seq,run_position)
+select d.pid, x.no, x.title, '', 'normal', x.stage, 'qualified', d.wfv, x.state, (select id from o), 1, x.pos
+from d, (values (901,'Show the opening hours on the front page','build','waiting_owner',1),(902,'A visitor finds the address without scrolling, on a phone and on a desktop','backlog','idle',2),
+ (903,'Remove the page about last year''s fair','backlog','idle',3),(904,'Answer form messages within a day','backlog','idle',null)) as x(no,title,stage,state,pos);
+insert into ao.card_criteria(card,id,ordinal,text) select c.id,'A1',1,'The page shows it' from ao.cards c join ao.projects p on p.id=c.project_id where p.slug='check';
+update ao.cards c set run_position=c.no from ao.projects p where p.id=c.project_id and p.slug='demo' and c.no in (1,2);
+insert into ao.history(actor_id,kind,action,project_id,card_id,summary) select a.id,'card','card.moved',c.project_id,c.id,x.what
+from ao.cards c join ao.projects p on p.id=c.project_id and p.slug='check', ao.actors a, (values (901,'moved from Backlog to Refinement: the next card of the owner''s order'),(901,'ran the step again: the box image was missing and is built now')) as x(no,what)
+where a.name='deputy-owner' and c.no=x.no;
+-- tags on the demo cards (PAR-191): more names than the board's row shows, so it has its "more"
+insert into ao.tags(project_id,name,colour) select p.id,n.name,n.c from ao.projects p, (values ('UI',1),('Text',2),('Blog',3),('Shop',4),('DB',5),('Hosting',6),('Forms',7),('Search',8),('A rather long tag name',1)) as n(name,c) where p.slug='demo';
+insert into ao.card_tags(card_id,tag_id,project_id) select c.id,t.id,c.project_id from ao.cards c join ao.tags t on t.project_id=c.project_id
+ where (c.no=901 and t.name in ('UI','Forms','Shop','Text')) or (c.no=902 and t.name in ('UI','Blog','Search','A rather long tag name')) or (c.no=903 and t.name in ('DB','Hosting')) or (c.no=904 and t.name='UI');

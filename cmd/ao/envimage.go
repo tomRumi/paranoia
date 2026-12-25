@@ -17,6 +17,11 @@ import (
 // (`ao box-images build`), so its digest is known only here: podman reports it as the first RepoDigest. A version is immutable, so a different image is a NEW version (everything else
 // copied); the same digest again changes nothing. Runs in flight keep the version they started with.
 func envImageCmd(ctx context.Context, env, image string) int {
+	return pinEnvImage(ctx, env, image, false)
+}
+
+// pinEnvImage is env-image; release is the record step's move of the system environment, which leaves an image the owner chose and writes its own note.
+func pinEnvImage(ctx context.Context, env, image string, release bool) int {
 	info, err := envimage.Resolve(ctx, os.Getenv("PODMAN"), image)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "env-image:", err)
@@ -55,6 +60,17 @@ func envImageCmd(ctx context.Context, env, image string) int {
 			checkImage(ctx, imageChecker(db), "env-image", ref, digest) // pinned before images were checked
 		}
 		return 0
+	}
+	if release { // asked again under the lock: a save since the record step looked wins
+		name, owned, err := store.SystemEnvImage(ctx, tx, image)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "env-image:", err)
+			return 1
+		}
+		if name != env || !owned {
+			return 0
+		}
+		ch.Note = store.ReleaseImageNote
 	}
 	var sys int64
 	tx.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='system'`).Scan(&sys)

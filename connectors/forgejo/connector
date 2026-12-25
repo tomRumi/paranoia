@@ -443,6 +443,11 @@ def merge(cfg, req):
     if pr.get("merged"):  # merged before this call, by anyone (the owner's merge of a fence request in Forgejo included)
         return {"result": "merged", "already": True, "url": pr["html_url"], "sha": pr.get("merge_commit_sha") or "", "ci": ci, "detail": "already merged",
                 "branch_deleted": drop_branch(cfg, br, pr["number"], merged_head(cfg, pr["number"]))}
+    want = str(req.get("sha") or "")
+    if not want:
+        fail('merge needs "sha", the commit that was reviewed and tested; nothing was merged')
+    if ci["sha"] != want:
+        return {"result": "head_moved", "url": pr["html_url"], "ci": ci, "detail": "not merged: the branch is at %s, not at %s" % (ci["sha"][:12], want[:12])}
     if ci["state"] not in ("success", "none"):  # none: the project and the base branch require no CI, so there is nothing to wait for
         return {"result": "ci_not_green", "url": pr["html_url"], "ci": ci, "detail": "not merged: the CI of %s is %s: %s" % (ci["sha"][:12], ci["state"], ci["detail"])}
     # the merge removes the head branch itself (Forgejo's delete_branch_after_merge): what a card made is gone when it is Done

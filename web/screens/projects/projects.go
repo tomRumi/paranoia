@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"embed"
 	"html/template"
+	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	deputyruns "agent_orchestrator/pkg/deputy/runs"
 	"agent_orchestrator/pkg/provision"
 	envsvc "agent_orchestrator/pkg/service/environment"
 	svc "agent_orchestrator/pkg/service/integrations"
@@ -38,6 +41,8 @@ type Deps struct {
 	Env *envsvc.Service
 	// Targets serves the project's Targets tab; nil: the tab is not registered.
 	Targets *svc.Targets
+	// Runs is the deputy-owner running a project from card to card; nil: the overview has no box about it.
+	Runs *deputyruns.Runs
 }
 
 type S struct {
@@ -58,6 +63,9 @@ func Register(d Deps) *S {
 	m.HandleFunc("POST /projects/{slug}/archive", a(false, s.lifecycle("archive")))
 	m.HandleFunc("POST /projects/{slug}/unarchive", a(false, s.lifecycle("unarchive")))
 	m.HandleFunc("POST /projects/{slug}/delete", a(false, s.lifecycle("delete")))
+	if d.Runs != nil {
+		m.HandleFunc("POST /projects/{slug}/run", a(false, s.runSave))
+	}
 	if d.Targets != nil {
 		m.HandleFunc("GET /projects/{slug}/targets", a(true, s.targetsPage))
 		m.HandleFunc("POST /projects/{slug}/targets", a(false, s.targetAdd))
@@ -154,14 +162,33 @@ func (s *S) showProject(w http.ResponseWriter, r *http.Request, u *core.User, st
 		}
 	}
 	agents, _ := wfbind.OfProject(ctx, s.DB, slug)
+	lacks, lacksErr := []provision.Fix(nil), error(nil)
+	if s.Prov != nil && !h.Archived {
+		lacks, lacksErr = s.Prov.ProjectLacks(ctx, slug)
+	}
+	if incomplete { // Retry makes the tokens too: its button is the one to name
+		lacks = slices.DeleteFunc(lacks, func(l provision.Fix) bool { return l.Button })
+	}
+	lacking := lacksErr != nil
+	for _, l := range lacks {
+		lacking = lacking || l.Button
+	}
 	gaps := s.gapsFor(ctx, slug) // a project whose memory or vault folder is not made is in it (envsvc ProjectFixes): not ready, whatever the workflow says
-	data := map[string]any{"Gaps": gaps, "Primary": primaryOf(slug, gaps), "Agents": agents, "Slug": slug, "Prefix": h.Prefix, "Kind": h.Kind, "Workflow": h.Workflow, "WorkflowFrom": h.From, "TemplateNewer": h.Newer, "Steps": steps, "Incomplete": incomplete,
+	data := map[string]any{"Gaps": gaps, "Primary": primaryOf(slug, gaps), "Agents": agents, "Slug": slug, "Prefix": h.Prefix, "Kind": h.Kind, "Workflow": h.Workflow, "WorkflowFrom": h.From, "TemplateNewer": h.Newer, "Steps": steps, "Incomplete": incomplete, "Lacks": lacks, "Lacking": lacking,
 		"Retried": r.URL.Query().Get("retried"), "Available": s.Prov != nil, "HasTargets": s.Targets != nil,
 		"Archived": h.Archived, "OffReady": !h.Active && !h.Archived && h.Kind != "system" && len(gaps) == 0, "System": h.Kind == "system", "Life": r.URL.Query().Get("life"), "Purge": purge, "Repo": h.Repo}
 	if u.CanDecide() { // the secrets are the owner's: a member sees no names
 		sd := s.secretsData(ctx, slug)
 		for k, v := range sd {
 			data[k] = v
+		}
+	}
+	if s.Runs != nil && h.Kind != "system" && !h.Archived {
+		box, err := s.runBox(ctx, h.ID, slug)
+		if err != nil {
+			log.Printf("projects: the run of %s: %v", slug, err)
+		} else {
+			data["Run"] = box
 		}
 	}
 	for k, v := range extra {
@@ -199,14 +226,29 @@ func (s *S) switchOn(w http.ResponseWriter, r *http.Request, u *core.User) {
 }
 
 func (s *S) retry(w http.ResponseWriter, r *http.Request, u *core.User) {
-	if !u.CanDecide() || s.Prov == nil {
-		http.Error(w, "Only the owner can retry, on an instance with a broker.", http.StatusForbidden)
+	if !u.CanDecide() || !core.SameOrigin(r) || s.Prov == nil {
+		http.Error(w, "Only the owner can retry, from this site, on an instance with a broker.", http.StatusForbidden)
 		return
 	}
 	slug := r.PathValue("slug")
-	failed := s.Prov.Project(r.Context(), slug)
+	// The creation steps are run only where one is not done: running them records them anew, and a failed one stops every run of the project (pkg/ready projectComplete).
+	var id int64
+	if err := s.DB.QueryRow(r.Context(), `SELECT id FROM ao.projects WHERE slug=$1`, slug).Scan(&id); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	incomplete, err := store.ProjectIncomplete(r.Context(), s.DB, id)
+	if err != nil {
+		http.Error(w, "database is not answering", http.StatusServiceUnavailable)
+		return
+	}
+	var failed []string
+	if incomplete {
+		failed = s.Prov.Project(r.Context(), slug)
+	}
+	err = s.Prov.Complete(r.Context()) // the notebooks and tokens its agents lack
 	n := "done"
-	if len(failed) > 0 {
+	if len(failed) > 0 || err != nil {
 		n = "failed"
 	}
 	http.Redirect(w, r, "/projects/"+slug+"?retried="+n, http.StatusSeeOther)
@@ -226,7 +268,9 @@ func (s *S) lifecycle(what string) func(http.ResponseWriter, *http.Request, *cor
 		case "archive":
 			err = provision.Archive(r.Context(), s.DB, slug, u.ID)
 		case "unarchive":
-			err = provision.Unarchive(r.Context(), s.DB, slug, u.ID)
+			if err = provision.Unarchive(r.Context(), s.DB, slug, u.ID); err == nil && s.Prov != nil {
+				s.Prov.AfterSave(r.Context()) // agents made while it was archived
+			}
 		case "delete":
 			r.ParseForm()
 			var gone provision.Purged

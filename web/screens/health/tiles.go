@@ -1,6 +1,7 @@
 package health
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,7 +85,7 @@ func (c *probeCache) get(ctx context.Context, svcs []Service) ([]svcState, time.
 func oneLine(s string) string {
 	s, _, _ = strings.Cut(s, "\n")
 	if len(s) > 160 {
-		s = s[:160] + "…"
+		s = cut.At(s, 160) + "…"
 	}
 	return s
 }

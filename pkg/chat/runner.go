@@ -23,7 +23,9 @@ import (
 
 	"agent_orchestrator/pkg/agentfs"
 	"agent_orchestrator/pkg/blockfix"
+	"agent_orchestrator/pkg/boximages"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/progress"
 	"agent_orchestrator/pkg/store"
 )
@@ -111,21 +113,9 @@ func (r *Runner) Insert(ctx context.Context, t Turn, link ...func(pgx.Tx, int64)
 	if err != nil {
 		return 0, false, err
 	}
-	var evID int64
-	var digest *string
-	if err := r.DB.QueryRow(ctx, `SELECT ev.id, ev.image_digest FROM ao.envs e JOIN ao.env_versions ev ON ev.id=e.current_version_id WHERE e.id=$1`, envID).Scan(&evID, &digest); err != nil {
-		return 0, false, fmt.Errorf("the environment of this run has no saved version")
-	}
-	if digest == nil || *digest == "" {
-		return 0, false, fmt.Errorf("the environment's image has no recorded digest; a run refuses without one (ao admin env-image)")
-	}
-	var hvID int64
-	var ok *time.Time
-	if err := r.DB.QueryRow(ctx, `SELECT id, contract_ok_at FROM ao.harness_versions WHERE name=$1 AND is_current`, harness).Scan(&hvID, &ok); err != nil {
-		return 0, false, fmt.Errorf("the harness %s is not installed", harness)
-	}
-	if ok == nil {
-		return 0, false, fmt.Errorf("the harness %s has not passed the contract test; agents cannot use it yet", harness)
+	evID, digest, hvID, err := r.pins(ctx, envID, harness)
+	if err != nil {
+		return 0, false, err
 	}
 	var chat any
 	if t.ChatID != 0 {
@@ -138,13 +128,15 @@ func (r *Runner) Insert(ctx context.Context, t Turn, link ...func(pgx.Tx, int64)
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	// the goals a turn works for are pinned like a card run's (pkg/engine/run.go): its project's, else the system project's, the same rule as its environment (Env); goals cleared on the page pin nothing, so readiness refuses
 	tag, err := tx.Exec(ctx, `INSERT INTO ao.runs(run_key, kind, chat_id, agent_id, phase, status, mode, agent_version_id, common_version_id, env_version_id, image_digest, harness_version_id,
-			provider_id, model, effort, container_name, slot_pool, project_id, goals_version_id, attended)
+			provider_id, model, effort, container_name, slot_pool, project_id, goals_version_id, attended, project_instr_ver_id)
 		VALUES ($1,$2,$3,$4,'work','starting',$5,$6,(SELECT id FROM ao.instruction_versions WHERE project_id IS NULL ORDER BY version DESC LIMIT 1),$7,$8,$9,$10,$11,$12,$13,'chat',NULLIF($14::bigint,0),
 			(SELECT g.id FROM ao.goals_versions g JOIN ao.projects p ON p.id=g.project_id WHERE p.id=coalesce(NULLIF($14::bigint,0),(SELECT id FROM ao.projects WHERE kind='system'))
 				AND btrim(p.goals)<>'' ORDER BY g.version DESC LIMIT 1),
-			-- attended: a chat turn a person typed (its chat has no schedule): the one fact that opens its egress and holds its writes (migration 0744)
-			$2::text='chat' AND $3::bigint IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=$3::bigint AND ch.schedule_id IS NOT NULL))
-		ON CONFLICT (run_key) DO NOTHING`, t.RunKey, t.Kind, chat, agentID, t.Mode, avID, evID, *digest, hvID, provID, model, effort, ContainerName(t.RunKey), t.Project)
+			-- attended: a chat turn a person typed (its chat has no schedule and is not the deputy-owner's own for a project): the one fact that opens its egress and holds its writes (migration 0744)
+			$2::text='chat' AND $3::bigint IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=$3::bigint AND (ch.schedule_id IS NOT NULL OR ch.runs_project_id IS NOT NULL)),
+			-- a session about a project works by that project's instructions too
+			CASE WHEN $2::text='chat' THEN (SELECT id FROM ao.instruction_versions WHERE project_id=NULLIF($14::bigint,0) ORDER BY version DESC LIMIT 1) END)
+		ON CONFLICT (run_key) DO NOTHING`, t.RunKey, t.Kind, chat, agentID, t.Mode, avID, evID, digest, hvID, provID, model, effort, ContainerName(t.RunKey), t.Project)
 	if err != nil {
 		return 0, false, err
 	}
@@ -165,13 +157,40 @@ func (r *Runner) Insert(ctx context.Context, t Turn, link ...func(pgx.Tx, int64)
 	return id, fresh, nil
 }
 
+// pins is what a chat run is pinned to beside its agent: the environment's version with its image digest, and the harness. It refuses in words what a run cannot start without.
+func (r *Runner) pins(ctx context.Context, envID int64, harness string) (evID int64, digest string, hvID int64, err error) {
+	var dig *string
+	var ref string
+	if err := r.DB.QueryRow(ctx, `SELECT ev.id, ev.image_digest, ev.image_ref FROM ao.envs e JOIN ao.env_versions ev ON ev.id=e.current_version_id WHERE e.id=$1`, envID).Scan(&evID, &dig, &ref); err != nil {
+		return 0, "", 0, fmt.Errorf("the environment of this run has no saved version")
+	}
+	if dig == nil || *dig == "" {
+		if boximages.Has(ref) {
+			return 0, "", 0, fmt.Errorf("the image %s is not built on this machine; open the Health page and press Build under Box images, then send the message again", ref)
+		}
+		return 0, "", 0, fmt.Errorf("the environment's image has no recorded digest; a run refuses without one (ao admin env-image)")
+	}
+	var ok *time.Time
+	if err := r.DB.QueryRow(ctx, `SELECT id, contract_ok_at FROM ao.harness_versions WHERE name=$1 AND is_current`, harness).Scan(&hvID, &ok); err != nil {
+		return 0, "", 0, fmt.Errorf("the harness %s is not installed", harness)
+	}
+	if ok == nil {
+		return 0, "", 0, fmt.Errorf("the harness %s has not passed the contract test; agents cannot use it yet", harness)
+	}
+	return evID, *dig, hvID, nil
+}
+
 // ChatMode is the one rule for the mode of a chat run: read-only when the system project's environment version holds a tool credential that is not marked in_ro (that secret is
 // for rw runs only, and a chat has no card or reviewer between the owner's words and the agent's tools); otherwise rw, which the deputy's write-class tools (file_proposal,
-// comment_on_card) need. Every chat runs in that one environment (design fn-projenv 7), whichever agent it is with. The second value is the reason, in words.
-func (r *Runner) ChatMode(ctx context.Context) (mode, why string, err error) {
-	envID, err := r.Env(ctx, Turn{Kind: "chat"})
+// comment_on_card) need. A chat runs in that one environment (design fn-projenv 7), whichever agent it is with; a session about a project (project not 0) runs in the project's, where the
+// secret files meant for rw runs only are left out (environment.Compose), so it is rw. The second value is the reason, in words.
+func (r *Runner) ChatMode(ctx context.Context, project int64) (mode, why string, err error) {
+	envID, err := r.Env(ctx, Turn{Kind: "chat", Project: project})
 	if err != nil {
 		return "", "", err
+	}
+	if project != 0 {
+		return "rw", "read-write; secret files meant only for read-write runs are left out of a session about a project.", nil
 	}
 	var rwOnly bool
 	if err := r.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jsonb_array_elements(ev.secrets) s WHERE NOT coalesce((s->>'in_ro')::boolean, false))
@@ -326,6 +345,12 @@ func (r *Runner) start(ctx, sctx context.Context, runID int64, sp contract.WakeS
 	if sp, err = r.L.Prepare(sctx, sp); err != nil {
 		return false, err
 	}
+	if sp.Notice != "" { // one line for the run, however often it is prepared; run_id keeps it from being read as the owner's decision, no reply_to from being read as the answer
+		if _, err := r.DB.Exec(sctx, `INSERT INTO ao.messages(chat_id, role, body, run_id, created_by) SELECT m.chat_id, 'system', $2::text, $1::bigint, ch.agent_id FROM ao.messages m JOIN ao.chats ch ON ch.id=m.chat_id
+			WHERE m.run_id=$1 AND m.role='user' AND NOT EXISTS (SELECT 1 FROM ao.messages WHERE run_id=$1 AND role='system' AND body=$2)`, runID, sp.Notice); err != nil {
+			log.Printf("chat: the notice of run %d was not stored: %v", runID, err)
+		}
+	}
 	if r.Ready != nil {
 		if err := r.Ready(sctx, sp); err != nil {
 			return false, err
@@ -341,7 +366,13 @@ func (r *Runner) start(ctx, sctx context.Context, runID int64, sp contract.WakeS
 // exitWords is how a run whose container ended counts: ok for exit 0, else failed with the reason in words (a model the provider does not know is named).
 func (r *Runner) exitWords(ctx context.Context, runID int64, st contract.ContainerState) (status, reason string) {
 	if st.ExitCode == 0 {
+		hold.Passed(ctx, r.DB, runID) // a turn the model answered ends a hold without a time
 		return "ok", ""
+	}
+	if st.ExitCode == 12 {
+		if words := r.holdWords(ctx, runID, st.Report); words != "" {
+			return "failed", words
+		}
 	}
 	var provider, model string
 	if st.ExitCode == 13 && blockfix.SaidUnknownModel(st.Report) &&
@@ -349,6 +380,28 @@ func (r *Runner) exitWords(ctx context.Context, runID int64, st contract.Contain
 		return "failed", blockfix.UnknownModel(provider, model)
 	}
 	return "failed", fmt.Sprintf("the harness exited with code %d", st.ExitCode)
+}
+
+// holdWords holds the provider of a turn that ended on its limit (pkg/hold), as a card's run does, and says so; "" when the report names no limit or it could not be kept.
+func (r *Runner) holdWords(ctx context.Context, runID int64, report []byte) (words string) {
+	l := hold.FromReport(report)
+	if l == nil {
+		return ""
+	}
+	err := pgx.BeginFunc(context.WithoutCancel(ctx), r.DB, func(tx pgx.Tx) error {
+		var provider int64
+		if err := tx.QueryRow(ctx, `SELECT provider_id FROM ao.runs WHERE id=$1`, runID).Scan(&provider); err != nil {
+			return err
+		}
+		now := time.Now()
+		s, err := hold.Set(ctx, tx, provider, *l, hold.Backoff(ctx, tx), now)
+		words = s.Words(now)
+		return err
+	})
+	if err != nil {
+		return ""
+	}
+	return words
 }
 
 // end writes the run's end once (only a live row is ended), reads the answer from its outbox, and removes the container.

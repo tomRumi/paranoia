@@ -95,3 +95,45 @@ func TestTheCleanupFollowsTheDatabase(t *testing.T) {
 		t.Error("the run directory of a deleted card must be in trash, with its outbox, and not in runs/")
 	}
 }
+
+// PAR-135 A3, A4: the sweep at a Done card takes the .git directories of a merged card's workspaces in trash, a check's too; a workspace not taken back stays where it is, whole.
+func TestTheSweepTakesTheGitDirectoriesOfAMergedCard(t *testing.T) {
+	ctx, pool := seeded(t, "rw", 971)
+	root := t.TempDir()
+	var uid string
+	pool.QueryRow(ctx, `SELECT c.uid::text FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id WHERE r.run_key='k-rw'`).Scan(&uid)
+	held, ws, check := launcher.WorkspaceName(uid, "engineer"), launcher.WorkspaceName(uid, "reviewer"), "ws-check-"+uid+"-deputy"
+	tree(t, root, held+"/work/.git/HEAD", ws+"/work/.git/HEAD", ws+"/state/notes.md", check+"/work/.git/HEAD")
+	for _, q := range []string{
+		`UPDATE ao.runs SET status='ok', started_at=now()-interval '3 hours', ended_at=now()-interval '2 hours' WHERE run_key='k-rw'`,
+		`INSERT INTO ao.effects(card_id, key, kind, policy, status, output, ended_at) SELECT card_id, 'p971', 'publish', 'verify_first', 'done', '{"sha":"abc"}', now()-interval '1 hour' FROM ao.runs WHERE run_key='k-rw'`,
+		`UPDATE ao.cards SET state='done' WHERE uid='` + uid + `'`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &cleaner{pool: pool, runDir: root}
+	lines, err := c.card(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !present(root, held+"/work/.git/HEAD") {
+		t.Errorf("work that was not taken back lost its .git: %v", lines)
+	}
+	more, err := c.dirs(ctx, time.Minute, false, "") // a check's workspace goes with the full sweep
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines = append(lines, more...)
+	day := "trash/" + time.Now().UTC().Format("2006-01-02") + "/"
+	for _, p := range []string{ws, check} {
+		m, _ := filepath.Glob(filepath.Join(root, day, p+"*", "work"))
+		if len(m) != 1 || present(m[0], ".git") {
+			t.Errorf("%s: want it in trash without .git, got %v (%v)", p, m, lines)
+		}
+	}
+	if m, _ := filepath.Glob(filepath.Join(root, day, ws+"*", "state", "notes.md")); len(m) != 1 {
+		t.Errorf("the notes are gone: %v", lines)
+	}
+}

@@ -21,31 +21,36 @@ ALTER ROLE ao_query NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NO
 REVOKE ALL ON ALL TABLES IN SCHEMA ao FROM ao_query;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA ao FROM ao_query;
 GRANT USAGE ON SCHEMA ao TO ao_query;
-GRANT SELECT ON ao.actors, ao.agent_sessions, ao.agent_versions, ao.agents, ao.artifacts, ao.card_criteria, ao.cards, ao.chats, ao.code_hosts, ao.commands, ao.decisions,
+GRANT SELECT ON ao.actors, ao.agent_sessions, ao.agent_versions, ao.agents, ao.artifacts, ao.build_bases, ao.build_cache, ao.card_criteria, ao.card_scratch, ao.card_tags, ao.cards, ao.chats, ao.code_hosts, ao.commands, ao.decisions, ao.deputy_wakes,
   ao.deputy_check_latest, ao.deputy_checks, ao.effects, ao.egress_cursor, ao.egress_gaps, ao.egress_hosts, ao.egress_refusals, ao.env_slots_0701, ao.env_versions, ao.envs,
   ao.evidence, ao.evidence_files, ao.goals_versions, ao.harness_versions, ao.history, ao.image_checks, ao.inbox_items, ao.instruction_versions, ao.log_lines, ao.mcp_tools,
-  ao.message_attachments, ao.messages, ao.project_image_builds, ao.project_image_versions, ao.project_provision, ao.project_targets, ao.projects, ao.proposals, ao.provider_models, ao.providers, ao.research_scratch, ao.run_memory,
-  ao.run_networks, ao.schedules, ao.schema_version, ao.settings, ao.skill_sources, ao.tool_calls, ao.workflow_bound_0704, ao.workflow_copy_0704, ao.workflow_versions, ao.workflows TO ao_query;
+  ao.message_attachments, ao.messages, ao.project_image_builds, ao.project_image_versions, ao.project_provision, ao.project_runs, ao.project_targets, ao.projects, ao.proposals, ao.provider_models, ao.providers, ao.research_scratch, ao.run_memory,
+  ao.run_networks, ao.schedules, ao.schema_version, ao.settings, ao.skill_sources, ao.tags, ao.tool_calls, ao.workflow_bound_0704, ao.workflow_copy_0704, ao.workflow_versions, ao.workflows TO ao_query;
 GRANT SELECT (id, login, display_name, role, notify, disabled_at) ON ao.users TO ao_query;
-GRANT SELECT (id, name, last_used_at, last_used_by, connector_only, kind, label, created_by, removed_at) ON ao.secret_refs TO ao_query;
+GRANT SELECT (id, name, last_used_at, last_used_by, connector_only, kind, label, created_by, removed_at, session_chat) ON ao.secret_refs TO ao_query;
+-- not pin: it holds the server's address, which mcp_servers.url keeps closed
+GRANT SELECT (id, chat_id, server_id, ssh_user, ssh_host, reason, state, run_id, requested_at, decided_by, decided_at, closed_at, scheme, cred_ref_id, user_ref_id, known_hosts, fingerprint,
+  confirmed_research) ON ao.session_access TO ao_query;
 GRANT SELECT (id, key, episode, cause, text, opened_at, resolved_at, resolved_by, resolve_note, acked_by, acked_at, pushed_at, attempts, next_try_at, push_error, project_id) ON ao.alerts TO ao_query;
 GRANT SELECT (id, name, transport, rw_secret_ref_id, ro_secret_ref_id, ro_strategy, require_tools, last_check_at, last_check_ok, last_check_text, auth_scheme, user_secret_ref_id, probe,
   tools, all_runs, keeps, note, written_by, agent_id, project_id, last_check_class, last_check_detail, removed_at) ON ao.mcp_servers TO ao_query;
 GRANT SELECT (id, run_key, kind, project_id, card_id, chat_id, session_id, agent_id, node_id, stage_key, attempt, phase, status, fail_tag, reason, mode, agent_version_id,
   common_version_id, project_instr_ver_id, workflow_version_id, env_version_id, image_digest, harness_version_id, skills_commit, provider_id, model, effort, container_name,
   network_name, subnet_octet, slot_pool, socket_dir, exit_code, stop_reason, cancel_requested_at, log_offset, model_calls, input_tokens, output_tokens, cache_tokens, turns, result,
-  created_at, started_at, ended_at, role_hashes, goals_version_id, work_back_at, recall_status, recall_md, resolved_models, skill_commits, plan, received, research_marked, open_egress, log_deleted_at) ON ao.runs TO ao_query;
+  created_at, started_at, ended_at, role_hashes, goals_version_id, work_back_at, recall_status, recall_md, resolved_models, skill_commits, plan, received, research_marked, open_egress, writes_held, research_suspect, log_deleted_at, cache_base_id) ON ao.runs TO ao_query;
+-- a card's research: which question of which run, and how it went; never its text, which comes from the open web (PAR-170)
+GRANT SELECT (id, card_id, run_id, research_run_id, state, screen_outcome, screen_score, created_at, closed_at, given_run_id) ON ao.card_research TO ao_query;
 
 -- Research text is not readable by ao_query (slice 10C): research() and the late-answer note, which both research-mark the deputy-owner's turn, are the only ways it reaches the
 -- deputy-owner. Rows, not columns, carry it, so it is closed by row-level security: a permissive policy keeps every row for every other role (the app, the broker, the export), and a
 -- restrictive one, for ao_query only, leaves out
 --   ao.messages   a research line (question or answer, with research_answer), and every line of a run that had open egress (the researcher's answers in a chat with it);
 --   ao.log_lines  and ao.tool_calls: the rows of such a run.
--- The key is the run's own open_egress (set when the walls let the run out), not its agent version's switches: an edit of the agent's reach after the run must not make what it read on
+-- The key is the run's own open_egress (set when the walls let the run out) or writes_held (a turn of a session about a project, held like one), not its agent version's switches: an edit of the agent's reach after the run must not make what it read on
 -- the open web readable. An attended chat turn let out on the open web counts too: its text may carry web text. The runs themselves (their metadata) stay readable. The table owner
 -- (ao_owner, the migrations) is not subject to the policies; pg_dump runs as postgres, which bypasses them.
 CREATE OR REPLACE FUNCTION ao.web_text_run(run bigint) RETURNS boolean LANGUAGE sql STABLE SET search_path = ao, pg_catalog AS $f$
-  SELECT EXISTS (SELECT 1 FROM ao.runs r WHERE r.id = run AND r.open_egress)
+  SELECT EXISTS (SELECT 1 FROM ao.runs r WHERE r.id = run AND (r.open_egress OR r.writes_held))
 $f$;
 REVOKE ALL ON FUNCTION ao.web_text_run(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ao.web_text_run(bigint) TO ao_query;

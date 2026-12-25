@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"time"
 )
 
 // The kinds of environment (ao.envs.kind): the template a new project copies, and a project's own.
@@ -62,6 +63,18 @@ type Current struct {
 	Extra       []int64 // every run of the project also gets these tool servers
 	Slots       map[string]SlotAnswer
 	Skills      []string // qualified skill names
+	// The shared build cache (PAR-180): the folders below /state that runs get layered over one base, and the command Paranoia fills the base with. Both or neither.
+	CacheFolders []string
+	CacheCommand string
+	Cache        CacheState // what the box holds of that cache now; no part of a version
+}
+
+// CacheState is the line under the cache's fields: the published base, what the agents' own layers take, and why there is no newer one.
+type CacheState struct {
+	Commit             string // "" : no base
+	BuiltAt            time.Time
+	Bytes, LayersBytes int64
+	Note, Failed       string // why no fill starts; why the last fill failed
 }
 
 // VersionRow is one saved version, for the list of versions.
@@ -103,6 +116,8 @@ type Change struct {
 	Slots              map[string]SlotAnswer // the whole set of answers: a slot left out is no longer answered
 	Skills             []string
 	Pin                *Pin
+	CacheFolders       []string
+	CacheCommand       string
 }
 
 // AskedSlots is, for each slot the nodes ask for, the nodes that ask (sorted): FixedTools are not slots.

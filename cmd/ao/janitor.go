@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/engine"
@@ -114,6 +115,18 @@ func endedCard(ctx context.Context, pool *pgxpool.Pool, uid string) ([]string, e
 		uids = append(uids, u)
 	}
 	return uids, rows.Err()
+}
+
+// mergedCards names (by uid) the Done cards, or the one card uid, whose work is all on the code host: a publish that recorded its merge commit (a publish marked done by hand records none),
+// and no rw run started after it.
+func mergedCards(ctx context.Context, pool *pgxpool.Pool, uid string) ([]string, error) {
+	rows, err := pool.Query(ctx, `SELECT c.uid::text FROM ao.cards c WHERE c.state='done' AND ($1='' OR c.uid::text=$1) AND EXISTS (
+		SELECT 1 FROM ao.effects f WHERE f.card_id=c.id AND f.kind='publish' AND f.status='done' AND f.output->>'sha' <> ''
+		AND NOT EXISTS (SELECT 1 FROM ao.runs r WHERE r.card_id=c.id AND r.mode='rw' AND r.started_at > f.ended_at))`, uid)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // untakenWorkspaces names the workspaces (directory names) whose last started rw run did not end with its work taken back into the project's repository (runs.work_back_at, set by the engine

@@ -68,7 +68,7 @@ var All = []Invariant{
 	{"run-numbering", "Runs of one position are numbered 1..n without gaps or repeats; a run's key and attempt agree; runs, decisions and commands never name a placement the card has not had.",
 		"design 4.5, 4.6 (keys from coordinates), 4.9 (placement)", runNumbering},
 	{"runs-tidy", "A finished run has an end time and no slot, a live run has no end time, a running run has a start time.", "design 4.5 (collect writes outcome and releases the slot in one transaction)", runsTidy},
-	{"effects-sane", "A done restore point is verified; a done publish has an end; an effect belongs to a card; a publish has a fresh restore point before it and a second publish key only after the owner chose publish again.", "design 4.6 (effects table; restore point verified before it counts)", effectsSane},
+	{"effects-sane", "A done restore point is verified; a done publish has an end; an effect belongs to a card; a publish has a fresh restore point before it and a second publish key only after the owner chose publish again; every publish without another round has its decided Decision.", "design 4.6 (effects table; restore point verified before it counts)", effectsSane},
 	{"decisions-sane", "A decided or rejected Decision names who decided it and when; a waiting one names nobody; a waiting engine Decision belongs to a blocked card.",
 		"design 4.4 ('every gate outcome is a Decision row'), 4.9 (engine Decisions in the MVP)", decisionsSane},
 	{"run-env-is-the-projects", "A card's run ran on a version of its own project's env, or of a retired env (a run from before the project owned one); never on another project's env or the template.",
@@ -199,10 +199,10 @@ func statesAt(n gnode) map[string]bool {
 		}
 		return map[string]bool{"ready": true, "waiting_wip": true, "blocked": true}
 	case "agent":
-		return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_owner": true, "blocked": true}
+		return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_research": true, "waiting_owner": true, "blocked": true}
 	case "gate":
 		if n.Cfg.Gate == "agent" { // an agent gate whose approver escalates becomes an owner gate (design 4.4 step 4): it may wait for the owner
-			return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_gate": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_owner": true, "blocked": true}
+			return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_gate": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_research": true, "waiting_owner": true, "blocked": true}
 		}
 		return map[string]bool{"ready": true, "waiting_gate": true, "blocked": true}
 	}
@@ -880,6 +880,18 @@ func effectsSane(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation, error
 		var c string
 		rows.Scan(&c)
 		out = append(out, Violation{"effects-sane", "", fmt.Sprintf("card %s has a publish started again that the owner did not choose", c)})
+	}
+	rows.Close()
+	rows, err = tx.Query(ctx, `SELECT k.card_id::text FROM ao.commands k WHERE k.kind='publish_unreviewed' AND k.status='applied' GROUP BY k.card_id
+		HAVING count(*) > (SELECT count(*) FROM ao.decisions d WHERE d.card_id=k.card_id AND d.kind='choice' AND d.chosen='publish' AND d.status='decided' AND d.decided_by IS NOT NULL)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c string
+		rows.Scan(&c)
+		out = append(out, Violation{"effects-sane", "", fmt.Sprintf("card %s was published without another round and no Decision says so", c)})
 	}
 	return out, rows.Err()
 }

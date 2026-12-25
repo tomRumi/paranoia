@@ -34,6 +34,15 @@ func TestWhyItEndedIsAPlainSentenceWithALinkToTheFix(t *testing.T) {
 			"/card/JR-1", true, "without", "card", []string{"exit 0"}},
 		{"a chat run's provider does not know the model", whyIn{Status: "failed", Project: "system", Agent: "deputy-owner", Provider: "claude-max", Reason: blockfix.UnknownModel("claude-max", "claude-opus-9")},
 			"/integrations/providers/claude-max/models", false, "claude-opus-9", "Models", nil},
+		{"a chat run's source project lacks the running version (a run of before this was only said)", whyIn{Status: "failed", Project: "", Agent: "deputy-owner",
+			Reason: "the run could not start: The git helper could not bring the card's branch to this agent's copy: gitsync snapshot: exit status 10: the project repository does not hold the revision abc"},
+			"/settings/deputy", false, "source project", "Open", []string{"card", "image", "exit status"}},
+		{"a chat run's image lacks a program", whyIn{Status: "failed", Project: "system", Agent: "deputy-owner",
+			Reason: "the run could not start: Harness claude cannot run in the image of the environment deputy-ops (version 2, alpine): the image has no bash, which the harness needs."},
+			"/projects/system/environment/image", false, "has no bash", "image", []string{"card's branch", "not built"}},
+		{"a chat run whose image is not built", whyIn{Status: "failed", Project: "system", Agent: "deputy-owner",
+			Reason: "the run could not start: The image localhost/ao-tools-review:2 of this run's environment is not built on this machine. Build it on the Health page."},
+			"/health#box-images", false, "image", "Health", []string{"card", "Re-run"}},
 	} {
 		w := explain(c.in)
 		if !strings.Contains(strings.ToLower(w.Words), c.wantInWords) || w.Href != c.href || w.RerunHelps != c.rerunHelps || !strings.Contains(strings.ToLower(w.Label), strings.ToLower(c.wantInLabel)) {

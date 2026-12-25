@@ -1,0 +1,5 @@
+[31C[1A*********xyz789
+[1C[8A[K[1C[1B[38;5;114m✓ Long-lived authentication token created successfully![1B[39m[K[1C[1BYour[7GOAuth[13Gtoken[19G(valid[26Gfor[30G1[32Gyear):[1C[1B[K[1C[1B[38;5;220m{TOKEN}[1C[2B[38;5;246mStore this token securely. You won't be able to see it again.[39m
+
+[2G[38;5;246mUse[6Gthis[11Gtoken[17Gby[20Gsetting:[29Gexport[36GCLAUDE_CODE_OAUTH_TOKEN=<token>[39m
+

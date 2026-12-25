@@ -35,6 +35,10 @@ func TestAgentsIsItsOwnPageNotTheSetupPage(t *testing.T) {
 			t.Errorf("the engineer's row lacks %q: %s", want, row)
 		}
 	}
+	// the row opens the agent; its Instructions are reached from the agent's page, not from the list
+	if !strings.Contains(row, `data-go="/agents/engineer/config"`) || strings.Contains(page, `/instructions"`) {
+		t.Errorf("the engineer's row does not open the agent, or the list still links Instructions: %s", row)
+	}
 	h1, crumbs := title(page)
 	if !strings.HasPrefix(h1, "Agents") || !strings.HasPrefix(crumbs, "Agents") {
 		t.Errorf("title %q crumbs %q", h1, crumbs)

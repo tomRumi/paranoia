@@ -41,6 +41,9 @@ func (lr *liveRun) checkReady(ctx context.Context) ready.Report {
 	}
 	// 2. every granted MCP server answers, and has the tools the project requires
 	for _, s := range g.Servers {
+		if s.Access { // a session's server is connected to only after the owner's Allow, and a broken one does not stop the session
+			continue
+		}
 		rep.Checked = append(rep.Checked, "mcp "+s.Name+": tools/list")
 		gw := lr.gateway(s.Name)
 		names, err := gw.listTools(ctx)

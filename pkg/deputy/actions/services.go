@@ -105,7 +105,7 @@ type LocalSkillsAPI interface {
 // (PolicyOf): it names the card's project and refuses a card that is not waiting in the Backlog.
 type CardsAPI interface {
 	BacklogProject(ctx context.Context, key string) (string, error)
-	EditBacklog(ctx context.Context, key, title, body string, by contract.ActorID) error
+	EditBacklog(ctx context.Context, key string, title, body *string, tags *[]string, by contract.ActorID) error
 	SetPriorityBacklog(ctx context.Context, key, prio string, by contract.ActorID) error
 	SetList(ctx context.Context, key, list string, by contract.ActorID, role string) error
 	AddBacklogCriteria(ctx context.Context, key string, texts []string, by contract.ActorID) ([]string, error)
@@ -121,6 +121,11 @@ type MovesAPI interface {
 	Block(ctx context.Context, by contract.ActorID, key, reason string) (string, error)
 	Unblock(ctx context.Context, by contract.ActorID, key, reason string) (string, error)
 	Rerun(ctx context.Context, by contract.ActorID, key, reason string) (string, error)
+}
+
+// OrdersAPI is the order of a project's cards, in which the deputy-owner starts them (pkg/deputy/runs).
+type OrdersAPI interface {
+	SaveOrderOf(ctx context.Context, project string, keys []string, by contract.ActorID) error
 }
 
 // NewProject is the New project dialog's input.
@@ -188,4 +193,5 @@ type Services struct {
 	Images       ImagesAPI
 	Deploy       DeployAPI
 	Schedules    SchedulesAPI
+	Orders       OrdersAPI
 }

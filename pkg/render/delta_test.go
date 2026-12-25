@@ -137,7 +137,7 @@ func TestTheDeltaIsBounded(t *testing.T) {
 		addHistory(t, ctx, pool, "db-now", "comment", "card.comment", fmt.Sprintf("NOTE-%02d", i), fmt.Sprintf("%d minutes", 100-i))
 	}
 	d := string(wake(t, ctx, pool, "db-now", "deliver")["inbox/delta.md"])
-	if !strings.Contains(d, "15 older changes") || !strings.Contains(d, "not listed here or in history.md") || strings.Contains(d, "card page") || !strings.Contains(d, "NOTE-39") || strings.Contains(d, "NOTE-00") {
+	if !strings.Contains(d, "15 older changes are not listed here; all 40 are in /inbox/delta-all.md, ") || strings.Contains(d, "card page") || !strings.Contains(d, "NOTE-39") || strings.Contains(d, "NOTE-00") {
 		t.Errorf("bounded delta:\n%s", d)
 	}
 }
@@ -302,6 +302,9 @@ func TestAGitProjectsRunIsToldWhereTheMergedMainIs(t *testing.T) {
 	for _, f := range []string{"inbox/ready.md", "inbox/delta.md"} {
 		if s := string(files[f]); !strings.Contains(s, "origin/main") {
 			t.Errorf("%s of a read-only run of a git project must say that origin/main in /work is the project's main as of the start of the run:\n%s", f, s)
+		}
+		if s := string(files[f]); f == "inbox/ready.md" && !strings.Contains(s, "git clone -q --shared --no-checkout /work /state/base") {
+			t.Errorf("%s must say how to see the base without a second full clone:\n%s", f, s)
 		}
 	}
 	files, err = rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: "dm-now", Verb: "deliver"})

@@ -26,6 +26,7 @@ var secretColumns = []string{
 	"mcp_servers.cred_path", "mcp_servers.cred_field", "mcp_servers.url", "mcp_servers.command", // the vault location of a credential; free text an owner may paste a token into
 	"alerts.push_config", // the push server and topic an alert was pushed with
 	"runs.grant_json",    // the run's grant: its vault references and file names
+	"session_access.pin", // holds the tool server's address
 }
 var deniedTables = []string{"auth_sessions", "first_run_tokens", "file_trash"} // session and first-run token hashes; the clean-up's own queue of deleted files
 
@@ -41,6 +42,7 @@ var notSecret = map[string]string{
 	"memory_bindings.read_secret_ref_id": "an id", "memory_bindings.write_secret_ref_id": "an id", "memory_bindings.verify_secret_ref_id": "an id", "secret_refs.kind": "a class",
 	"secret_refs.connector_only": "a flag", "secret_refs.last_used_by": "a name", "secret_refs.last_used_at": "a time", "secret_refs.label": "a label", "secret_refs.name": "a name",
 	"agent_versions.accept_token_exposure": "a flag the owner sets",
+	"session_access.cred_ref_id":           "an id",
 }
 
 func queryRig(t *testing.T) (*Server, *pgx.Conn) {
@@ -165,8 +167,15 @@ func TestQueryDBIsReadOnlyAndLeavesNoState(t *testing.T) {
 	if _, err := query(s, `select pg_advisory_lock(424242), set_config('statement_timeout', '0', false), set_config('search_path', 'public', false)`, 1); err != nil {
 		t.Fatal(err)
 	}
+	// the server lets go of the lock when the closed connection's process ends, a moment after the call returns
 	var free bool
-	if err := admin.QueryRow(ctx, `select pg_try_advisory_lock(424242)`).Scan(&free); err != nil || !free {
+	var err error
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if err = admin.QueryRow(ctx, `select pg_try_advisory_lock(424242)`).Scan(&free); err != nil || free || time.Now().After(end) {
+			break
+		}
+	}
+	if err != nil || !free {
 		t.Errorf("the advisory lock of query_db is still held: free=%v %v", free, err)
 	}
 }

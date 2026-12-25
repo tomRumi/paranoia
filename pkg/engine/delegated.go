@@ -82,3 +82,72 @@ func withReason(g *graph.Graph, cmd contract.Command, to, summary string) string
 	}
 	return summary + ": " + cmd.Reason
 }
+
+// untickedNow: a card in work follows the version it started with, but a tick the owner has taken away since counts at once.
+func (e *eng) untickedNow(tx Tx, c *card, cmd contract.Command, from, to string) string {
+	if !delegated(cmd) {
+		return ""
+	}
+	if _, cur := e.currentVersion(tx, c.Project); !cur.CanMove(cmd.Role, from, to) {
+		return notAllowed(tx, c, cur, cmd, from, to)
+	}
+	return ""
+}
+
+// twoStepsBack: a card Blocked in a later stage goes back to an earlier one in two ticked moves (Blocked to where it stopped, then on to `to`), in the one transaction, so no run starts
+// in between. It is for an agent; both moves are checked before the first is made.
+func (e *eng) twoStepsBack(tx Tx, c *card, g *graph.Graph, cmd contract.Command, via, to string) bool {
+	if !delegated(cmd) || c.State != "blocked" || via == "" || to == via {
+		return false
+	}
+	_, cur := e.currentVersion(tx, c.Project)
+	for _, x := range []*graph.Graph{g, cur} {
+		if !x.CanMove(cmd.Role, g.Implicit["blocked"].Key, via) || !x.CanMove(cmd.Role, via, to) {
+			return false
+		}
+	}
+	for _, s := range g.Stages() {
+		switch s.Key {
+		case to:
+			return !s.Implicit
+		case via:
+			return false
+		}
+	}
+	return false
+}
+
+// roleAllows is which commands a role sends at all.
+func roleAllows(cmd contract.Command) error {
+	if cmd.Role == "" {
+		return contract.Refuse(403, "you may not change cards")
+	}
+	if cmd.Role == deputyRole && cmd.Kind != "move" && cmd.Kind != "rerun" && cmd.Kind != "answer_for_owner" { // it moves, re-runs and answers from a source; the gates and Decisions are the owner's
+		return contract.Refuse(403, "the deputy-owner can only move and re-run a card, and answer a question from a source")
+	}
+	if cmd.Kind == "answer_for_owner" && cmd.Role != deputyRole {
+		return contract.Refuse(403, "only the deputy-owner answers from a source")
+	}
+	switch cmd.Kind {
+	case "approve", "send_back", "decide", "answer", "restore", "publish_unreviewed": // design 12 and 13.4: the owner role alone passes a gate, answers a question put to the owner and restores a target (rule M7: written here once)
+		if !cmd.Decider {
+			return contract.Refuse(403, "only the owner can approve, send back, decide, answer, restore or publish without another round")
+		}
+	}
+	return nil
+}
+
+// mayMove is why this move from column `from` to `to` is refused by who moves, or "": the card's own version's table, a tick taken away since, and what holds for a start the
+// deputy-owner makes by itself.
+func (e *eng) mayMove(tx Tx, c *card, g *graph.Graph, cmd contract.Command, from, to string) string {
+	if !g.CanMove(cmd.Role, from, to) {
+		return notAllowed(tx, c, g, cmd, from, to)
+	}
+	if c.State != "idle" && c.WFV != 0 {
+		return e.untickedNow(tx, c, cmd, from, to)
+	}
+	if byItself(cmd) && c.State == "idle" && to != g.Implicit["backlog"].Key && to != g.Implicit["blocked"].Key {
+		return e.startRefusal(tx, c)
+	}
+	return ""
+}

@@ -110,9 +110,9 @@ var LimitRows = []LimitRow{
 	{Key: "ssh_output_kib", Label: "SSH output kept (KiB)", Help: "The broker's SSH tool keeps this much of a command's output (stdout and stderr together) and ends a command that writes more.", Min: 1, Max: 4096},
 	{Key: "session_idle_hours", Label: "Idle time before a session ends (hours)", Help: "A chat session ends by itself after this many hours without a message. It moves to Archived, and writing in it opens it again. 0: never.", Min: 0, Max: 8760, Default: "24"},
 	{Key: "session_delete_days", Label: "Days before an ended session is deleted", Help: "An ended chat session is deleted, with what was said in it, this many days after its end. The records of its runs stay. 0: never.", Min: 0, Max: 3650, Default: "30"},
-	{Key: "research_wait_minutes", Label: "Research answer wait (minutes)", Help: "How long the deputy-owner waits for an answer before carrying on; the research keeps running, and its answer appears in the chat when it comes. A tool call is given up 5 minutes after the longer of this and the SSH command time limit.", Min: 1, Max: 120},
-	{Key: "research_idle_hours", Label: "Research workspace idle time (hours)", Help: "The researcher's workspace and session of a chat are deleted after this many hours without a research call. The owner can end them sooner in the thread, and a New session ends the old chat's.", Min: 1, Max: 8760},
-	{Key: "research_scratch_mb", Label: "Research workspace size (MB)", Help: "How much one chat's research workspace may hold. A research call is refused while the workspace is over it; End research in the thread deletes it.", Min: 64, Max: 102400},
+	{Key: "research_wait_minutes", Label: "Research answer wait (minutes)", Help: "How long the asking agent (the deputy-owner, or a card's agent) waits for an answer before carrying on; the research keeps running, and its answer appears in the chat, or wakes the card, when it comes. A tool call is given up 5 minutes after the longer of this and the SSH command time limit.", Min: 1, Max: 120},
+	{Key: "research_idle_hours", Label: "Research workspace idle time (hours)", Help: "The researcher's workspace and session of a chat or a card are deleted after this many hours without a research call. The owner can end a chat's sooner in the thread, and a New session ends the old chat's; a card's also go when the card is Done.", Min: 1, Max: 8760},
+	{Key: "research_scratch_mb", Label: "Research workspace size (MB)", Help: "How much one research workspace may hold. A chat's research call is refused while the workspace is over it (End research in the thread deletes it); a card's workspace over it is deleted and made new.", Min: 64, Max: 102400},
 	{Key: "backup_keep_daily", Label: "Daily backups kept", Help: "The nightly backup keeps this many daily copies, applied on this box and off it. The next nightly run reads it.", Min: 1, Max: 3650, Default: "14"},
 	{Key: "backup_keep_weekly", Label: "Weekly backups kept", Help: "The nightly backup also keeps this many weekly copies, applied on this box and off it. The next nightly run reads it.", Min: 1, Max: 520, Default: "8"},
 	{Key: "never_alone", Label: "Never alone: the owner decides", Help: "One class of decision per line. An agent asks you and ends its turn before it decides one of these; its brief lists them."},
@@ -164,7 +164,9 @@ var AlertCauses = []AlertCause{
 	{"backup", "Nightly backup: failed or late"},
 	{"host_memory", "Host memory low, kernel out-of-memory kills"},
 	{"host_units", "Failed system units"},
+	{"deputy_runs", "The deputy-owner stopped, or waits for your answer, in a project it runs"},
 	{"box", "Box check: services back, tailnet, exposure, updates, pending reboot"},
+	{"provider_limit", "Model limit reached, more than an hour to wait"},
 }
 
 // Notifications is what the Notifications page saves: the signed-in owner's topic and the instance's ntfy address, CI age limit and slow-card factor, and the alert causes whose

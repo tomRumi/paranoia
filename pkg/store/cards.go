@@ -35,6 +35,7 @@ type NewCard struct {
 	Body     string
 	Scope    string   // the scope text (optional); written with the card in the same transaction through WriteScope, so its history row is the card page's
 	Criteria []string // acceptance criteria, one row each (optional); written in the same transaction, in this order (AddCriterion)
+	Tags     []string // tag names (optional); written in the same transaction (AddTags)
 	List     string   // qualified or later
 	By       contract.ActorID
 	Run      int64 // the run that made it (0: a person); its history row names it
@@ -103,6 +104,9 @@ func (s *Cards) CreateCard(ctx context.Context, in NewCard) (string, error) {
 			return "", err
 		}
 	}
+	if err := AddTags(ctx, tx, id, Writer{Actor: int64(in.By), Kind: "card", RunID: in.Run}, in.Tags); err != nil {
+		return "", err
+	}
 	return key, Words(tx.Commit(ctx))
 }
 
@@ -154,17 +158,17 @@ func WriteScope(ctx context.Context, tx pgx.Tx, w ScopeWrite) (bool, error) {
 
 // Edit changes title and notes, and the scope when one is given (nil leaves it; see WriteScope). The "edited the title or notes" row is written only when one of them changed.
 func (s *Cards) Edit(ctx context.Context, key, title, body string, scope *string, by contract.ActorID) error {
-	return s.edit(ctx, key, title, body, scope, by, false)
+	return s.edit(ctx, key, &title, &body, scope, nil, by, false)
 }
 
-// EditBacklog is Edit for a triage (the deputy-owner's): title and notes only, and only of a card that waits in a Backlog, checked in the transaction that writes (inBacklog).
-func (s *Cards) EditBacklog(ctx context.Context, key, title, body string, by contract.ActorID) error {
-	return s.edit(ctx, key, title, body, nil, by, true)
+// EditBacklog is Edit for a triage (the deputy-owner's): title, notes and tags, and only of a card that waits in a Backlog, checked in the transaction that writes (inBacklog). A nil field
+// stays as it is; tags, when given, are the card's whole list (empty: none).
+func (s *Cards) EditBacklog(ctx context.Context, key string, title, body *string, tags *[]string, by contract.ActorID) error {
+	return s.edit(ctx, key, title, body, nil, tags, by, true)
 }
 
-func (s *Cards) edit(ctx context.Context, key, title, body string, scope *string, by contract.ActorID, backlogOnly bool) error {
-	title = strings.TrimSpace(title)
-	if title == "" {
+func (s *Cards) edit(ctx context.Context, key string, newTitle, newBody, scope *string, tags *[]string, by contract.ActorID, backlogOnly bool) error {
+	if newTitle != nil && strings.TrimSpace(*newTitle) == "" {
 		return ErrInput("The title cannot be empty.")
 	}
 	tx, err := s.DB.Begin(ctx)
@@ -185,11 +189,23 @@ func (s *Cards) edit(ctx context.Context, key, title, body string, scope *string
 	if err := tx.QueryRow(ctx, `SELECT title, body_md FROM ao.cards WHERE id=$1 FOR UPDATE`, id).Scan(&oldTitle, &oldBody); err != nil {
 		return err
 	}
+	title, body := oldTitle, oldBody
+	if newTitle != nil {
+		title = strings.TrimSpace(*newTitle)
+	}
+	if newBody != nil {
+		body = *newBody
+	}
 	if title != oldTitle || body != oldBody {
 		if _, err := tx.Exec(ctx, `UPDATE ao.cards SET title=$2, body_md=$3, updated_at=now() WHERE id=$1`, id, title, body); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO ao.history(actor_id,kind,action,project_id,card_id,summary) VALUES ($1,'card','card.edited',$2,$3,'edited the title or notes')`, int64(by), project, id); err != nil {
+			return err
+		}
+	}
+	if tags != nil {
+		if err := tagCard(ctx, tx, id, Writer{Actor: int64(by), Kind: "card"}, *tags, nil, true); err != nil {
 			return err
 		}
 	}

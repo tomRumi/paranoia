@@ -21,11 +21,13 @@ import (
 	"agent_orchestrator/pkg/broker"
 	"agent_orchestrator/pkg/deputy/actions"
 	deputymoves "agent_orchestrator/pkg/deputy/moves"
+	deputyruns "agent_orchestrator/pkg/deputy/runs"
 	deputytools "agent_orchestrator/pkg/deputy/tools"
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/evidence"
 	"agent_orchestrator/pkg/launcher"
 	"agent_orchestrator/pkg/ops"
+	"agent_orchestrator/pkg/provision"
 	"agent_orchestrator/pkg/ready"
 	"agent_orchestrator/pkg/runlog"
 	agsvc "agent_orchestrator/pkg/service/agents"
@@ -156,8 +158,8 @@ func startEngine(appCtx context.Context, pool *pgxpool.Pool, srv *core.Server) (
 	in.walls = newWalls(pool, in.runDir, in.name)
 	in.ready = newReadiness(pool, in.walls, in.runDir)
 	in.redact = runs.Redactor(in.walls.Broker.(*broker.Opener))
-	go (&agentfs.Importer{DB: pool, RunDir: in.runDir, Files: in.files}).Run(appCtx) // the evidence importer turns attach_evidence files into artifacts through agentfs
-	go (&runlog.Collector{DB: pool, RunDir: in.runDir}).Run(appCtx)                  // what the harness writes to /outbox/events.jsonl becomes the run page's live log
+	go (&agentfs.Importer{DB: pool, RunDir: in.runDir, Files: in.files}).Run(appCtx)                  // the evidence importer turns attach_evidence files into artifacts through agentfs
+	go (&runlog.Collector{DB: pool, RunDir: in.runDir, Mask: deputytools.RedactPatterns}).Run(appCtx) // what the harness writes to /outbox/events.jsonl becomes the run page's live log
 	squid, col := proxyLogOf(pool, in.walls)
 	in.squid = squid
 	if col != nil {
@@ -173,6 +175,7 @@ func startEngine(appCtx context.Context, pool *pgxpool.Pool, srv *core.Server) (
 	if err != nil {
 		return nil, err
 	}
+	go buildCaches(pool, in.walls, in.runDir, in.name, in.adm).Run(appCtx)
 	done := make(chan struct{})
 	go func() { eng.Run(appCtx); close(done) }()
 	srv.Engine = func(c context.Context) any { return eng.Health(c) }
@@ -188,7 +191,8 @@ func registerScreens(appCtx context.Context, in *instance) {
 	work.Register(work.Deps{Core: srv, DB: pool, Eng: in.eng, Cards: in.cards})
 	runs.Register(runs.Deps{Core: srv, DB: pool, RunDir: in.runDir, Redact: in.redact})
 	creds := &integrations.Credentials{UoW: store.UnitOfWork{DB: pool}, Vault: broker.CredentialVault{C: adm}, GlobalMount: envOr("AO_BAO_MOUNT", "agent_orchestrator")}
-	agents := &agsvc.Service{UoW: store.AgentUnit{DB: pool}}
+	prov := &provision.P{DB: pool, Admin: adm, Mount: envOr("AO_BAO_MOUNT", "agent_orchestrator")} // makes the memory tokens a saved agent or workflow lacks
+	agents := &agsvc.Service{UoW: store.AgentUnit{DB: pool}, Memory: prov}
 	provs := &integrations.Providers{UoW: store.UnitOfWork{DB: pool}, Broker: broker.ProviderBroker{C: adm}, Vault: broker.CredentialVault{C: adm}, GlobalMount: creds.GlobalMount,
 		NeverHit: ready.NeverHit, Agents: agentMover{agents}} // the never list's one rule, which the wall holds every run's list to (launcher.CheckHosts)
 	tools := &integrations.ToolServers{UoW: store.UnitOfWork{DB: pool}, Checker: broker.ToolChecker{C: adm}, OAuth: broker.OAuthConnect{C: adm}, Never: neverList{pool}}
@@ -197,8 +201,9 @@ func registerScreens(appCtx context.Context, in *instance) {
 	srcs.Agents = agentMover{agents}
 	local := localSkillService(store.UnitOfWork{DB: pool}, skillStore())
 	targets := &integrations.Targets{UoW: store.UnitOfWork{DB: pool}, Servers: tools}
-	integrationsscreen.Register(integrationsscreen.Deps{Core: srv, Credentials: creds, Providers: provs, ToolServers: tools, SkillSources: srcs, LocalSkills: local, CodeHosts: hosts, Targets: targets})
-	setup.Register(setup.Deps{Core: srv, DB: pool, Credentials: creds, ToolServers: tools, CodeHosts: hosts, Catalog: in.catalog})
+	signins := newSignIns(appCtx, pool, in.walls, provs)
+	integrationsscreen.Register(integrationsscreen.Deps{Core: srv, SignIns: signins, Credentials: creds, Providers: provs, ToolServers: tools, SkillSources: srcs, LocalSkills: local, CodeHosts: hosts, Targets: targets})
+	setup.Register(setup.Deps{Core: srv, DB: pool, Credentials: creds, ToolServers: tools, CodeHosts: hosts, Catalog: in.catalog, Agents: agents, Memory: prov})
 	envService := &envsvc.Service{UoW: store.UnitOfWork{DB: pool}, Credentials: creds, ToolServers: tools, SkillSources: srcs, Pin: pinImage(pool),
 		Evidence: func(ctx context.Context, project string) (string, error) {
 			return wfbind.EvidenceGap(ctx, pool, project)
@@ -208,11 +213,13 @@ func registerScreens(appCtx context.Context, in *instance) {
 		},
 		Deputy: func(ctx context.Context) (string, error) {
 			return wfbind.DeputyGap(ctx, pool)
-		}}
+		},
+		MemoryLacks: memoryLacks(prov)}
 	envscreen.Register(envscreen.Deps{Core: srv, Env: envService})
 	projectsDeps := projects.LiveDeps(srv, pool, adm, envOr("AO_BAO_MOUNT", "agent_orchestrator"), in.catalog)
 	projectsDeps.Env = envService
 	projectsDeps.Targets = targets
+	projectsDeps.Runs = &deputyruns.Runs{DB: pool, Engine: in.eng}
 	projects.Register(projectsDeps)
 	ib := imagescreen.Deps{Core: srv, DB: pool, Checker: imageChecker(pool), Never: func(c context.Context) ([]string, error) { return neverHosts(c, pool) }, Redact: deputytools.RedactPatterns}
 	imgRun := imageRunner(pool, in.walls)
@@ -226,15 +233,34 @@ func registerScreens(appCtx context.Context, in *instance) {
 	health.Register(env).Boxes = newBoxImages(pool, in.name) // v1-a-visibility; the box images and their Build button
 	wfConn, _ := env.Admin.(wfbind.Connector)
 	wfb := wfbind.Binder{DB: pool, Conn: wfConn}
-	wfService := &wfsvc.Service{UoW: wfb.Unit(), Ask: wfb}
+	wfService := &wfsvc.Service{UoW: wfb.Unit(), Ask: wfb, Saved: prov.AfterSave}
 	pb := wfbind.ProjectBinder{DB: pool, Catalog: in.catalog}
 	startChat(appCtx, env, in.name, actions.Services{ // v1-b-deputy (cmd/ao/chat.go): the deputy-owner's gateway calls the same services the pages above do
 		Workflows: wfService, Agents: agents, Environments: envService, Projects: &prsvc.Service{UoW: pb.Unit(), Connectors: pb},
 		Settings: &stsvc.Service{UoW: store.SettingsUnit{DB: pool}}, Providers: provs, ToolServers: tools, SkillSources: srcs, Skills: local,
 		Cards: env.Cards.(*store.Cards), Provision: deputyProvision{projectsDeps.Prov, pool}, CodeHosts: hosts, Images: deputyImages{pool, imgRun}, Deploy: ops.Deploy{DB: pool},
-		Moves: deputymoves.Cards{Engine: in.eng, Pool: pool}})
+		Moves: deputymoves.Cards{Engine: in.eng, Pool: pool}, Orders: &deputyruns.Runs{DB: pool}}, chatKeeper{DB: pool, Creds: creds, Tools: tools})
 	workflows.Register(workflows.Deps{Core: srv, Svc: wfService}) // v1-c-workflows
 	startOps(appCtx, env, in.walls)                               // v1-b-alerts (cmd/ao/ops.go)
+}
+
+// memoryLacks is provisioning's finding as the pages' problem list says it.
+func memoryLacks(p *provision.P) func(context.Context, string) ([]envsvc.Fix, error) {
+	return func(ctx context.Context, project string) ([]envsvc.Fix, error) {
+		lacks, err := p.ProjectLacks(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		var out []envsvc.Fix
+		for _, l := range lacks {
+			field := "Project → Make memory tokens"
+			if !l.Button {
+				field = "Agents → New agent"
+			}
+			out = append(out, envsvc.Fix{Text: l.Text, Field: field, Href: l.Href})
+		}
+		return out, nil
+	}
 }
 
 // artifactsDir is the store of evidence and attachment files: the importer writes it, a run's render reads reports from it.

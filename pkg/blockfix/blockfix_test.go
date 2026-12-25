@@ -1,6 +1,7 @@
 package blockfix
 
 import (
+	"agent_orchestrator/pkg/boximages"
 	"strings"
 	"testing"
 )
@@ -38,5 +39,30 @@ func TestTheImageRecipeIsOneAddressAndRecognised(t *testing.T) {
 	words := SameImageNote(false)
 	if !strings.Contains(words, "same image") || SameImageNote(true) != "" {
 		t.Errorf("the warning is for an unchanged image only: %q", words)
+	}
+}
+
+// Only words that say an image is missing lead to the Box images: every such message does, a failure of the git helper for another reason does not.
+func TestOnlyAMissingImageReadsAsOne(t *testing.T) {
+	for _, m := range []string{
+		(&boximages.MissingError{Ref: "localhost/ao-tools-build:1"}).Error(),
+		"The image localhost/ao-tools-build:1 is not built on this machine (the git helper needs it).",
+		"the image localhost/ao-tools-build:1 is not built on this box",
+		"The image localhost/ao-tools-review:2 of this run's environment is not built on this machine.",
+		"Error: Trying to pull localhost/ao-tools-build:1: connection refused",
+	} {
+		if !ImageNotBuilt.MatchString(m) {
+			t.Errorf("a missing image is not read as one: %q", m)
+		}
+	}
+	for _, m := range []string{
+		"The git helper could not put the source project's files into this agent's copy: gitsync pull: exit status 128: no route to host",
+		"The git helper could not bring the card's branch to this agent's copy: gitsync snapshot: exit status 10: the project repository does not hold the revision abc",
+		"Harness claude cannot run in the image of the environment deputy-ops (version 2, docker.io/library/alpine:3@sha256:1): the image has no bash, which the harness needs.",
+		"the provider's base URL is not usable",
+	} {
+		if ImageNotBuilt.MatchString(m) {
+			t.Errorf("read as a missing image: %q", m)
+		}
 	}
 }

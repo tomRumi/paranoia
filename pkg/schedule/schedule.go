@@ -17,6 +17,7 @@ import (
 	"agent_orchestrator/pkg/chat"
 	dom "agent_orchestrator/pkg/domain/schedules"
 	"agent_orchestrator/pkg/ops"
+	"agent_orchestrator/pkg/richtext"
 )
 
 // NoteLen is how much of an answer is kept on the schedule as its last outcome (the whole answer is in its chat).
@@ -114,7 +115,7 @@ func (l *Loop) fire(ctx context.Context, c dom.Claimed) {
 		case err != nil:
 			res = dom.Result{Status: dom.Failed, Note: "could not start: " + err.Error()}
 		default:
-			res = dom.Result{Status: r.Status, Note: clip(r.Note), RunID: r.RunID}
+			res = dom.Result{Status: r.Status, Note: clip(richtext.Line(r.Note)), RunID: r.RunID}
 		}
 	}
 	bg := context.WithoutCancel(ctx)

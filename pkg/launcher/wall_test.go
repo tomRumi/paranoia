@@ -628,8 +628,8 @@ func TestWallLimitsAreRealInTheHostCgroup(t *testing.T) {
 	if got := read("memory.max"); got != "268435456" {
 		t.Errorf("memory.max = %s, want 268435456 (256m)", got)
 	}
-	if got := read("memory.swap.max"); got != "0" {
-		t.Errorf("memory.swap.max = %s, want 0", got)
+	if got, below := read("memory.swap.max"), read("container/memory.swap.max"); got != "0" && below != "0" { // runc sets it on the scope, crun (what Ubuntu installs) on the cgroup below it
+		t.Errorf("memory.swap.max = %s, below %q, want 0", got, below)
 	}
 	if got := read("pids.max"); got != "64" {
 		t.Errorf("pids.max = %s, want 64", got)

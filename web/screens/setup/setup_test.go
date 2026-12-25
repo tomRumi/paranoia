@@ -49,7 +49,10 @@ type site struct {
 }
 
 // newSite makes a seeded database, two real harness rows with manifests (pi: bearer, claude: anthropic_oauth), two providers, and the app with the Setup and Runs screens.
-func newSite(t *testing.T) *site {
+func newSite(t *testing.T) *site { return newSiteWith(t, nil) }
+
+// newSiteWith is newSite with what a test adds to the Setup pages' dependencies.
+func newSiteWith(t *testing.T, more func(*pgxpool.Pool, *setup.Deps)) *site {
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dbtest.New(t))
 	if err != nil {
@@ -80,7 +83,11 @@ func newSite(t *testing.T) *site {
 	st := &site{t: t, pool: pool}
 	tools := &svc.ToolServers{UoW: store.UnitOfWork{DB: pool}, Checker: checker{st}, Never: never{pool}}
 	integrationsscreen.Register(integrationsscreen.Deps{Core: srv, Credentials: &svc.Credentials{UoW: store.UnitOfWork{DB: pool}}, ToolServers: tools})
-	setup.Register(setup.Deps{Core: srv, DB: pool, ToolServers: tools, Catalog: testCatalog})
+	deps := setup.Deps{Core: srv, DB: pool, ToolServers: tools, Catalog: testCatalog}
+	if more != nil {
+		more(pool, &deps)
+	}
+	setup.Register(deps)
 	// the Environment form, on this database: the env tests post it as the page does
 	creds := &svc.Credentials{UoW: store.UnitOfWork{DB: pool}}
 	envscreen.Register(envscreen.Deps{Core: srv, Env: &envsvc.Service{UoW: store.UnitOfWork{DB: pool}, Credentials: creds, ToolServers: tools, Pin: func(_ context.Context, image string) (environment.Pin, error) {

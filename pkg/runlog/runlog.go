@@ -21,6 +21,8 @@ type Collector struct {
 	DB     *pgxpool.Pool
 	RunDir string // <RunDir>/<container name>/outbox
 	Every  time.Duration
+	// Mask takes secret shapes out of the lines of a session about a project; nil: none.
+	Mask func([]byte) []byte
 }
 
 const (
@@ -54,7 +56,7 @@ func (c *Collector) Run(ctx context.Context) {
 
 // Once makes one pass over the runs that have lines to collect.
 func (c *Collector) Once(ctx context.Context) {
-	rows, err := c.DB.Query(ctx, `SELECT id, container_name, log_offset FROM ao.runs WHERE log_deleted_at IS NULL AND (status IN ('starting','running') OR ended_at > now() - $1::interval) ORDER BY id DESC LIMIT $2`, grace.String(), perPass)
+	rows, err := c.DB.Query(ctx, `SELECT id, container_name, log_offset, EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=runs.chat_id AND ch.project_id IS NOT NULL) FROM ao.runs WHERE log_deleted_at IS NULL AND (status IN ('starting','running') OR ended_at > now() - $1::interval) ORDER BY id DESC LIMIT $2`, grace.String(), perPass)
 	if err != nil {
 		return
 	}
@@ -62,21 +64,26 @@ func (c *Collector) Once(ctx context.Context) {
 		id   int64
 		name string
 		off  int64
+		mask bool // a session about a project: Mask is applied
 	}
 	var jobs []job
 	for rows.Next() {
 		var j job
-		if rows.Scan(&j.id, &j.name, &j.off) == nil {
+		if rows.Scan(&j.id, &j.name, &j.off, &j.mask) == nil {
 			jobs = append(jobs, j)
 		}
 	}
 	rows.Close()
 	for _, j := range jobs {
-		c.collect(ctx, j.id, j.name, j.off)
+		var mask func([]byte) []byte
+		if j.mask {
+			mask = c.Mask
+		}
+		c.collect(ctx, j.id, j.name, j.off, mask)
 	}
 }
 
-func (c *Collector) collect(ctx context.Context, id int64, name string, off int64) {
+func (c *Collector) collect(ctx context.Context, id int64, name string, off int64, mask func([]byte) []byte) {
 	tree, err := agentfs.Open(filepath.Join(c.RunDir, name, "outbox"))
 	if err != nil {
 		return
@@ -133,6 +140,9 @@ func (c *Collector) collect(ctx context.Context, id int64, name string, off int6
 			continue
 		}
 		kind, text := parse(line)
+		if mask != nil {
+			text = string(mask([]byte(text)))
+		}
 		seq++
 		if _, err := tx.Exec(ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,$2,$3,$4)`, id, seq, kind, text); err != nil {
 			return

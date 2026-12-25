@@ -62,7 +62,7 @@ func TestTheReviewerReadsWhatTheEngineerCommittedInItsOwnCopy(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	eng, rev := workdir(t), workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-1", eng); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-1", eng, false); err != nil {
 		t.Fatal(err)
 	}
 	if b := git(t, eng, "rev-parse", "--abbrev-ref", "HEAD"); b != "card/DEMO-1" {
@@ -80,7 +80,7 @@ func TestTheReviewerReadsWhatTheEngineerCommittedInItsOwnCopy(t *testing.T) {
 	if git(t, repo, "rev-parse", "main") == git(t, repo, "rev-parse", "card/DEMO-1") {
 		t.Fatal("main must not move: only the card's branch is taken")
 	}
-	if err := s.Prepare(ctx, "demo", "DEMO-1", rev); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-1", rev, false); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(rev, "notes.txt"))
@@ -94,7 +94,7 @@ func TestTheReviewerReadsWhatTheEngineerCommittedInItsOwnCopy(t *testing.T) {
 	if err := s.TakeBack(ctx, "demo", "DEMO-1", eng); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Prepare(ctx, "demo", "DEMO-1", rev); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-1", rev, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(rev, "more.txt")); err != nil {
@@ -111,7 +111,7 @@ func TestAConflictBlocksAndNamesTheFiles(t *testing.T) {
 	seedProject(t, s)
 	a, b := workdir(t), workdir(t)
 	for _, w := range []string{a, b} {
-		if err := s.Prepare(ctx, "demo", "DEMO-2", w); err != nil {
+		if _, err := s.Prepare(ctx, "demo", "DEMO-2", w, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,7 +122,7 @@ func TestAConflictBlocksAndNamesTheFiles(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(b, "notes.txt"), []byte("B's version\n"), 0o644)
 	git(t, b, "commit", "-qam", "b")
-	err := s.Prepare(ctx, "demo", "DEMO-2", b)
+	_, err := s.Prepare(ctx, "demo", "DEMO-2", b, false)
 	var ce *ConflictError
 	if !errors.As(err, &ce) || len(ce.Files) != 1 || ce.Files[0] != "notes.txt" {
 		t.Fatalf("want a conflict naming notes.txt, got %v", err)
@@ -142,7 +142,7 @@ func TestAHostileDotGitHasNoEffectOnTheHost(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	w := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-3", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-3", w, false); err != nil {
 		t.Fatal(err)
 	}
 	mark := filepath.Join(t.TempDir(), "host-was-reached")
@@ -173,7 +173,7 @@ func TestAHostileDotGitHasNoEffectOnTheHost(t *testing.T) {
 	if err := s.TakeBack(ctx, "demo", "DEMO-3", w); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Prepare(ctx, "demo", "DEMO-3", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-3", w, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(mark); err == nil {
@@ -198,7 +198,7 @@ func TestAProjectWithoutARepositoryHasScratchWork(t *testing.T) {
 	if _, ok := s.Repo("nothing"); ok {
 		t.Fatal("no repository exists")
 	}
-	if err := s.Prepare(context.Background(), "nothing", "N-1", t.TempDir()); err != nil {
+	if _, err := s.Prepare(context.Background(), "nothing", "N-1", t.TempDir(), false); err != nil {
 		t.Fatalf("a project with no repository needs no git: %v", err)
 	}
 	if err := s.TakeBack(context.Background(), "nothing", "N-1", t.TempDir()); err != nil {
@@ -218,7 +218,7 @@ func TestAFailedCloneIsAnErrorNotAnEmptyRepository(t *testing.T) {
 	seedProject(t, s)
 	w := workdir(t)
 	os.WriteFile(filepath.Join(w, "stray.txt"), []byte("not a clone\n"), 0o644) // git cannot clone into a directory that holds files
-	err := s.Prepare(context.Background(), "demo", "DEMO-4", w)
+	_, err := s.Prepare(context.Background(), "demo", "DEMO-4", w, false)
 	if err == nil || !strings.Contains(err.Error(), "cannot clone") {
 		t.Fatalf("a failed clone must be an error that says so, got %v", err)
 	}
@@ -233,12 +233,12 @@ func TestARepositoryThatCannotBeReadIsNotNoBranchYet(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	w := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-5", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-5", w, false); err != nil {
 		t.Fatal(err)
 	}
 	repo, _ := s.Repo("demo")
 	os.WriteFile(filepath.Join(repo, "config"), []byte("[core\n\tbroken"), 0o644) // git refuses to read this repository
-	err := s.Prepare(ctx, "demo", "DEMO-5", w)
+	_, err := s.Prepare(ctx, "demo", "DEMO-5", w, false)
 	if err == nil || !strings.Contains(err.Error(), "cannot read the project repository") {
 		t.Fatalf("an unreadable repository must be an error that says so, got %v", err)
 	}
@@ -250,13 +250,16 @@ func TestABundleThatFailsIsNotNothingCommitted(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	w := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-6", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-6", w, false); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(w, "notes.txt"), []byte("work\n"), 0o644)
 	git(t, w, "commit", "-qam", "engineer: change")
-	sha := git(t, w, "rev-parse", "HEAD~1")
-	os.Remove(filepath.Join(w, ".git", "objects", sha[:2], sha[2:])) // an older commit object is gone (the status of the tree still reads); the branch still names the history
+	blob := git(t, w, "rev-parse", "HEAD:notes.txt")
+	// an object of the new work is gone (the status of the tree still reads); the branch still names it. What the repository has already is not read again.
+	if err := os.Remove(filepath.Join(w, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
 	err := s.TakeBack(ctx, "demo", "DEMO-6", w)
 	if err == nil || !strings.Contains(err.Error(), "cannot bundle") {
 		t.Fatalf("a failed bundle must be an error that says so, got %v", err)
@@ -269,7 +272,7 @@ func TestARejectedFetchIsAnError(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	w := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-7", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-7", w, false); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(w, "notes.txt"), []byte("one\n"), 0o644)
@@ -315,7 +318,7 @@ func TestWorkThatIsNotOnTheCardBranchIsNotAnOkTakeBack(t *testing.T) {
 			ctx := context.Background()
 			seedProject(t, s)
 			w := workdir(t)
-			if err := s.Prepare(ctx, "demo", "DEMO-7", w); err != nil {
+			if _, err := s.Prepare(ctx, "demo", "DEMO-7", w, false); err != nil {
 				t.Fatal(err)
 			}
 			c.leave(t, w)
@@ -335,7 +338,7 @@ func TestWorkThatIsNotOnTheCardBranchIsNotAnOkTakeBack(t *testing.T) {
 		ctx := context.Background()
 		seedProject(t, s)
 		w := workdir(t)
-		if err := s.Prepare(ctx, "demo", "DEMO-7", w); err != nil {
+		if _, err := s.Prepare(ctx, "demo", "DEMO-7", w, false); err != nil {
 			t.Fatal(err)
 		}
 		os.WriteFile(filepath.Join(w, "notes.txt"), []byte("committed\n"), 0o644)
@@ -356,7 +359,7 @@ func TestAWorkThatIsNotARepositoryIsAnErrorNotNothingCommitted(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	w := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-8", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-8", w, false); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(w, ".git", "HEAD"), []byte("garbage\n"), 0o644) // git no longer takes this for a repository
@@ -397,7 +400,7 @@ func TestDiffIsWhatTheCardBranchChangesAgainstMain(t *testing.T) {
 		t.Fatalf("a card with no branch changed no file: %q %v", d, err)
 	}
 	eng := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-7", eng); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-7", eng, false); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(eng, "notes.txt"), []byte("first line\nthe change\n"), 0o644)
@@ -425,7 +428,7 @@ func preparedCloneHoldsTheMainTheHostHasNow(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	w := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-8", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-8", w, false); err != nil {
 		t.Fatal(err)
 	}
 	repo, _ := s.Repo("demo")
@@ -433,7 +436,7 @@ func preparedCloneHoldsTheMainTheHostHasNow(t *testing.T) {
 	tree := git(t, repo, "rev-parse", "main^{tree}")
 	merged := git(t, repo, "commit-tree", tree, "-p", "main", "-m", "merged on the host")
 	git(t, repo, "update-ref", "refs/heads/main", merged)
-	if err := s.Prepare(ctx, "demo", "DEMO-8", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-8", w, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := git(t, w, "rev-parse", "refs/remotes/origin/main"); got != merged {
@@ -451,7 +454,7 @@ func workTheAgentLeftIsTheAgentsFault(t *testing.T) {
 	ctx := context.Background()
 	seedProject(t, s)
 	w := workdir(t)
-	if err := s.Prepare(ctx, "demo", "DEMO-9", w); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-9", w, false); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(w, "notes.txt"), []byte("not committed\n"), 0o644)
@@ -473,7 +476,7 @@ func aRepositoryWithNoMainIsPreparedAllTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := workdir(t)
-	if err := s.Prepare(context.Background(), "empty", "EMPTY-1", w); err != nil {
+	if _, err := s.Prepare(context.Background(), "empty", "EMPTY-1", w, false); err != nil {
 		t.Fatalf("a repository with no main must be prepared: %v", err)
 	}
 	if b := git(t, w, "symbolic-ref", "--short", "HEAD"); b != "card/EMPTY-1" { // no commit yet: HEAD is unborn
@@ -527,7 +530,7 @@ func TestACardlessRunSeesTheProjectAtTheRevisionItIsGivenAndNothingIsTakenBack(t
 		t.Fatalf("with no revision the tree is at main: %v", err)
 	}
 	err := s.Snapshot(ctx, "demo", strings.Repeat("a", 40), work)
-	if err == nil || !strings.Contains(err.Error(), "does not hold the revision") {
+	if err == nil || !strings.Contains(err.Error(), "does not hold the running version") {
 		t.Fatalf("a revision the repository does not hold must say so, got %v", err)
 	}
 	if err := s.Snapshot(ctx, "demo", "main; rm -rf /", work); err == nil {
@@ -568,5 +571,38 @@ func TestASnapshotGoesToTheCodeHostOnlyWhenTheRevisionIsNotHeld(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(empty); len(ents) != 0 {
 		t.Fatal("a project with no repository got files")
+	}
+}
+
+// A revision the repository does not hold is a *NoSourceError and leaves /work empty, so the run that goes on without source sees no older tree; a code host that cannot be asked for it
+// is the same, with the host's failure named.
+func TestARevisionTheRepositoryLacksIsNoSourceAndLeavesWorkEmpty(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	seedProject(t, s)
+	work := workdir(t)
+	if err := s.Snapshot(ctx, "demo", "", work); err != nil {
+		t.Fatal(err)
+	}
+	missing := strings.Repeat("a", 40)
+	var ns *NoSourceError
+	if err := s.Snapshot(ctx, "demo", missing, work); !errors.As(err, &ns) || ns.Why != "" || !strings.Contains(err.Error(), "demo") || !strings.Contains(err.Error(), "aaaaaaaaaaaa") {
+		t.Fatalf("want a NoSourceError naming the project and the revision, got %v", err)
+	}
+	if ents, _ := os.ReadDir(work); len(ents) != 0 {
+		t.Fatalf("an older tree stayed in /work: %v", ents)
+	}
+	if err := s.Snapshot(ctx, "demo", "", work); err != nil {
+		t.Fatalf("the emptied /work must be filled again: %v", err)
+	}
+	s.Remote = func(context.Context, string) (Remote, bool, error) {
+		return Remote{URL: "http://127.0.0.1:1/x.git", Token: "t0ken"}, true, nil
+	}
+	ns = nil
+	if err := s.Snapshot(ctx, "demo", missing, work); !errors.As(err, &ns) || ns.Why == "" || !strings.Contains(err.Error(), "code host") {
+		t.Fatalf("want a NoSourceError naming the failed pull, got %v", err)
+	}
+	if ents, _ := os.ReadDir(work); len(ents) != 0 {
+		t.Fatalf("an older tree stayed in /work after the failed pull: %v", ents)
 	}
 }

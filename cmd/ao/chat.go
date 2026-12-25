@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,9 +19,13 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/deputy/actions"
+	deputymoves "agent_orchestrator/pkg/deputy/moves"
+	deputyruns "agent_orchestrator/pkg/deputy/runs"
 	"agent_orchestrator/pkg/deputy/tools"
+	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/imagebuild"
 	"agent_orchestrator/pkg/launcher"
+	"agent_orchestrator/pkg/memory"
 	"agent_orchestrator/pkg/ops"
 	"agent_orchestrator/pkg/provision"
 	"agent_orchestrator/pkg/redact"
@@ -37,9 +42,22 @@ import (
 // and the broker's gateway presents it. The app keeps it in memory only.
 const toolsTokenSecret = "deputy-tools-token"
 
+// recoveredProposals are the deputy-owner's proposals, those the last process left running marked failed.
+func recoveredProposals(appCtx context.Context, db *pgxpool.Pool) *deputy.Proposals {
+	props := &deputy.Proposals{DB: db}
+	ctx, cancel := context.WithTimeout(appCtx, 30*time.Second)
+	defer cancel()
+	if n, err := props.Recover(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "serve: proposals recover:", err)
+	} else if n > 0 {
+		fmt.Printf("serve: proposals: %d the last process left running marked failed\n", n)
+	}
+	return props
+}
+
 // startChat wires branch B1 (v1-b-deputy): the chat launcher (a walled launcher of its own instance, inst+"-chat", so the engine's janitor never sees its containers), its sweep at
 // start, the chat threads, the deputy-owner's checks and their watcher, the deputy-owner's MCP server on loopback, and the chat screens.
-func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.Services) {
+func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.Services, keeper pkgchat.Keeper) {
 	ci := inst + "-chat"
 	w := newWalls(env.DB, env.RunDir, ci)
 	rd := newReadiness(env.DB, w, env.RunDir)
@@ -69,14 +87,15 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 	}
 	alerts := ops.Store{DB: env.DB} // the owner's alert list (pkg/ops): a check's finding and a project with no environment reach the status page and the phone
 	checks := &deputy.Checks{DB: env.DB, R: r, Alerts: alerts, Observer: deputy.EgressObserver{DB: env.DB}}
-	research := researcher(appCtx, r, w, env.Admin.(broker.AdminClient))               // the researcher's workspaces (one volume per deputy-owner chat, kept by its janitor) and the screen
-	chats := &pkgchat.Chats{R: r, Research: research, Files: env.Cards.(*store.Cards)} // a message's pictures go in the card attachments' store
+	research := researcher(appCtx, r, w, env.Admin.(broker.AdminClient)) // the researcher's workspaces (one volume per deputy-owner chat, kept by its janitor) and the screen
+	chats := sessionChats(r, research, env, keeper)
 	if _, err := checks.Recover(sctx); err != nil {
 		fmt.Fprintln(os.Stderr, "serve: deputy checks recover:", err)
 	}
 	if _, err := chats.Recover(sctx); err != nil {
 		fmt.Fprintln(os.Stderr, "serve: chat recover:", err)
 	}
+	startCardResearch(appCtx, sctx, research)
 	sq := store.ScheduleQueue{DB: env.DB} // the deputy-owner's scheduled tasks (pkg/schedule): a run the last process left going is ended as interrupted before the loop starts
 	if n, err := sq.Recover(sctx); err != nil {
 		fmt.Fprintln(os.Stderr, "serve: schedules recover:", err)
@@ -87,16 +106,8 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 	scheds := &schsvc.Service{UoW: store.SchedulesUnit{DB: env.DB}, Alerts: alerts} // the one service the owner's list and the deputy-owner's schedules_* actions call
 	svcs.Schedules = scheds
 	adm := env.Admin.(broker.AdminClient)
-	props := &deputy.Proposals{DB: env.DB}
-	rctx, rcancel := context.WithTimeout(appCtx, 30*time.Second)
-	n, rerr := props.Recover(rctx)
-	rcancel()
-	if err := rerr; err != nil {
-		fmt.Fprintln(os.Stderr, "serve: proposals recover:", err)
-	} else if n > 0 {
-		fmt.Printf("serve: proposals: %d the last process left running marked failed\n", n)
-	}
-	srv := tools.New(tools.Deps{Research: researchTool(research), Hold: props.Propose, AfterResearch: (&stsvc.Service{UoW: store.SettingsUnit{DB: env.DB}}).AfterResearch, Instance: envOr("AO_INSTANCE", "ao"), Squid: envOr("AO_SQUID", "ao-squid"), DB: env.DB, Cards: env.Cards.(*store.Cards), Checks: checks, Alerts: alerts, Redact: redact.New(), CI: ciCode(env.DB, adm), Health: selfHealth, Actions: deputyGateway(svcs, adm, env.DB)}, "")
+	props := recoveredProposals(appCtx, env.DB)
+	srv := tools.New(tools.Deps{Research: researchTool(research), Hold: props.Propose, AfterResearch: (&stsvc.Service{UoW: store.SettingsUnit{DB: env.DB}}).AfterResearch, Instance: envOr("AO_INSTANCE", "ao"), Squid: envOr("AO_SQUID", "ao-squid"), DB: env.DB, Cards: env.Cards.(*store.Cards), Checks: checks, Alerts: alerts, Redact: redact.New(), CI: ciCode(env.DB, adm), Health: selfHealth, Actions: deputyGateway(svcs, adm, env.DB), Notes: projectNotes(adm), Answer: deputymoves.Cards{Engine: env.Eng.(engine.Engine), Pool: env.DB}.Answer, Runs: &deputyruns.Runs{DB: env.DB, Engine: env.Eng.(engine.Engine)}}, "")
 	// the per-boot token, written to the vault through the broker until it lands; while it does not, the server refuses every call and an alert says why
 	go srv.Register(appCtx, func(ctx context.Context, tok string) error {
 		c, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -112,11 +123,47 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 	serveTools(appCtx, srv)
 	go checks.Watch(appCtx, 30*time.Second)
 	go func() { <-appCtx.Done(); checks.Stop() }()                                         // the follows of check runs in flight end with the app; Recover records them at the next start
+	go watchRuns(appCtx, env, alerts, checks, chats)                                       // the next card of the owner's order, the woken runs and the stops
 	loop := &schedule.Loop{Q: sq, F: chats, Alerts: alerts, Unattended: checks.Unattended} // a scheduled run is unattended: the same rule as a check
 	go loop.Watch(appCtx, 30*time.Second)
 	go func() { <-appCtx.Done(); loop.Wait() }() // a scheduled run in flight ends with the app; Recover at the next start marks it interrupted
 	go chats.Watch(appCtx, 10*time.Minute)       // the sessions' timer: idle ones end, old ended ones are deleted; after Recover, which ends what the last app left open
 	chat.Register(env, chat.Deps{Chats: chats, Checks: checks, Schedules: scheds, Proposals: props, Research: research})
+}
+
+// watchRuns is the deputy-owner running a project (pkg/deputy/runs). A woken run is unattended, as a check is.
+func watchRuns(ctx context.Context, env core.Env, alerts ops.Store, checks *deputy.Checks, chats *pkgchat.Chats) {
+	runner := &deputyruns.Runs{DB: env.DB, Engine: env.Eng.(engine.Engine), Alerts: alerts, Unattended: checks.Unattended,
+		Fire: func(ctx context.Context, chat, by int64, key, text string) error {
+			_, err := chats.Fire(ctx, chat, by, key, text)
+			return err
+		}}
+	runner.Watch(ctx, 30*time.Second)
+}
+
+// projectNotes reads the verified notes of a project's memory, through the broker: the app holds no token.
+func projectNotes(adm broker.AdminClient) func(ctx context.Context, slug string) ([]memory.Note, error) {
+	return func(ctx context.Context, slug string) ([]memory.Note, error) {
+		ns, err := memory.ProjectNS(slug)
+		if err != nil {
+			return nil, err
+		}
+		out, err := adm.MemoryCall(ctx, ns, memory.Admin, "list_memory", map[string]any{"project": ns, "status": "active", "limit": memory.ListMax})
+		if err != nil {
+			return nil, err
+		}
+		var l memory.Listing
+		err = json.Unmarshal([]byte(out), &l)
+		return l.Notes, err
+	}
+}
+
+// startCardResearch closes the cards' research the last process left open, then watches for what a card's agent asks.
+func startCardResearch(appCtx, sctx context.Context, research *pkgchat.Research) {
+	if err := research.RecoverCards(sctx); err != nil {
+		fmt.Fprintln(os.Stderr, "serve: card research recover:", err)
+	}
+	go research.WatchCards(appCtx, 5*time.Second)
 }
 
 // deputyGateway is the deputy-owner's one gateway onto the owner's services (pkg/deputy/actions): the registry over svcs, the class switches read from ao.settings at every call through
@@ -241,4 +288,12 @@ func researchTool(x *pkgchat.Research) func(context.Context, int64, string) (too
 		a, err := x.Ask(ctx, run, q)
 		return tools.ResearchResult{Text: a.Text, Run: a.RunID, Pending: a.Pending, Warning: a.Warning}, err
 	}
+}
+
+// sessionChats is the chats service with what a session about a project needs (PAR-110): the vault, the keeper, and access ending with the session.
+func sessionChats(r *pkgchat.Runner, research *pkgchat.Research, env core.Env, keeper pkgchat.Keeper) *pkgchat.Chats {
+	chats := &pkgchat.Chats{R: r, Research: research, Files: env.Cards.(*store.Cards), Keeper: keeper, RedactProject: tools.RedactPatterns} // a message's pictures go in the card attachments' store
+	chats.Vault = broker.CredentialVault{C: env.Admin.(broker.AdminClient)}
+	chats.OnEnd = append(chats.OnEnd, pkgchat.Ender{Name: "session access", Do: chats.EndAccess})
+	return chats
 }

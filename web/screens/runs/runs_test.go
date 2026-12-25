@@ -180,7 +180,7 @@ func TestTheRunsListIsTheSharedTable(t *testing.T) {
 	s := newSite(t)
 	code, page := s.get(t, "/runs")
 	id := strconv.FormatInt(s.run, 10)
-	for _, want := range []string{`<table class="table table-hover align-middle dt" data-table="runs">`, `<th data-col="started" data-sort`, `<tr data-run="` + id + `" data-go="/runs/` + id + `">`, `href="/runs/` + id + `">R-` + id + `</a>`, `data-label="Agent">`} {
+	for _, want := range []string{`<table class="table align-middle dt" data-table="runs">`, `<th data-col="started" data-sort`, `<tr data-run="` + id + `" data-go="/runs/` + id + `">`, `href="/runs/` + id + `">R-` + id + `</a>`, `data-label="Agent">`} {
 		if code != 200 || !strings.Contains(page, want) {
 			t.Errorf("the Runs list lacks %s (%d)", want, code)
 		}

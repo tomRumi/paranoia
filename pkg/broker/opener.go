@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/domain/environment"
 	"agent_orchestrator/pkg/ready"
 	"agent_orchestrator/pkg/store"
@@ -115,7 +116,7 @@ func (o *Opener) Redact(ctx context.Context, runKey string, text []byte) ([]byte
 		return nil, fmt.Errorf("the broker's answer cannot be read")
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("the broker would not clean the text (HTTP %d): %s", resp.StatusCode, b[:min(len(b), 200)])
+		return nil, fmt.Errorf("the broker would not clean the text (HTTP %d): %s", resp.StatusCode, cut.Short(string(b), 200))
 	}
 	return b, nil
 }
@@ -161,7 +162,7 @@ func (o *Opener) RunEnv(ctx context.Context, sp contract.WakeSpec) (contract.Run
 		return out, err
 	}
 	if code != 200 {
-		return out, fmt.Errorf("the broker refused the run's environment (HTTP %d): %s", code, b[:min(len(b), 1<<16)])
+		return out, fmt.Errorf("the broker refused the run's environment (HTTP %d): %s", code, cut.Short(string(b), 1<<16))
 	}
 	err = json.Unmarshal(b, &out)
 	return out, err

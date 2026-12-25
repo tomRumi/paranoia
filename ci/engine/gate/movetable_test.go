@@ -3,6 +3,7 @@ package gate
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"testing"
 
@@ -15,15 +16,16 @@ import (
 // every invariant is checked, and a refused command must change nothing (rule M12).
 
 type sender struct {
-	Name string
-	Who  func(w *World) Who
+	Name  string
+	Who   func(w *World) Who
+	Asked bool // the deputy-owner on the owner's typed word
 }
 
 func senders(g *rules.Graph) []sender {
 	s := []sender{
-		{"owner", func(w *World) Who { return w.AsOwner() }},
-		{"owner-login-without-decision (admin, member)", func(w *World) Who { return w.AsMember() }},
-		{"viewer (nobody)", func(w *World) Who { return Who{"", false, w.Member} }},
+		{"owner", func(w *World) Who { return w.AsOwner() }, false},
+		{"owner-login-without-decision (admin, member)", func(w *World) Who { return w.AsMember() }, false},
+		{"viewer (nobody)", func(w *World) Who { return Who{"", false, w.Member} }, false},
 	}
 	for _, r := range g.Roles() {
 		if r == "owner" {
@@ -33,7 +35,11 @@ func senders(g *rules.Graph) []sender {
 			continue
 		}
 		r := r
-		s = append(s, sender{r, func(w *World) Who { return Who{r, false, w.Member} }})
+		who := func(w *World) Who { return Who{r, false, w.Member} }
+		s = append(s, sender{r, who, false})
+		if r == "deputy-owner" { // by itself above, on the owner's word here
+			s = append(s, sender{r + " on the owner's word", who, true})
+		}
 	}
 	return s
 }
@@ -52,6 +58,7 @@ func cellsFor(g *rules.Graph, p rules.Position, card int64) []cellSpec {
 		s := s
 		who := s.Who(&World{Owner: 1, Member: 2})
 		delegated := who.Move != "" && who.Move != "owner"
+		first := len(out)
 		for _, to := range g.Columns() {
 			reasons := []string{""}
 			if to == blocked || delegated && to == g.Implicit["backlog"].Key {
@@ -117,6 +124,13 @@ func cellsFor(g *rules.Graph, p rules.Position, card int64) []cellSpec {
 				c.Reason, cmd.Reason = "because", "because"
 			}
 			out = append(out, cellSpec{fmt.Sprintf("%s: rerun (%s)", s.Name, sees), c, cmd, s.Who})
+		}
+		if s.Asked { // only a move and a re-run read the owner's word: its other cells are those of the sender above
+			out = append(out[:first], slices.DeleteFunc(out[first:], func(c cellSpec) bool { return c.Cell.Kind != "move" && c.Cell.Kind != "rerun" })...)
+		}
+		for i := first; i < len(out); i++ { // the table's projects have no order: no card of them is in one
+			out[i].Cell.Asked, out[i].Cmd.Asked = s.Asked, s.Asked
+			out[i].Cell.Run = rules.Run{NoOrder: true, OutsideOrder: true}
 		}
 	}
 	return out
@@ -257,6 +271,7 @@ func TestMoveTable(t *testing.T) {
 			x.Close()
 		}
 	}
+	runTable(t, g, hits, &mismatches)
 	// every rule must have been exercised, or the table does not test it
 	var ids []string
 	for _, r := range rs {

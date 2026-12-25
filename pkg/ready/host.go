@@ -135,7 +135,7 @@ type facts struct {
 	// memory: on when this instance has the memory mounts (the server rows `ao memory seed` makes); then a run needs the bindings it is given, and a project must be complete
 	MemoryOn        bool
 	Mode, Project   string
-	MemoryMissing   []string // templated servers (memory) of this run whose token row does not exist
+	MemoryMissing   []Problem // one per templated server (memory) of this run whose token row does not exist
 	ProvisionFailed []string
 	Browser         bool     // the run's environment holds a browser (env_versions.browser)
 	ImageMissing    []string // of the commands the image was checked for (ao.image_checks, by its digest), those it lacks; nil: none, or never checked
@@ -269,7 +269,7 @@ func (h *Host) serverSecrets(ctx context.Context, t environment.ToolUse, agent s
 			return nil, err
 		}
 		if ref == nil {
-			f.MemoryMissing = append(f.MemoryMissing, t.Name)
+			f.MemoryMissing = append(f.MemoryMissing, MemoryProblem(t.Name, *credPath, f.Project, agent))
 			return nil, nil
 		}
 		rw = ref
@@ -351,16 +351,13 @@ func (h *Host) memoryBindings(_ context.Context, f facts) *Problem {
 	if !f.MemoryOn || f.Mode == "brainstorm" || len(f.MemoryMissing) == 0 {
 		return nil
 	}
-	var miss []string
-	for _, n := range f.MemoryMissing {
-		switch n {
-		case "project_memory":
-			miss = append(miss, "the project "+f.Project+" has no memory (run its creation again from the project page)")
-		default:
-			miss = append(miss, n+" has no token for this run (ao memory seed makes it)")
-		}
+	out := f.MemoryMissing[0] // the first finding's page is the one link of the stop
+	var words []string
+	for _, p := range f.MemoryMissing {
+		words = append(words, p.Text)
 	}
-	return &Problem{Class: Configuration, Text: "Memory is not complete for this run: " + strings.Join(miss, "; ") + ". Then Re-run."}
+	out.Text = "Memory is not complete for this run: " + strings.Join(words, " ")
+	return &out
 }
 
 // projectComplete: a project made by the New project dialog (or seeded) is complete only when every step of its creation ended well; a failed step is shown on the project page with its words and a

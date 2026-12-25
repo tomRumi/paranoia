@@ -333,7 +333,7 @@ func editEnv(ctx context.Context, r integrations.Repos, by int64, env, why strin
 		return err
 	}
 	ch := environment.Change{Limits: c.Limits, Browser: c.Browser, Dangerous: c.Dangerous, Note: why, Egress: slices.Clone(c.Egress), Files: slices.Clone(c.Files), Extra: slices.Clone(c.Extra),
-		Slots: map[string]environment.SlotAnswer{}, Skills: slices.Clone(c.Skills)}
+		Slots: map[string]environment.SlotAnswer{}, Skills: slices.Clone(c.Skills), CacheFolders: slices.Clone(c.CacheFolders), CacheCommand: c.CacheCommand}
 	for k, v := range c.Slots {
 		ch.Slots[k] = v
 	}

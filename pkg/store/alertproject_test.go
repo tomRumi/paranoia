@@ -39,9 +39,12 @@ func TestMigration0749ClosesTheAlertsOfProjectsThatAreGone(t *testing.T) {
 	}
 	x(`INSERT INTO ao.actors(kind,name) VALUES ('system','system')`)
 	x(`INSERT INTO ao.workflows(slug,name,kind) VALUES ('w','w','template')`)
+	// dbtest.Project copies the template env as today's code does, with the columns of 0757; they go again before the migrations run
+	x(`ALTER TABLE ao.env_versions ADD COLUMN cache_folders text[] NOT NULL DEFAULT '{}', ADD COLUMN cache_command text NOT NULL DEFAULT ''`)
 	for _, slug := range []string{"live", "old"} {
 		dbtest.Project(t, ctx, pool, "w", `INSERT INTO ao.projects(slug,prefix,kind,workflow_id,created_at) VALUES ($1,upper($1),'x',(SELECT id FROM ao.workflows WHERE slug='w'),now()-interval '30 days') RETURNING id`, slug)
 	}
+	x(`ALTER TABLE ao.env_versions DROP COLUMN cache_folders, DROP COLUMN cache_command`)
 	x(`UPDATE ao.projects SET archived_at=now() WHERE slug='old'`)
 	// LIVE-2 is a card made after the alert of an earlier LIVE-2 opened
 	x(`INSERT INTO ao.cards(project_id,no,title,stage_key,created_by,created_at) SELECT p.id,c.no,'c','build',(SELECT id FROM ao.actors WHERE name='system'),now()-c.age::interval

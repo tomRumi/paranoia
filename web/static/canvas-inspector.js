@@ -114,7 +114,8 @@ window.aoInspector = function (C) {
         inp(n, 'name', 'Step name'), sel(n, 'agent', 'Agent', agents),
         sel(n, 'mode', 'Mode', ['ro', 'rw']), many(n, 'mcp', 'MCP server slots', servers),
         inp(n, 'retries', 'Retries', { num: true }),
-        chk(n, 'restore_point', 'Take a restore point first')];
+        chk(n, 'restore_point', 'Take a restore point first'),
+        chk(n, 'only_with_site', 'Only when the project has a site')];
       case 'gate': return gateFields(n, agents, servers);
       case 'condition': return [
         inp(n, 'name', 'Name'), inp(n, 'on', 'Reads', { help: 'verdict: the result the step before it gave.' }),

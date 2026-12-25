@@ -46,6 +46,8 @@ type RunSpec struct {
 	Env                    []string     // fixed non-secret "NAME=value" pairs
 	SecretEnv              []string     // NAMES of variables whose values come from the podman client's environment
 	Entry                  string       // the harness entry point inside the container; default /opt/harness/run
+	Cache                  []CacheMount // the project's shared build cache, one overlay mount per folder
+	CacheBase              int64        // the base under them, put on the container as the label ao.base
 }
 
 var (
@@ -70,6 +72,12 @@ func PodmanArgs(sub []string, s RunSpec) ([]string, error) {
 	a = append(a, "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m", "--tmpfs", "/home/agent:rw,nosuid,nodev,size=256m,mode=700,U", "--network", s.Network)
 	a = append(a, s.envFlags()...)
 	a = append(a, s.mountFlags()...)
+	for _, c := range s.Cache {
+		a = append(a, overlayFlag(c)...)
+	}
+	if len(s.Cache) > 0 {
+		a = append(a, "--label", "ao.base="+strconv.FormatInt(s.CacheBase, 10))
+	}
 	entry := s.Entry
 	if entry == "" {
 		entry = "/opt/harness/run"
@@ -79,6 +87,11 @@ func PodmanArgs(sub []string, s RunSpec) ([]string, error) {
 		a = append(a, s.Arg)
 	}
 	return a, nil
+}
+
+// overlayFlag mounts one cache folder: the base is the lower layer, which podman never writes.
+func overlayFlag(c CacheMount) []string {
+	return []string{"-v", c.Base + ":" + c.Target + ":O,upperdir=" + c.Upper + ",workdir=" + c.Work}
 }
 
 // validate refuses a spec the walls cannot be built from: nothing is guessed or defaulted into a weaker wall.
@@ -100,6 +113,13 @@ func (s RunSpec) validate() error {
 	}
 	if s.ScratchVolume != "" && !nameRe.MatchString(s.ScratchVolume) {
 		return fmt.Errorf("scratch volume %q is not a volume name", s.ScratchVolume)
+	}
+	for _, c := range s.Cache {
+		for _, p := range []string{c.Base, c.Target, c.Upper, c.Work} {
+			if !filepath.IsAbs(p) || strings.ContainsAny(p, ":,") {
+				return fmt.Errorf("the cache mount %q is not an absolute path a mount can carry", p)
+			}
+		}
 	}
 	if err := s.validateSkills(); err != nil {
 		return err

@@ -24,6 +24,8 @@ type Input struct {
 	Extra              []int64
 	Slots              map[string]string // slot -> a server's name, NoneChoice, or "" (no answer)
 	Skills             []string
+	CacheFolders       string // one folder per line (PAR-180)
+	CacheCommand       string
 	Image              string // the template's and the system project's: an image to pin ("" or the current one: unchanged)
 }
 
@@ -98,7 +100,8 @@ func (s *Service) SavePart(ctx context.Context, by int64, ref Ref, part Part, in
 
 // change is the form held to its rules, as the next version's fields: the part's from the form, every other part as c has it.
 func (s *Service) change(ctx context.Context, c environment.Current, part Part, in Input) (environment.Change, error) {
-	ch := environment.Change{Limits: c.Limits, Browser: c.Browser, Dangerous: c.Dangerous, Note: strings.TrimSpace(in.Note), Egress: c.Egress, Files: c.Files, Extra: c.Extra, Slots: c.Slots, Skills: c.Skills}
+	ch := environment.Change{Limits: c.Limits, Browser: c.Browser, Dangerous: c.Dangerous, Note: strings.TrimSpace(in.Note), Egress: c.Egress, Files: c.Files, Extra: c.Extra, Slots: c.Slots, Skills: c.Skills,
+		CacheFolders: c.CacheFolders, CacheCommand: c.CacheCommand}
 	var err error
 	if part&PartContainer != 0 {
 		if err := in.Limits.Check(); err != nil {
@@ -116,6 +119,14 @@ func (s *Service) change(ctx context.Context, c environment.Current, part Part, 
 		}
 		if ch.Pin, err = s.pinFor(ctx, c, in.Image); err != nil {
 			return ch, err
+		}
+		folders, problem := environment.CacheFolders(in.CacheFolders)
+		ch.CacheFolders, ch.CacheCommand = folders, strings.TrimSpace(strings.ReplaceAll(in.CacheCommand, "\r\n", "\n"))
+		if problem == "" {
+			problem = environment.CacheSetting(ch.CacheFolders, ch.CacheCommand)
+		}
+		if problem != "" {
+			return ch, contract.Refuse(422, "%s Nothing was saved.", problem)
 		}
 	}
 	if part&PartWebsites != 0 {
@@ -285,7 +296,7 @@ func (s *Service) PinImage(ctx context.Context, by int64, project, ref string) (
 		return 0, err
 	}
 	ch := environment.Change{Limits: c.Limits, Browser: c.Browser, Dangerous: c.Dangerous, Note: "image " + p.Ref + " pinned", Egress: c.Egress, Files: c.Files, Extra: c.Extra,
-		Slots: c.Slots, Skills: c.Skills, Pin: p}
+		Slots: c.Slots, Skills: c.Skills, Pin: p, CacheFolders: c.CacheFolders, CacheCommand: c.CacheCommand}
 	return s.write(ctx, by, c, ch)
 }
 
@@ -350,6 +361,13 @@ func changes(c environment.Current, ch environment.Change) []string {
 	if c.Limits != ch.Limits || c.Browser != ch.Browser || c.Dangerous != ch.Dangerous {
 		out = append(out, fmt.Sprintf("limits: memory %s, %g CPUs, %d processes, %d MB state, browser %s, dangerous tools %s", ch.Limits.Memory, ch.Limits.CPUs, ch.Limits.Pids, ch.Limits.StateMB,
 			words(ch.Browser, "on", "off"), words(ch.Dangerous, "allowed", "not allowed")))
+	}
+	if !slices.Equal(c.CacheFolders, ch.CacheFolders) || c.CacheCommand != ch.CacheCommand {
+		if len(ch.CacheFolders) == 0 {
+			out = append(out, "build caches: off")
+		} else {
+			out = append(out, "build caches: "+strings.Join(ch.CacheFolders, ", ")+", filled by the command of this version")
+		}
 	}
 	return out
 }

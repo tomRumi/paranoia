@@ -48,7 +48,7 @@ func (c Cards) CardProject(ctx context.Context, key string) (string, error) {
 }
 
 func (c Cards) send(ctx context.Context, by contract.ActorID, id int64, kind, to, reason string) (string, error) {
-	res, err := engine.Apply(ctx, c.Engine, c.Pool, contract.Command{ID: "deputy-" + rand.Text(), Kind: kind, Card: id, ToStage: to, Reason: reason, By: by, Role: role, Round: -1})
+	res, err := engine.Apply(ctx, c.Engine, c.Pool, contract.Command{ID: "deputy-" + rand.Text(), Kind: kind, Card: id, ToStage: to, Reason: reason, By: by, Role: role, Asked: contract.OwnerAsked(ctx), Round: -1})
 	return res.Message, err
 }
 
@@ -89,4 +89,18 @@ func (c Cards) Rerun(ctx context.Context, by contract.ActorID, key, reason strin
 		return "", err
 	}
 	return c.send(ctx, by, a.id, "rerun", "", reason)
+}
+
+// Answer answers the open question of a card for the owner, from the named source. A marked question is picked first, so the engine refuses while one stands.
+func (c Cards) Answer(ctx context.Context, by contract.ActorID, key, text, source string) (string, error) {
+	a, err := c.find(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	var item int64
+	if err := c.Pool.QueryRow(ctx, `SELECT coalesce((SELECT id FROM ao.inbox_items WHERE card_id=$1 AND kind='question' AND status='open' ORDER BY never_alone='', id DESC LIMIT 1),0)`, a.id).Scan(&item); err != nil {
+		return "", err
+	}
+	res, err := engine.Apply(ctx, c.Engine, c.Pool, contract.Command{ID: "deputy-" + rand.Text(), Kind: "answer_for_owner", Card: a.id, Item: item, Option: text, Source: source, By: by, Role: role, Round: -1})
+	return res.Message, err
 }

@@ -164,8 +164,20 @@ type Position struct {
 	Placement int
 	Parked    bool  // waits for the owner's answer to a question its agent asked (waiting_owner)
 	Deciding  bool  // blocked with a waiting engine Decision (rounds exceeded)
+	Filed     bool  // a Decision an agent filed waits on the card
 	Restoring bool  // a restore of its target is asked for and not answered yet
 	Item      int64 // the Inbox item of that question; 0 when there is none
+}
+
+// Run is what holds the deputy-owner in a project the owner put it to run (card PAR-136). The zero value holds nothing.
+type Run struct {
+	Paused       bool // the owner paused it in this project
+	Stopped      bool // it stopped in this project and waits for Resume
+	Inactive     bool // the project is switched off or archived
+	NoOrder      bool // the owner has put no card of the project into an order
+	OutsideOrder bool // this card is not in the order
+	NoPlace      bool // the project's limit of cards in Build is used up
+	OwnerStopped bool // the owner cancelled, blocked or restored this Blocked card, or answered it with "stop"
 }
 
 // Cell is one question: this sender, this command, this card position.
@@ -174,6 +186,8 @@ type Cell struct {
 	Kind      string // move, approve, send_back, cancel, rerun, answer, decide
 	Role      string // move role of the sender ("" = nobody)
 	Decider   bool   // owner login role
+	Asked     bool   // the deputy-owner acts on the owner's typed word, not by itself
+	Run       Run
 	To        string // target column for a move
 	Reason    string
 	SeesNode  string // node the sender saw (approve, send_back, rerun)
@@ -199,6 +213,16 @@ func (g *Graph) mayMove(role, from, to string) bool {
 	return false
 }
 
+// startsCards: the table lets the role move a card from the Backlog to a stage.
+func (g *Graph) startsCards(role string) bool {
+	for _, col := range g.order {
+		if g.mayMove(role, g.Implicit["backlog"].Key, col) {
+			return true
+		}
+	}
+	return false
+}
+
 // Expect states what should happen.
 func (g *Graph) Expect(c Cell) Outcome {
 	var o Outcome
@@ -213,6 +237,31 @@ func (g *Graph) Expect(c Cell) Outcome {
 		}
 		if c.Pos.Parked || c.Pos.Deciding || c.Pos.Restoring {
 			refuse("M18")
+		}
+	}
+	if c.Role == "deputy-owner" && (c.Kind == "move" || c.Kind == "rerun") {
+		if c.Run.Paused {
+			refuse("M22")
+		}
+		if !c.Asked {
+			start := c.Kind == "move" && c.Pos.Column == g.Implicit["backlog"].Key && c.To != c.Pos.Column && c.To != g.Implicit["blocked"].Key
+			for _, held := range []struct {
+				rule string
+				is   bool
+			}{
+				{"M21", !g.startsCards(c.Role)},
+				{"M23", c.Run.Stopped},
+				{"M24", c.Run.Inactive},
+				{"M25", c.Run.NoOrder},
+				{"M26", c.Run.OwnerStopped && c.Pos.Column == g.Implicit["blocked"].Key},
+				{"M27", c.Pos.Deciding || c.Pos.Filed},
+				{"M28", start && c.Run.OutsideOrder},
+				{"M29", start && c.Run.NoPlace},
+			} {
+				if held.is {
+					refuse(held.rule)
+				}
+			}
 		}
 	}
 	switch c.Kind {

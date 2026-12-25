@@ -39,7 +39,7 @@ func (s *S) showProjSettings(w http.ResponseWriter, r *http.Request, u *core.Use
 	}
 	ev := proof.Parse(p.Evidence)
 	goals := p.Goals
-	if refusal != "" {
+	if refusal != "" && r.PostForm.Has("goals") { // a refused Tags form carries none of the settings form
 		ev = proof.Declared{Kind: r.PostForm.Get("evidence_kind"), URL: r.PostForm.Get("evidence_url"), Pages: projects.PageLines(r.PostForm.Get("evidence_pages"))}
 		goals = r.PostForm.Get("goals")
 	}
@@ -55,7 +55,12 @@ func (s *S) showProjSettings(w http.ResponseWriter, r *http.Request, u *core.Use
 	if code.OnHost {
 		conn.OnHost = true // the connector is the host's: the typed box is not sent, so a save leaves it as it is
 	}
-	s.page(w, r, u, status, slug+" settings", []core.Crumb{{Label: slug}, {Label: "Settings"}}, "project_settings", map[string]any{"Slug": slug, "Goals": goals, "MaxAgents": p.MaxAgents, "Rounds": roundsText(p.ReviewRounds), "WIP": p.WIPLimit, "Active": p.Active, "System": p.System, "EvKinds": evKinds, "EvURL": ev.URL, "EvPages": strings.Join(ev.Pages, "\n"), "Conn": conn, "Refusal": refusal, "RefusalFixes": r.Context().Value(fixesKey{}), "Ok": ok, "Versions": versions, "Code": code,
+	tags, err := s.projectTags(r.Context(), slug)
+	if err != nil {
+		http.Error(w, "could not read the tags: "+err.Error(), 500)
+		return
+	}
+	s.page(w, r, u, status, slug+" settings", []core.Crumb{{Label: slug}, {Label: "Settings"}}, "project_settings", map[string]any{"Slug": slug, "Goals": goals, "MaxAgents": p.MaxAgents, "Rounds": roundsText(p.ReviewRounds), "WIP": p.WIPLimit, "Active": p.Active, "System": p.System, "EvKinds": evKinds, "EvURL": ev.URL, "EvPages": strings.Join(ev.Pages, "\n"), "Conn": conn, "Refusal": refusal, "RefusalFixes": r.Context().Value(fixesKey{}), "Ok": ok, "Versions": versions, "Code": code, "Tags": tags,
 		"ConnCreds": s.credNames(r.Context(), domain.For{Use: domain.UseConnector, Project: slug})})
 }
 

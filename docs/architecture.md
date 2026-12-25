@@ -75,6 +75,14 @@ The researcher reads the open web, so its answer may hold text that tries to ste
 - **The second line.** In a turn that has read a research answer, the deputy-owner's higher-impact changes and its calls to tool servers with a login wait for the owner, whatever the score was, unless the owner allowed them.
 - **It is outbound traffic.** The answer's text leaves the host for OpenRouter and whoever runs Clef for it. The question and the chat do not. `cmd/screen-eval` measures the screen against sample texts.
 
+## Signing in with Claude
+
+**Sign in with Claude** on a model provider (`pkg/service/integrations/signin.go`) runs the installed Claude program in a short-lived container (`pkg/launcher/signin.go`):
+the walls of a run with only the sign-in hosts of the connector, nothing mounted but the harness, no secret, no container log, home and `/tmp` in memory. The owner opens the
+link in their own browser and pastes the code back. The token is given to a second container on standard input, which asks Claude one short question; only an answer saves it
+to the vault. A sign-in ends after 10 minutes, on **Cancel**, when anyone who may decide starts another, or when the app starts again. What is read from the program's screens is in
+`claudecli.go`: a harness release that changes them changes that file.
+
 ## What happens when a card starts
 
 1. **Place.** A card is placed on a stage. The engine is a tick loop on Postgres: one node transition per tick, in one transaction (`pkg/engine/engine.go`, `transition.go`). At an agent node it checks the pause switch and free slots, resolves the current agent version and provider, and writes a run row.

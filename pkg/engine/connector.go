@@ -253,7 +253,7 @@ func (e *eng) connectorTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error
 		e.recheck(tx, c, "Waiting for "+ahead+" to be published")
 		return nil
 	}
-	slug, cardKey, uid, title, head := c.Slug, c.key(), c.UID, c.Title, e.pushedHead(tx, key)
+	slug, cardKey, uid, title, head, steps := c.Slug, c.key(), c.UID, c.Title, e.pushedHead(tx, key), e.judged(tx, c, g)
 	c.ask = &call{
 		// manifest, then effect_check and publish (the guard's health looks are inside the publish call, within the one limit); a code project's look and merge are longer (checks.go)
 		bound: e.connectorBound(tx, c, 7) + gitTime,
@@ -261,7 +261,7 @@ func (e *eng) connectorTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error
 			if code, err := e.codeProfile(ctx, slug); err != nil {
 				return nil, err
 			} else if code {
-				return e.codePublish(ctx, slug, cardKey, title, head), nil
+				return e.codePublish(ctx, slug, cardKey, title, head, steps), nil
 			}
 			return e.publishTarget(ctx, slug, key, cardKey, uid)
 		},
@@ -421,6 +421,10 @@ func (e *eng) afterPublish(tx Tx, c *card, g *graph.Graph, n *graph.Node, key, h
 	if !ok {
 		return fmt.Errorf("connector node %s has no next edge", n.ID)
 	}
+	to, err := e.withoutSite(tx, c, g, to)
+	if err != nil {
+		return err
+	}
 	return e.enter(tx, c, g, to)
 }
 
@@ -509,17 +513,19 @@ type merging struct {
 		Detail string   `json:"detail"`
 		CI     *ciState `json:"ci"`
 	}
-	head string // the head pushed at this visit
-	base string // the commit of main this look brought in, "" if none
+	head  string // the head pushed at this visit
+	base  string // the commit of main this look brought in, "" if none
+	steps []judgeStep
 }
 
-// mergeRequest is the outside half of a code project's publish: the card's merge request (opened once), then the merge, which the connector does only when the request's CI is green.
-func (e *eng) mergeRequest(ctx context.Context, slug, cardKey, title string) (merging, error) {
+// mergeRequest is the outside half of a code project's publish: the card's merge request (opened once), then the merge of exactly the judged commit, which the connector does only when
+// the request's CI is green.
+func (e *eng) mergeRequest(ctx context.Context, slug, cardKey, title, head string) (merging, error) {
 	var m merging
 	if err := e.callConnector(ctx, slug, "mr_open", map[string]any{"card": cardKey, "title": cardKey + ": " + title}, &m.MR); err != nil {
 		return m, fmt.Errorf("mr_open: %v", err)
 	}
-	if err := e.callConnector(ctx, slug, "merge", map[string]any{"card": cardKey}, &m.Merge); err != nil {
+	if err := e.callConnector(ctx, slug, "merge", map[string]any{"card": cardKey, "sha": head}, &m.Merge); err != nil {
 		return m, fmt.Errorf("merge: %v", err)
 	}
 	return m, nil
@@ -540,7 +546,7 @@ func (e *eng) afterMerge(x Tx, c *card, g *graph.Graph, n *graph.Node, key strin
 	}
 	e.broughtUp(x, c, m.head, m.base)
 	recheck := func(detail string) error {
-		x.X(`UPDATE ao.effects SET output=coalesce(output,'{}')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": m.head}))
+		x.X(`UPDATE ao.effects SET output=(coalesce(output,'{}')-'unseen')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": m.head}))
 		e.recheck(x, c, detail)
 		return nil
 	}
@@ -549,13 +555,17 @@ func (e *eng) afterMerge(x Tx, c *card, g *graph.Graph, n *graph.Node, key strin
 	}
 	switch mg.Result {
 	case "merged":
+		e.noteUnjudged(x, c, n, key, m)
 		x.X(`UPDATE ao.effects SET output=$2 WHERE key=$1`, key, mustJSON(map[string]any{"url": mg.URL, "sha": mg.SHA}))
 		if err := e.resolve(x, owner, "merged"); err != nil {
 			return err
 		}
 		return e.afterPublish(x, c, g, n, key, "merged "+mg.URL+": "+mg.Detail)
 	case "base_moved":
-		e.baseMoved(x, c, key)
+		e.baseMoved(x, c, key, "main moved on: the card's branch is brought up to date and waits for its checks")
+		return nil
+	case "head_moved":
+		e.baseMoved(x, c, key, "the card's branch moved on before the merge: it is read and judged again")
 		return nil
 	case "needs_owner":
 		e.stepAside(x, c, key)

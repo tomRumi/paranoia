@@ -4,6 +4,7 @@ package setup
 // the service once (pkg/service/agents Create); the name rule, the model and harness checks, the version 1 and the history row are the service's.
 
 import (
+	"agent_orchestrator/pkg/domain/agents"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -82,7 +83,11 @@ func (s *S) newForm(r *http.Request) (map[string]any, error) {
 	for _, a := range list {
 		copies = append(copies, opt{a.Name, "Copy of " + a.Name, a.Name == f.Get("copy_of")})
 	}
-	return map[string]any{"Name": f.Get("name"), "Summary": f.Get("role_summary"), "Roles": rs, "Copies": copies, "Providers": provs, "Instructions": f.Get("instructions"),
+	maxName := agents.MaxName
+	if s.Memory != nil {
+		maxName = s.Memory.NameLimit(ctx, maxName)
+	}
+	return map[string]any{"MaxName": maxName, "Name": f.Get("name"), "Summary": f.Get("role_summary"), "Roles": rs, "Copies": copies, "Providers": provs, "Instructions": f.Get("instructions"),
 		"Fields": modelFields{Provider: provider, Model: f.Get("model"), Models: ch.Models, Harnesses: harnessOpts(ch.Harnesses)}}, nil
 }
 

@@ -49,9 +49,10 @@ func PlanInputs(ctx context.Context, q Querier, k PlanKey) (environment.Inputs, 
 	var err error
 	switch {
 	case k.Run != 0:
-		err = q.QueryRow(ctx, `SELECT coalesce(p.slug,''), coalesce(r.mode,''), r.agent_id, r.card_id IS NULL, r.node_id, r.env_version_id, wv.graph
+		err = q.QueryRow(ctx, `SELECT coalesce(p.slug,''), coalesce(r.mode,''), r.agent_id, r.card_id IS NULL, r.node_id, r.env_version_id, wv.graph,
+				r.kind='chat' AND EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=r.chat_id AND ch.project_id IS NOT NULL)
 			FROM ao.runs r LEFT JOIN ao.projects p ON p.id=r.project_id LEFT JOIN ao.workflow_versions wv ON wv.id=r.workflow_version_id WHERE r.id=$1`, k.Run).
-			Scan(&in.Project, &in.Mode, &in.Agent, &in.CardLess, &node, &in.Env.Version, &graph)
+			Scan(&in.Project, &in.Mode, &in.Agent, &in.CardLess, &node, &in.Env.Version, &graph, &in.Session)
 	case k.CardLess:
 		in.Mode, in.CardLess = k.Mode, true
 		err = q.QueryRow(ctx, `SELECT p.slug, e.current_version_id FROM ao.projects p JOIN ao.envs e ON e.project_id=p.id WHERE p.archived_at IS NULL AND CASE WHEN $1='' THEN p.kind='system' ELSE p.slug=$1 END`, k.Project).

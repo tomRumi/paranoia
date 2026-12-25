@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,5 +115,5 @@ func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "..."
+	return cut.At(s, n) + "..."
 }

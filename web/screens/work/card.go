@@ -205,8 +205,8 @@ type cardPage struct {
 	Criteria                                                                                 []critVM
 	Deleted                                                                                  []verVM // criteria deleted from the table, each by its last version
 	Placement, Attempts                                                                      int
-	Running, Blocked, Editing                                                                bool
-	CanRestore, RestoreOpen                                                                  bool
+	Running, Blocked, Editing, CanRestore, RestoreOpen                                       bool
+	Unseen                                                                                   *unseenVM
 	Restore                                                                                  []restoreVM
 	StageOptions, Prios                                                                      []opt
 	Gates                                                                                    []gateVM
@@ -216,6 +216,7 @@ type cardPage struct {
 	Runs                                                                                     []runVM
 	OKRuns, BadRuns                                                                          int
 	Env                                                                                      *envVM
+	Research                                                                                 []researchVM
 	Files                                                                                    []fileVM
 	From                                                                                     *linkVM
 	Links                                                                                    []linkVM
@@ -231,6 +232,7 @@ type cardPage struct {
 	// Start (journey 4): a card in the Backlog that its viewer may move has a Start button, which moves it to StartTo (named StartName), the first working stage
 	CanStart           bool
 	StartTo, StartName string
+	cardTagsVM
 }
 
 func runIcon(status string) string {
@@ -306,13 +308,11 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	err := w.DB.QueryRow(ctx, `SELECT c.id, c.title, c.body_md, coalesce(c.scope_md,''), p.slug, wf.name, c.state, c.state_detail, c.stage_key, coalesce(c.engine_node,''), c.priority, c.placement_seq, c.attempts, c.rounds, coalesce(c.workflow_version_id,0), coalesce(wf.current_version_id,0), c.wip_held, c.blocked_from_stage, c.gate_seq, coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(p.evidence->>'kind','')
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id JOIN ao.workflows wf ON wf.id=p.workflow_id WHERE p.prefix=$1 AND c.no=$2::int`, key[:strings.LastIndexByte(key, '-')], key[strings.LastIndexByte(key, '-')+1:]).
 		Scan(&cardID, &cp.Title, &cp.Body, &cp.Scope, &cp.Slug, &cp.Workflow, &state, &cp.StateDetail, &stage, &node, &prio, &cp.Placement, &cp.Attempts, &rounds, &wfv, &curWFV, &wipHeld, &blockedFrom, &gateSeq, &cp.FixHref, &cp.FixText, &projectKind) // FixHref: the page that fixes a block, when its finding named one (0736)
-	if err == pgx.ErrNoRows {
-		return nil, err
-	} else if err != nil {
+	if err != nil {
 		return nil, err
 	}
 	cp.cardID, cp.state, cp.stage, cp.node = cardID, state, stage, node
-	crit, err := store.Criteria(ctx, w.DB, cardID)
+	crit, err := w.criteriaAndTags(r, u, cp)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +392,7 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 		cp.CanRestore = len(cp.Restore) > 0
 	}
 	cp.stageViews(g, state, stage, blockedFrom, u.MoveRole() != "") // the stage select, the stepper and Start (card_stages.go)
-	cp.Prios = []opt{{"normal", "Normal", prio == "normal"}, {"high", "High", prio == "high"}, {"low", "Low", prio == "low"}}
+	cp.Unseen, cp.Prios = w.unseen(r, u, cardID), []opt{{"normal", "Normal", prio == "normal"}, {"high", "High", prio == "high"}, {"low", "Low", prio == "low"}}
 	// gates
 	for _, n := range g.Nodes {
 		if n.Type != graph.Gate || n.Cfg.Gate == "none" {
@@ -457,20 +457,7 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 			cp.Agent = cp.Runs[0].Agent
 		}
 	}
-	var ev envVM
-	if err := w.DB.QueryRow(ctx, `SELECT e.name, r.mode, ev.image_ref, ev.image_digest, r.container_name, h.name||' '||h.version FROM ao.runs r JOIN ao.env_versions ev ON ev.id=r.env_version_id JOIN ao.envs e ON e.id=ev.env_id JOIN ao.harness_versions h ON h.id=r.harness_version_id WHERE r.card_id=$1 ORDER BY r.id DESC LIMIT 1`, cardID).
-		Scan(&ev.Name, &ev.Mode, &ev.Image, &ev.Digest, &ev.Container, &ev.Harness); err == nil {
-		if i := strings.IndexByte(ev.Image, '@'); i >= 0 {
-			ev.Image = ev.Image[:i]
-		}
-		if i := strings.LastIndexByte(ev.Image, '/'); i >= 0 {
-			ev.Image = ev.Image[i+1:]
-		}
-		if len(ev.Image) > 40 {
-			ev.Image = ev.Image[:40] + "…"
-		}
-		cp.Env = &ev
-	}
+	cp.Env = w.cardEnv(ctx, cardID)
 	// attachments, and the screenshots a tester attached as its visitor evidence (pkg/visitor): shown on the card for the reviewer and the owner
 	frows, err := w.DB.Query(ctx, `SELECT a.sha256, a.file_name, a.mime FROM ao.evidence e JOIN ao.artifacts a ON a.id=e.artifact_id WHERE e.card_id=$1 AND e.kind IN ('attachment','screenshot') ORDER BY e.id`, cardID)
 	if err != nil {
@@ -484,6 +471,9 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 		cp.Files = append(cp.Files, f)
 	}
 	frows.Close()
+	if cp.Research, err = w.cardResearch(ctx, cardID); err != nil {
+		return nil, err
+	}
 	// links, both ways: the card this one was filed from, and the cards filed from it (an idea, a subtask)
 	var from linkVM
 	if err := w.DB.QueryRow(ctx, `SELECT p.prefix||'-'||f.no, f.title, f.stage_key FROM ao.cards c JOIN ao.cards f ON f.id=c.linked_from_card_id JOIN ao.projects p ON p.id=f.project_id WHERE c.id=$1`, cardID).

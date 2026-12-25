@@ -135,6 +135,7 @@ func NewWorld(t testing.TB, o Options) *World {
 		SELECT $1,'SW','software',(SELECT id FROM ao.workflows WHERE slug=$5),NULLIF($6,''),$2,$3,$4,'engine gate' RETURNING id`,
 		Project, o.WipLimit, o.MaxAgents, o.Rounds, workflow, connector)
 	dbtest.Slots(t, w.Ctx, w.Pool, Project, `'{"playwright":1}'::jsonb`)
+	w.X(`UPDATE ao.projects SET evidence='{"kind":"web","url":"http://site.test"}' WHERE slug=$1`, Project) // a project with a site: the live check runs
 	// the slot target is answered by the project's targets (migration 0740): server 1 is the project's one target, which its agents may change
 	w.X(`INSERT INTO ao.project_targets(project_id,name,may_change,tool_server_id) SELECT id,'site',true,1 FROM ao.projects WHERE slug=$1`, Project)
 	w.Cfg = engine.Config{Workers: 1, TxTimeout: 10 * time.Second, RunPoll: time.Hour, Safety: time.Hour, Instance: "gate",
@@ -196,6 +197,13 @@ func (w *World) Close() {
 // Restart replaces the engine with a new one on the same database and the same containers: what a process restart does. Nothing is carried over in memory.
 func (w *World) Restart() {
 	w.T.Helper()
+	if w.FL.HeadOf == nil {
+		cn := w.CN
+		w.FL.HeadOf = func(s contract.WakeSpec) string {
+			h, _ := cn.Head(context.Background(), s.Project, s.CardKey)
+			return h
+		}
+	}
 	br := w.Br
 	if br == nil {
 		br = w.CN

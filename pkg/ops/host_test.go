@@ -165,7 +165,7 @@ func TestEveryCauseHasAPhoneSwitch(t *testing.T) {
 		known[c.Name] = true
 	}
 	for _, c := range []Cause{EngineCause(nil), ReadinessCause(Probes{}), CICause(nil, nil, nil, 0), Watchdog{}.Cause(), CardSlowCause(nil, nil),
-		Backup{}.Cause(), HostMemory{}.Cause(), FailedUnits{}.Cause(), BoxCheck{}.Cause()} {
+		Backup{}.Cause(), HostMemory{}.Cause(), FailedUnits{}.Cause(), BoxCheck{}.Cause(), {Name: CauseDeputyRuns}, {Name: ProviderLimitName}} {
 		if !known[c.Name] {
 			t.Errorf("cause %q has no phone switch", c.Name)
 		}

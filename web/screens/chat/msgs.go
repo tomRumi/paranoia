@@ -32,6 +32,7 @@ type MsgVM struct {
 	// FixHref and FixLabel are the page that fixes why a turn's system line says it failed; "" when there is none.
 	FixHref, FixLabel string
 	At                *chat.PageRef // the page a user message was sent from
+	Access            bool          // a line about the session's access, or about a run without source: not a failure
 }
 
 // Msgs turns the thread into what is drawn: an agent's answer formatted. A turn that ended without an answer has its system line (pkg/chat), so nothing is inferred here.
@@ -42,7 +43,8 @@ func Msgs(ms []chat.Message) []MsgVM {
 		if m.ScreenScore != nil {
 			v.Score = strconv.FormatFloat(*m.ScreenScore, 'f', 2, 64)
 		}
-		if m.Role == "system" && m.RunID != 0 {
+		v.Access = m.Role == "system" && (strings.HasPrefix(m.Body, chat.AccessLine) || strings.HasPrefix(m.Body, chat.SourceLine))
+		if m.Role == "system" && !v.Access { // a turn refused before its run was made has no run and may still name an image
 			v.FixHref, v.FixLabel = blockfix.For("", "", m.Body)
 		}
 		suspect := m.ScreenOutcome == string(screen.Flagged) || m.ScreenOutcome == string(screen.Unscreened)

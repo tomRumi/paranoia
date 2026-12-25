@@ -127,7 +127,8 @@ Why this shape:
 The owner places a card on the board. From then on the **engine** moves it: it wakes the agent of
 each step, waits for the run to end, checks the gate, and moves the card forward or back.
 
-- An agent ends its run with a typed result through a tool. It has no tool that moves a card.
+- An agent ends its run with a typed result through a tool. An agent at work on a card has no tool that moves it;
+  the deputy-owner moves cards only where the owner ticked it, and never past a gate.
 - A gate is decided by the owner (in the Inbox), by a reviewer run, or by an earlier verdict.
   Before it passes, the engine checks that the evidence the workflow demands is present, such as
   screenshots, a diff the product recorded, or a restore point.

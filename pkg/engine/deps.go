@@ -40,8 +40,11 @@ type Connector interface {
 // Branches brings main into the card's branch of a project whose repository is on the code host, before its CI is read (pkg/gitsync). head is "" when the branch holds nothing
 // beyond main; base is the commit of main the update
 // merged in, "" when the branch had all of main already. An error with ConflictFiles() names the files; one with Diverged() needs a person.
+// Head is the branch's head ("" when it holds nothing beyond main). Unseen lists the commits of head that a run that was given seen did not see, clean merges of main not counted.
 type Branches interface {
 	Update(ctx context.Context, project, cardKey string) (head, base string, err error)
+	Head(ctx context.Context, project, cardKey string) (string, error)
+	Unseen(ctx context.Context, project, head, seen string) ([]contract.Commit, error)
 }
 
 // Evidence checks a gate's required evidence (design 4.4) and returns what is missing, in words. approver is the run the reviewer's own entries are judged by: the approver's review

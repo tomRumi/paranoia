@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/cut"
@@ -76,7 +75,7 @@ type Walls struct {
 	TakeBack func(ctx context.Context, containerName string) error
 	// Work brings an agent's /work (its own clone, one per agent per card) up to the card's branch before a wake (design 9.4); WorkBack reads what an rw run committed back into the project's
 	// repository (Walls.TakeWorkBack: the engine asks it when the run's container has exited). Both nil: no project keeps its work in git. A *gitsync.ConflictError from Work is a configuration problem naming the files.
-	Work     func(ctx context.Context, sp contract.WakeSpec, workDir string) error
+	Work     func(ctx context.Context, sp contract.WakeSpec, workDir string) (head, notice string, err error) // head: contract.WakeSpec.Head; notice: what the agent and the owner must be told of /work
 	WorkBack func(ctx context.Context, containerName string) error
 	Entry    string                       // harness entry inside the container; default /opt/harness/run
 	Seccomp  string                       // the browser's seccomp profile (WriteBrowserSeccomp); applied to the runs of a browser environment only
@@ -93,6 +92,7 @@ type Walls struct {
 	// Gave records what the launcher gave the prepared run (runs.received, its launcher half), after its skills are placed. Asked again on every launch tick, it replaces
 	// what it wrote. A failure stops Prepare: a run whose evidence cannot be kept is not started. nil: nothing is recorded.
 	Gave func(ctx context.Context, sp contract.WakeSpec, g Given) error
+	Base func(ctx context.Context, sp contract.WakeSpec) (*Base, error) // the shared build cache the run starts on, recorded; nil or no base: none
 }
 
 // DefaultLimits are used when nothing says otherwise; an env version overrides them (env_versions.memory, cpus, pids).
@@ -280,10 +280,16 @@ func (w *Walls) Prepare(ctx context.Context, sp contract.WakeSpec) (contract.Wak
 		return sp, err
 	}
 	if w.Work != nil {
-		if err := w.Work(ctx, sp, filepath.Join(w.Step.Workspace(sp), "work")); err != nil {
-			return sp, workProblem(err)
+		head, notice, err := w.Work(ctx, sp, filepath.Join(w.Step.Workspace(sp), "work"))
+		if err != nil {
+			return sp, workProblem(err, sp.Project == "" && sp.CardKey == "")
+		}
+		sp.Head = head
+		if notice != "" {
+			sp.Notice, sp.Message = notice, "["+notice+"]\n\n"+sp.Message
 		}
 	}
+	base := w.placeCache(ctx, sp)
 	var hosts []string
 	if w.Hosts != nil {
 		if hosts, err = w.Hosts(ctx, sp); err != nil {
@@ -323,7 +329,7 @@ func (w *Walls) Prepare(ctx context.Context, sp contract.WakeSpec) (contract.Wak
 			log.Printf("launcher: memory at the start of %s: %v", sp.RunKey, err)
 		}
 	}
-	if err := w.placeSkills(ctx, sp, hosts); err != nil { // before the render: the run row records the commit of each skill's source, and ready.md names what is mounted
+	if err := w.placeSkills(ctx, sp, hosts, base); err != nil { // before the render: the run row records the commit of each skill's source, and ready.md names what is mounted
 		return sp, err
 	}
 	return sp, w.writeRendered(ctx, sp)
@@ -373,6 +379,7 @@ func (w *Walls) RunSpec(sp contract.WakeSpec) RunSpec {
 		rs.SeccompProfile = w.Seccomp
 	}
 	rs.ScratchVolume = sp.ScratchVolume
+	w.mountCache(sp.Name, &rs)
 	if w.Broker != nil {
 		rs.SocketDir = w.socketDir(sp.Name)
 		rs.Env = append(rs.Env, "FACTORY_BROKER=1") // the harness then treats a missing socket as a broker that is down, not as "no broker needed"
@@ -419,6 +426,7 @@ func (w *Walls) runCmd2(ctx context.Context, sp contract.WakeSpec, sub ...string
 		return err
 	}
 	if out, err := w.podEnv(ctx, env, args...); err != nil {
+		w.cacheFailed(sp.Name, rs)
 		return fmt.Errorf("podman %s: %v: %s", sub[0], err, out)
 	}
 	return nil
@@ -502,86 +510,6 @@ func (w *Walls) teardown(ctx context.Context, name string) error {
 		w.NetworkGone(ctx, name)
 	}
 	return nil
-}
-
-// SweepNetworks removes run networks (and their lists) of this instance that have no container and are older than minAge, and lists that belong to no network any more. A network
-// is made in Prepare, before its container exists, so a young one is never touched. With dry set it only lists. It is what `ao janitor` calls. The names come back: networks as
-// their name, lists as "list <file>".
-func (w *Walls) SweepNetworks(ctx context.Context, minAge time.Duration, dry bool) ([]string, error) {
-	out, err := w.Pod(ctx, "network", "ls", "--filter", "label=ao.instance="+w.Instance, "--format", "{{.Name}}")
-	if err != nil {
-		return nil, fmt.Errorf("podman network ls: %v: %s", err, out)
-	}
-	var gone []string
-	var errs []error // a network that cannot be removed is reported, and the sweep goes on with the rest
-	for _, n := range strings.Fields(out) {
-		name, ok := strings.CutPrefix(n, "aonet-")
-		if !ok {
-			continue
-		}
-		old, err := w.networkOlderThan(ctx, n, minAge)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if !old {
-			continue
-		}
-		if _, rc, err := w.podRC(ctx, "container", "exists", name); err != nil || rc != 1 { // only "does not exist" frees the network
-			continue
-		}
-		if !dry {
-			if err := w.teardown(ctx, name); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-		}
-		gone = append(gone, n)
-	}
-	lists, err := w.sweepLists(ctx, minAge, dry)
-	return append(gone, lists...), errors.Join(append(errs, err)...)
-}
-
-func (w *Walls) networkOlderThan(ctx context.Context, net string, minAge time.Duration) (bool, error) {
-	cr, _, err := w.podRC(ctx, "network", "inspect", net, "--format", "{{.Created.Unix}}")
-	if err != nil {
-		return false, err
-	}
-	sec, perr := strconv.ParseInt(strings.TrimSpace(cr), 10, 64)
-	return perr == nil && time.Since(time.Unix(sec, 0)) >= minAge, nil
-}
-
-// sweepLists removes egress lists whose subnet no run network has (the network was removed some other way): a list outlives its network only by accident, and a stale one would
-// hand the next run on that subnet somebody else's hosts until Prepare rewrites it.
-func (w *Walls) sweepLists(ctx context.Context, minAge time.Duration, dry bool) ([]string, error) {
-	files, _ := filepath.Glob(filepath.Join(w.Net.ListsDir, w.Net.Base+".*.list"))
-	var gone []string
-	for _, f := range files {
-		fi, err := os.Stat(f)
-		if err != nil || time.Since(fi.ModTime()) < minAge {
-			continue
-		}
-		var oct int
-		if _, err := fmt.Sscanf(filepath.Base(f), w.Net.Base+".%d.list", &oct); err != nil {
-			continue
-		}
-		if has, err := w.hasNetworkOnOctet(ctx, oct); err != nil || has {
-			continue
-		}
-		gone = append(gone, "list "+filepath.Base(f))
-		if !dry {
-			os.Remove(f)
-		}
-	}
-	return gone, nil
-}
-
-func (w *Walls) hasNetworkOnOctet(ctx context.Context, oct int) (bool, error) {
-	out, err := w.Pod(ctx, "network", "ls", "--format", "{{range .Subnets}}{{.Subnet}} {{end}}")
-	if err != nil {
-		return false, err
-	}
-	return strings.Contains(out, fmt.Sprintf("%s.%d.0/24", w.Net.Base, oct)), nil
 }
 
 // makeSocketDir makes the directory in which the broker (another user) binds the run's socket. In production /srv/ao_app/run carries a default ACL that gives ao_broker rwx; the

@@ -1,9 +1,11 @@
 package broker
 
 import (
+	"agent_orchestrator/pkg/ready"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -405,4 +407,17 @@ func agentNames(t *testing.T, pool *pgxpool.Pool) []string {
 		out = append(out, n)
 	}
 	return out
+}
+
+// A run that lacks its memory token is a configuration problem, so it blocks at once and its card links the page that makes the token.
+func TestAMissingMemoryTokenIsAProblemThatNamesThePage(t *testing.T) {
+	w, _ := memoryWorld(t, "rw")
+	if _, err := w.pool.Exec(context.Background(), `DELETE FROM ao.secret_refs WHERE name='memory/ao-p-demo/run.engineer'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := BuildGrant(context.Background(), w.pool, w.key)
+	var pe *ready.ProblemError
+	if !errors.As(err, &pe) || pe.Problem.Class != ready.Configuration || pe.Problem.Fix == nil || pe.Problem.Fix.Href != "/projects/demo#memory-tokens" {
+		t.Fatalf("want the problem that names the project's page, got %v", err)
+	}
 }

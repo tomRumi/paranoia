@@ -7,10 +7,12 @@ package provision
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -95,33 +97,60 @@ func (p *P) Agents(ctx context.Context) ([]string, error) {
 }
 
 // refs makes the secret_refs rows of a namespace's tokens: one row per vault field (memory.TokensOf), so Setup lists each token, the memory servers' templated credentials find the one a run
-// is to present, and the broker mints exactly these. A project's run tokens are one per agent (row memory/<ns>/run.<agent>).
-func (p *P) refs(ctx context.Context, scope, ns, name string) error {
+// is to present, and the broker mints exactly these. A project's run tokens are one per agent (row memory/<ns>/run.<agent>). It returns the names of the rows it inserted, also with an error.
+func (p *P) refs(ctx context.Context, scope, ns, name string) (made []string, err error) {
 	var who []string
 	switch scope {
 	case "project":
-		var err error
 		if who, err = p.Agents(ctx); err != nil {
-			return err
+			return nil, err
 		}
 	case "agent":
 		who = []string{name}
 	}
 	for _, tk := range memory.TokensOf(scope, who...) {
-		if _, err := p.DB.Exec(ctx, `INSERT INTO ao.secret_refs(name,bao_path,bao_field) VALUES ($1,$2,$3) ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING`, "memory/"+ns+"/"+tk.Field, memory.SecretPath(p.Mount, ns), tk.Field); err != nil {
-			return err
+		var row string
+		err := p.DB.QueryRow(ctx, `INSERT INTO ao.secret_refs(name,bao_path,bao_field) VALUES ($1,$2,$3) ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING name`, "memory/"+ns+"/"+tk.Field, memory.SecretPath(p.Mount, ns), tk.Field).Scan(&row)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return made, err
+		}
+		made = append(made, row)
+	}
+	return made, nil
+}
+
+// making lets one pass at a time make tokens in this process: a pass that fails takes its rows back, and no other pass may have counted on them in between (it would write the token file without them).
+var making = make(chan struct{}, 1)
+
+// tokens writes a namespace's rows and has the broker mint their tokens. A row means a token was made: what this call inserted is removed again when it fails.
+func (p *P) tokens(ctx context.Context, scope, ns, name string) error {
+	select {
+	case making <- struct{}{}:
+		defer func() { <-making }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	made, err := p.refs(ctx, scope, ns, name)
+	if err == nil {
+		err = p.Admin.MemoryEnsure(ctx, ns, scope)
+	}
+	if err != nil && len(made) > 0 {
+		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // the failure may be the caller's time running out
+		defer cancel()
+		if _, derr := p.DB.Exec(undo, `DELETE FROM ao.secret_refs WHERE removed_at IS NULL AND name = ANY($1)`, made); derr != nil {
+			err = errors.Join(err, derr)
 		}
 	}
-	return nil
+	return err
 }
 
 // Namespace makes one namespace complete: the secret_refs rows of its tokens, then the tokens through the broker. scope is project, agent or shared; name is the project's slug, the agent's
 // name, or the shared space's. A new agent also gets its token in every project (D2), so its first run can write.
 func (p *P) Namespace(ctx context.Context, scope string, ns, name string) error {
-	if err := p.refs(ctx, scope, ns, name); err != nil {
-		return err
-	}
-	if err := p.Admin.MemoryEnsure(ctx, ns, scope); err != nil {
+	if err := p.tokens(ctx, scope, ns, name); err != nil {
 		return err
 	}
 	if scope != "agent" {

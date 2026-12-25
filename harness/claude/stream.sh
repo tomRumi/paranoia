@@ -1,10 +1,15 @@
 # harness/claude/stream.sh: what the Claude CLI's stream-json says about a run, read by harness/claude/run (and by cmd/ao's tests). $RAW is the stream, $ERRF the CLI's stderr.
 # the error text of the run, from the result event (stderr only when there is none: a notice on stderr beside a good result is not an error)
 err_text() {
-  local t; t="$(jq -rs '[.[]|select(.type=="result")]|last|if . == null then "NORESULT" elif .is_error then ((.subtype // "") + " " + (.result // "")) else "" end' "$RAW" 2>/dev/null)"
+  local t; t="$(jq -rs '[.[]|select(.type=="result")]|last|if . == null then "NORESULT" elif .is_error then ((.subtype // "") + " " + (.result // "") + (if .api_error_status and ((.result // "")|contains("API Error")|not) then " API Error: \(.api_error_status)" else "" end)) else "" end' "$RAW" 2>/dev/null)"
   [ "$t" = NORESULT ] && t="no result event $(tail -c 400 "$ERRF" 2>/dev/null)"
   echo "$t"
 }
+# the CLI's last word on the subscription's limit, when that word refuses requests (rate_limit_info of its last rate_limit_event); else empty. With paid extra usage it says "rejected"
+# while the requests are served (isUsingOverage): no refusal.
+rejected_event() { jq -cs '[.[]|select(.type=="rate_limit_event")]|last|.rate_limit_info|select(.status=="rejected" and .isUsingOverage!=true)' "$RAW" 2>/dev/null; }
+# run_limit CODE TEXT : the limit of a run that ended on one, empty otherwise. Only exit 12 says it did: the event names the kind and the time, it never makes a fault a wait.
+run_limit() { [ "$1" = 12 ] && limit_json "$2" "$(rejected_event)"; return 0; }
 # true when the CLI marked its last answer of the MAIN conversation "model_not_found": the provider does not know the run's model. A subagent's own events (parent_tool_use_id set) and
 # the same words inside a tool result do not count.
 model_unknown() {

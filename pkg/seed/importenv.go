@@ -70,10 +70,10 @@ func (im *importer) envs() error {
 		if err != nil {
 			return fmt.Errorf("env %s: %w", name, err)
 		}
-		ver, err := im.insert("", `INSERT INTO ao.env_versions(env_id,version,image_ref,image_digest,tools,mcp_server_ids,egress,secrets,memory,cpus,pids,shm,state_max_mb,browser,allow_dangerous,skills,slots,note,created_by)
-			VALUES ($1,1,$2,nullif($3,''),$4,$5,$6,$7,$8,$9::text::numeric,$10,$11,$12,$13,$14,$15,$16,'config import',$17) RETURNING id`,
+		ver, err := im.insert("", `INSERT INTO ao.env_versions(env_id,version,image_ref,image_digest,tools,mcp_server_ids,egress,secrets,memory,cpus,pids,shm,state_max_mb,browser,allow_dangerous,skills,slots,note,created_by,cache_folders,cache_command)
+			VALUES ($1,1,$2,nullif($3,''),$4,$5,$6,$7,$8,$9::text::numeric,$10,$11,$12,$13,$14,$15,$16,'config import',$17,$18,$19) RETURNING id`,
 			id, ref, dig, arr(v.Tools), servers, arr(v.Egress), sj, v.Memory, v.CPUs.String(), v.Pids, v.Shm, v.StateMaxMB, v.Browser, v.AllowDangerous,
-			nz(skills), environment.SlotsJSON(slots), im.by)
+			nz(skills), environment.SlotsJSON(slots), im.by, nz(v.CacheFolders), v.CacheCommand)
 		if err == nil {
 			err = store.MakeEnvCurrent(im.ctx, im.tx, id, ver)
 		}

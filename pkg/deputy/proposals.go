@@ -1,6 +1,7 @@
 package deputy
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -56,7 +57,7 @@ func (p Proposal) Line() string {
 	}
 	a := strings.TrimSpace(string(p.Args))
 	if len(a) > 600 {
-		a = a[:600] + "..."
+		a = cut.At(a, 600) + "..."
 	}
 	if p.Source == SourceDeputy && p.Tool != "" {
 		what = p.Tool + " " + what
@@ -78,7 +79,7 @@ func (s *Proposals) Propose(ctx context.Context, runID int64, source, name, tool
 		args = json.RawMessage("{}")
 	}
 	var id int64
-	err := s.DB.QueryRow(ctx, `INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args) SELECT r.chat_id, r.id, $2, $3, $4, $5::jsonb FROM ao.runs r WHERE r.id=$1 AND (r.open_egress OR r.research_marked OR ($2='deputy' AND $4<>'')) AND r.chat_id IS NOT NULL RETURNING id`,
+	err := s.DB.QueryRow(ctx, `INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args) SELECT r.chat_id, r.id, $2, $3, $4, $5::jsonb FROM ao.runs r WHERE r.id=$1 AND (r.open_egress OR r.writes_held OR r.research_marked OR ($2='deputy' AND $4<>'')) AND r.chat_id IS NOT NULL RETURNING id`,
 		runID, source, name, tool, string(args)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("run R-%d has no open egress, no research mark or no chat: nothing to propose", runID)

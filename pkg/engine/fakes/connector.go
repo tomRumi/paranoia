@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"agent_orchestrator/pkg/contract"
 )
 
 // Connector is the fake project connector (design 4.6): restore points and publishes that are remembered by key, so asking twice with one key does the work once.
@@ -45,6 +47,7 @@ type CodeHost struct {
 	CI string // the CI of every request's head: pending, success, failure, cancelled or none ("" = success)
 	// The branch and the request's head (PAR-57). Every call reads them.
 	Moved        string   // "" = the branch is at head-<card>; else the head Update answers with and the request shows
+	Pushed       string   // someone pushed this commit to the card's branch after the runs: nobody has seen it
 	Stale        string   // non-empty: ci_status shows this commit, not the branch's head (an older commit's CI)
 	Conflict     []string // Update answers a conflict in these files
 	Diverged     bool     // Update answers that host and box both moved on
@@ -76,6 +79,9 @@ func (divergedError) Error() string {
 func (divergedError) Diverged() bool { return true }
 
 func (h *CodeHost) head(card string) string {
+	if h.Pushed != "" {
+		return h.Pushed
+	}
 	if h.Moved != "" {
 		return h.Moved
 	}
@@ -103,6 +109,29 @@ func (c *Connector) Update(_ context.Context, _, card string) (head, base string
 	return h.head(card), h.Base, nil
 }
 
+func (c *Connector) Head(_ context.Context, _, card string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := c.Code
+	if h == nil || h.NoWork {
+		return "", nil
+	}
+	if h.Silent {
+		return "", fmt.Errorf("the host did not answer")
+	}
+	return h.head(card), nil
+}
+
+// Unseen is one commit, the head, when a run was given another one. The head Update moved to (Moved) is a clean merge of main: not counted.
+func (c *Connector) Unseen(_ context.Context, _, head, seen string) ([]contract.Commit, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if head == seen || (c.Code != nil && head == c.Code.Moved) {
+		return nil, nil
+	}
+	return []contract.Commit{{SHA: head, Author: "someone", Subject: "a commit nobody saw"}}, nil
+}
+
 // Updates says how often the branch was brought up to date.
 func (c *Connector) Updates() int {
 	c.mu.Lock()
@@ -111,7 +140,7 @@ func (c *Connector) Updates() int {
 }
 
 // code answers the code profile's verbs for one card.
-func (h *CodeHost) code(verb, card string) ([]byte, error) {
+func (h *CodeHost) code(verb, card, sha string) ([]byte, error) {
 	if h.Silent {
 		return nil, fmt.Errorf("fake code host: %s: the host did not answer", verb)
 	}
@@ -146,6 +175,10 @@ func (h *CodeHost) code(verb, card string) ([]byte, error) {
 	case "merge":
 		c := ci()
 		switch {
+		case sha != "" && sha != h.head(card) && !h.merged[card]:
+			out = map[string]any{"result": "head_moved", "url": pr, "ci": c, "detail": "not merged: the branch is at another commit"}
+		case sha == "" && !h.merged[card] && !((h.Fence || h.FenceCard == card) && h.OwnerMerged):
+			out = map[string]any{"result": "refused", "url": pr, "ci": c, "detail": "no commit to merge was named"}
 		case h.merged[card] || (h.Fence || h.FenceCard == card) && h.OwnerMerged:
 			h.merged[card] = true
 			out = map[string]any{"result": "merged", "already": true, "url": pr, "sha": "head-" + sum(card), "ci": c, "detail": "already merged"}
@@ -287,7 +320,8 @@ func (c *Connector) call(ctx context.Context, project, verb string, in any) (out
 			return []byte(`{"profile":"code","verbs":["manifest","health","branch_open","mr_open","ci_status","ci_log","merge"]}`), nil
 		}
 		card, _ := m["card"].(string)
-		return c.Code.code(verb, card)
+		sha, _ := m["sha"].(string)
+		return c.Code.code(verb, card, sha)
 	}
 	switch verb {
 	case "manifest":

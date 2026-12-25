@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/connector"
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/gitsync"
 )
 
@@ -83,6 +84,24 @@ func TestTwoApprovedCardsArePublishedOnARealForgejo(t *testing.T) {
 		}
 		return got.Bytes()
 	}
+	// headOf is the commit a card's branch is at on the host, "" when it has none yet: a run is given that commit (WakeSpec.Head), and Publish merges only one that was judged (PAR-174).
+	headOf := func(card string) string {
+		req, _ := http.NewRequest("GET", url+"/api/v1/repos/"+repo+"/branches/card/"+card, nil)
+		req.Header.Set("Authorization", "token "+tok)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return ""
+		}
+		defer res.Body.Close()
+		var b struct {
+			Commit struct {
+				ID string `json:"id"`
+			} `json:"commit"`
+		}
+		json.NewDecoder(res.Body).Decode(&b)
+		return b.Commit.ID
+	}
+	w.FL.HeadOf = func(s contract.WakeSpec) string { return headOf(s.CardKey) }
 	commit := func(branch, file string) {
 		t.Helper()
 		api("POST", "/contents/"+file, map[string]any{"branch": branch, "message": file, "content": base64.StdEncoding.EncodeToString([]byte(file + "\n"))})
@@ -100,7 +119,7 @@ func TestTwoApprovedCardsArePublishedOnARealForgejo(t *testing.T) {
 
 	// the host itself, asked to merge a branch that lacks main's newest commit, is read as a moved base
 	lc.Call(w.Ctx, Project, "mr_open", map[string]any{"card": cardKeyOf(w, b), "title": "second"})
-	raw, err = lc.Call(w.Ctx, Project, "merge", map[string]any{"card": cardKeyOf(w, b)})
+	raw, err = lc.Call(w.Ctx, Project, "merge", map[string]any{"card": cardKeyOf(w, b), "sha": headOf(cardKeyOf(w, b))})
 	if err != nil || !strings.Contains(string(raw), `"base_moved"`) {
 		t.Fatalf("a merge at a moved base: %v %s", err, raw)
 	}

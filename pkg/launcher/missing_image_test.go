@@ -34,12 +34,12 @@ func TestAMissingGitHelperImageBlocksInWordsAndSaysWhatToDo(t *testing.T) {
 	if err := gs.Init(context.Background(), "proj", ""); err != nil {
 		t.Fatal(err)
 	}
-	err := gs.Prepare(context.Background(), "proj", "P-1", t.TempDir())
+	_, err := gs.Prepare(context.Background(), "proj", "P-1", t.TempDir(), false)
 	if err == nil {
 		t.Fatal("a helper image that is not there must fail the preparation")
 	}
 	var pe *ready.ProblemError
-	if !errors.As(workProblem(err), &pe) {
+	if !errors.As(workProblem(err, false), &pe) {
 		t.Fatalf("the failure is a finding of the readiness check, got %v", err)
 	}
 	if pe.Problem.Class != ready.Configuration || pe.Problem.Code != "image_missing" {

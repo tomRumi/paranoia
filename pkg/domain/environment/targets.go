@@ -44,8 +44,14 @@ func WhyTargetHost(target string) string {
 	return "added because the project's target " + target + " is there"
 }
 
-// namesTarget says whether the run's own node lists the slot TargetSlot: only then does the run get the project's targets.
+// WhySessionTarget is the reason for a server a project's target is reached by, in a session about the project.
+func WhySessionTarget(target string) string { return "target " + target + " of the session's project" }
+
+// namesTarget says whether the run's own node lists the slot TargetSlot, or the run is a session about the project: only then does the run get the project's targets.
 func namesTarget(in Inputs) bool {
+	if in.Session {
+		return true
+	}
 	for _, n := range in.Workflow {
 		if n.ID == in.Node {
 			for _, s := range n.Slots {

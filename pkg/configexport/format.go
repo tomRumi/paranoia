@@ -154,6 +154,9 @@ type EnvVersion struct {
 	// Skills and Slots: the project's skills and slot answers (migration 0731), slots by server name or "none". nil Slots: an export from before 0731, which has them on the project.
 	Skills []string          `json:"skills"`
 	Slots  map[string]string `json:"slots"`
+	// CacheFolders and CacheCommand: the shared build cache (migration 0757); an older export has neither.
+	CacheFolders []string `json:"cache_folders"`
+	CacheCommand string   `json:"cache_command"`
 }
 
 // Targets is projects/<slug>/targets.json: the project's live targets, each reached by an MCP server of the export (by name).

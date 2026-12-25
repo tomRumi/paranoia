@@ -345,7 +345,7 @@ func TestAQuestionSurvivesStartingToRunning(t *testing.T) {
 func TestPillsAndStripRenderForThePush(t *testing.T) {
 	w := &W{}
 	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
-	vm := &boardVM{Slug: "demo", Pills: []pill{{"all", "All", 3, true}}, OOB: true}
+	vm := &boardVM{Slug: "demo", Pills: []pill{{"all", "All", "/board/demo", 3, true}}, OOB: true}
 	if h := string(w.render("strip", vm)); !strings.Contains(h, `id="elsewhere"`) || !strings.Contains(h, `hx-swap-oob="true"`) || !strings.Contains(h, "hidden") {
 		t.Errorf("an empty strip must be a hidden, swappable element: %s", h)
 	}

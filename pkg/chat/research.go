@@ -35,7 +35,7 @@ const (
 	threadMax   = 4000 // what the thread line shows of an answer
 )
 
-// Research starts the researcher's runs for the deputy-owner's research tool.
+// Research starts the researcher's runs: for the deputy-owner's research tool (a chat) and for a card's (cardresearch.go).
 type Research struct {
 	R *Runner
 	// V is the box's scratch volumes: one per deputy-owner chat is the researcher's /state, its workspace and its session (pkg/launcher scratch.go). nil: research is not available.
@@ -160,6 +160,10 @@ func (x *Research) deliver(ctx context.Context, chat, runID int64, o Outcome, la
 		msg := fmt.Sprintf("Research stopped: run R-%d was %s.", runID, Text(o.Reason))
 		_, err := x.R.DB.Exec(ctx, `INSERT INTO ao.messages(chat_id, role, body, run_id, created_by, stopped) SELECT id, 'system', $2, $3, agent_id, true FROM ao.chats WHERE id=$1`, chat, msg, runID)
 		return "", "", errors.Join(errors.New(msg), err)
+	}
+	// an allowed access of a project session waits for one more click from here on (ao.chats.research_seq, migration 0753): counted before the line can be read
+	if _, err := x.R.DB.Exec(ctx, `UPDATE ao.chats SET research_seq=research_seq+1 WHERE id=$1`, chat); err != nil {
+		return "", "", fmt.Errorf("the answer of research run R-%d is not given: that it reached the session could not be recorded: %w", runID, err)
 	}
 	if o.Status != "ok" || text == "" {
 		why := o.Reason
@@ -370,7 +374,15 @@ func (x *Research) Sweep(ctx context.Context) error {
 	for _, id := range idle {
 		errs = append(errs, x.End(ctx, id, "idle"))
 	}
-	lr, err := x.R.DB.Query(ctx, `SELECT volume FROM ao.research_scratch WHERE ended_at IS NULL`)
+	cards, err := x.ids(ctx, `SELECT card_id FROM ao.card_scratch s WHERE ended_at IS NULL AND last_used < now() - $1::interval
+		AND NOT EXISTS (SELECT 1 FROM ao.card_research q WHERE q.card_id=s.card_id AND q.state IN ('asked','running'))`, fmt.Sprintf("%d seconds", int64(x.idle(ctx).Seconds())))
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	for _, id := range cards {
+		errs = append(errs, x.endScratch(ctx, id, "idle"))
+	}
+	lr, err := x.R.DB.Query(ctx, `SELECT volume FROM ao.research_scratch WHERE ended_at IS NULL UNION ALL SELECT volume FROM ao.card_scratch WHERE ended_at IS NULL`)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}

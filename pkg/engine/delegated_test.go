@@ -36,13 +36,25 @@ func (r *rig) exec(sql string, args ...any) {
 }
 
 // deputy sends a command as the deputy-owner does.
+// deputy is the deputy-owner acting on the owner's word; itself is it acting on its own.
 func (r *rig) deputy(kind string, card int64, to, reason string) error {
+	r.t.Helper()
+	return r.send(true, contract.Command{Kind: kind, Card: card, ToStage: to, Reason: reason})
+}
+
+func (r *rig) itself(kind string, card int64, to string) error {
+	r.t.Helper()
+	return r.send(false, contract.Command{Kind: kind, Card: card, ToStage: to, Reason: "the next card"})
+}
+
+func (r *rig) send(asked bool, cmd contract.Command) error {
 	r.t.Helper()
 	var by int64
 	if err := r.pool.QueryRow(r.ctx, `SELECT id FROM ao.actors WHERE name='deputy-owner'`).Scan(&by); err != nil {
 		r.t.Fatal(err)
 	}
-	_, err := engine.Apply(r.ctx, r.eng, r.pool, contract.Command{ID: fmt.Sprintf("do-%d", time.Now().UnixNano()), Kind: kind, Card: card, ToStage: to, Reason: reason, By: contract.ActorID(by), Role: "deputy-owner", Round: -1})
+	cmd.ID, cmd.By, cmd.Role, cmd.Asked, cmd.Round = fmt.Sprintf("do-%d", time.Now().UnixNano()), contract.ActorID(by), "deputy-owner", asked, -1
+	_, err := engine.Apply(r.ctx, r.eng, r.pool, cmd)
 	return err
 }
 

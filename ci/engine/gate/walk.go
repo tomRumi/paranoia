@@ -358,6 +358,9 @@ func (k *Walker) command(a Action) string {
 		}
 		return ""
 	}
+	cell.Asked = role == "deputy-owner" && a.B%2 == 1 // from the byte already drawn: half of the deputy-owner's commands are on the owner's typed word
+	cell.Run = rules.Run{NoOrder: true, OutsideOrder: true}
+	cmd.Asked = cell.Asked
 	exp := g.Expect(cell)
 	if n := k.armed[mc.idx]; n > 0 && exp.Permit { // failures are armed for a command the rules allow (a refused one starts no tick)
 		mc.failN = n

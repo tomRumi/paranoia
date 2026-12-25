@@ -433,6 +433,10 @@ func TestTheGitHubConnectorTakesACardToMain(t *testing.T) {
 	if c["state"] != CIGreen || c["url"] != mr["url"] || c["runs"].([]any)[0].(map[string]any)["workflow"] != "smoke" {
 		t.Fatalf("ci_status of a green run: %v", c)
 	}
+	if m := must("merge", map[string]any{"card": "P1-7", "sha": "c0"}); m["result"] != HeadMoved || len(f.merges) != 0 {
+		t.Fatalf("merge of a head that is not the branch's: %v", m)
+	}
+	card = map[string]any{"card": "P1-7", "sha": "c1"}
 	m := must("merge", card)
 	if m["result"] != Merged || m["sha"] != "mc1" || f.branches["main"] != "mc1" || !f.has("mc1", "c1") || !f.called("/compare/mc1...c1") {
 		t.Fatalf("merge: %v, main %s", m, f.branches["main"])
@@ -474,7 +478,7 @@ func TestGitHubNothingRequiredMeansNothingToWaitFor(t *testing.T) {
 	f := newFakeGitHub(t)
 	call := func(verb string) map[string]any {
 		t.Helper()
-		m, err := f.call(t, verb, "tok-classic", map[string]any{"card": "P1-6"}, f.cfg())
+		m, err := f.call(t, verb, "tok-classic", map[string]any{"card": "P1-6", "sha": "c6"}, f.cfg())
 		if err != nil {
 			t.Fatalf("%s: %v", verb, err)
 		}
@@ -504,7 +508,7 @@ func TestGitHubWorkflowFilesAndNoRunYetIsPendingNotNone(t *testing.T) {
 	f := newFakeGitHub(t)
 	call := func(verb string) map[string]any {
 		t.Helper()
-		m, err := f.call(t, verb, "tok-fine", map[string]any{"card": "P1-8"}, f.cfg())
+		m, err := f.call(t, verb, "tok-fine", map[string]any{"card": "P1-8", "sha": "c8"}, f.cfg())
 		if err != nil {
 			t.Fatalf("%s: %v", verb, err)
 		}
@@ -532,7 +536,7 @@ func TestGitHubRefusedMergeAtAMovedBaseIsBaseMoved(t *testing.T) {
 	f := newFakeGitHub(t)
 	call := func(verb string) map[string]any {
 		t.Helper()
-		m, err := f.call(t, verb, "tok-classic", map[string]any{"card": "P1-8"}, f.cfg())
+		m, err := f.call(t, verb, "tok-classic", map[string]any{"card": "P1-8", "sha": "c2"}, f.cfg())
 		if err != nil {
 			t.Fatalf("%s: %v", verb, err)
 		}
@@ -556,7 +560,7 @@ func TestGitHubMergeIsOnlyOnGreenRunsOfThatHead(t *testing.T) {
 	f := newFakeGitHub(t)
 	call := func(verb string, cfg map[string]any) map[string]any {
 		t.Helper()
-		m, err := f.call(t, verb, "tok-classic", map[string]any{"card": "P1-8"}, cfg)
+		m, err := f.call(t, verb, "tok-classic", map[string]any{"card": "P1-8", "sha": "c2"}, cfg)
 		if err != nil {
 			t.Fatalf("%s: %v", verb, err)
 		}
@@ -586,7 +590,7 @@ func TestGitHubMergeIsOnlyOnGreenRunsOfThatHead(t *testing.T) {
 		t.Fatalf("a head that moved: %v", m)
 	}
 	f.branches["card/P1-8"], f.lieOnMerge = "c2", true
-	if _, err := f.call(t, "merge", "tok-classic", map[string]any{"card": "P1-8"}, f.cfg()); err == nil || !strings.Contains(err.Error(), "does not contain the head") {
+	if _, err := f.call(t, "merge", "tok-classic", map[string]any{"card": "P1-8", "sha": "c2"}, f.cfg()); err == nil || !strings.Contains(err.Error(), "does not contain the head") {
 		t.Fatalf("a 200 whose base lacks the head: %v", err)
 	}
 }

@@ -215,6 +215,9 @@ func (s *S) cfgImportConfirm(w http.ResponseWriter, r *http.Request, u *core.Use
 			s.showCfg(w, r, u, 422, map[string]any{"Refusal": "Nothing was imported: " + err.Error()})
 			return
 		}
+		if s.Memory != nil {
+			s.Memory.AfterSave(r.Context()) // imported agents and workflows
+		}
 		data := map[string]any{"Done": out, "Sum": short(x.sum)}
 		summary := fmt.Sprintf("imported the config export %s: %d added, %d already there and left as they are", short(x.sum), len(out.Added), len(out.Left))
 		if len(out.Retired) > 0 {

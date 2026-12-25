@@ -114,7 +114,7 @@ func TestAWorkspaceWhoseOwnerIsGoneGoesToTrash(t *testing.T) {
 		"ws-chat-7-deputy-owner/state/session", "ws-chat-8-deputy-owner/state/session", // chat 7 exists, 8 was deleted
 		"ws-check-"+uidA+"-deputy-owner/state/s", "ws-check-"+uidB+"-deputy-owner/state/s")
 	o := Owners{Cards: map[string]bool{uidA: true}, Chats: map[string]bool{"7": true}, Done: map[string]bool{uidA: true}, Busy: map[string]bool{}}
-	acts, err := SweepOwnerlessWorkspaces(root, dirs(root), o, time.Now(), false)
+	acts, err := SweepOwnerlessWorkspaces(root, dirs(root), o, nil, time.Now(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestAWorkspaceWhoseOwnerIsGoneGoesToTrash(t *testing.T) {
 	// a check still running keeps its workspace
 	mkTree(t, root, "ws-check-"+uidA+"-deputy-owner2/state/s")
 	o.Busy[uidA] = true
-	SweepOwnerlessWorkspaces(root, dirs(root), o, time.Now(), false)
+	SweepOwnerlessWorkspaces(root, dirs(root), o, nil, time.Now(), false)
 	if !onDisk(root, "ws-check-"+uidA+"-deputy-owner2/state/s") {
 		t.Error("the workspace of a check in flight was moved")
 	}

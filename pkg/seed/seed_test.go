@@ -766,6 +766,16 @@ func TestSeededProjectsOwnTheirEnv(t *testing.T) {
 	if _, err := seed.Apply(ctx, pool, "../../seed", opt); err != nil {
 		t.Fatal(err)
 	}
+	// the seed leaves the system env on system.json's image; its digest comes from the record step once the box has built it
+	var env, system int64
+	if err := pool.QueryRow(ctx, `SELECT e.id, (SELECT id FROM ao.actors WHERE name='system') FROM ao.envs e JOIN ao.projects p ON p.id=e.project_id
+		JOIN ao.env_versions ev ON ev.id=e.current_version_id WHERE p.kind='system' AND ev.image_ref='localhost/ao-tools-review:2'`).Scan(&env, &system); err != nil {
+		t.Fatalf("the system env after the seed: %v", err)
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	if _, err := store.NewEnvVersion(ctx, pool, env, system, store.EnvChange{Digest: &digest, Note: store.ReleaseImageNote}); err != nil {
+		t.Fatal(err)
+	}
 	n := func(q string) (c int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, q).Scan(&c); err != nil {

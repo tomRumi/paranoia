@@ -3,6 +3,7 @@
 package work
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"bytes"
 	"crypto/rand"
 	"embed"
@@ -63,8 +64,10 @@ func Register(d Deps) *W {
 	m.HandleFunc("POST /cards/{key}/rerun", a(false, w.cardCmd("rerun")))
 	m.HandleFunc("POST /cards/{key}/cancel", a(false, w.cardCmd("cancel")))
 	m.HandleFunc("POST /cards/{key}/restore", a(false, w.cardRestore))
+	m.HandleFunc("POST /cards/{key}/publish-unreviewed", a(false, w.cardPublishUnreviewed))
 	m.HandleFunc("POST /cards/{key}/comment", a(false, w.cardComment))
 	m.HandleFunc("POST /cards/{key}/edit", a(false, w.cardEdit))
+	m.HandleFunc("POST /cards/{key}/tags", a(false, w.cardTags))
 	m.HandleFunc("POST /cards/{key}/priority", a(false, w.cardPriority))
 	m.HandleFunc("POST /cards/{key}/criteria", a(false, w.cardCriteria))
 	m.HandleFunc("GET /decisions", a(true, w.decisionsPage))
@@ -161,7 +164,7 @@ func (w *W) apply(r *http.Request, u *core.User, c contract.Command, cmd string)
 		cmd = randID()
 	}
 	if len(cmd) > 120 {
-		cmd = cmd[:120]
+		cmd = cut.At(cmd, 120)
 	}
 	c.ID = fmt.Sprintf("ui:%d:%s", u.ID, cmd)
 	c.By, c.Role, c.Decider = contract.ActorID(u.ID), u.MoveRole(), u.CanDecide()

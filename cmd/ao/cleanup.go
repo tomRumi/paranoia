@@ -14,7 +14,7 @@ import (
 )
 
 // cleaner is the app's one cleanup (owner rule 2026-11-23: a card is Done only when what it made is gone). The engine runs it on a cadence and the moment a card reaches Done
-// (engine.Deps.Sweep); `ao janitor` runs the same code by hand. What it clears: run networks and tool credentials a crash left, the workspaces of Done cards (their caches deleted at once, the rest to trash, wiped after 14 days),
+// (engine.Deps.Sweep); `ao janitor` runs the same code by hand. What it clears: run networks and tool credentials a crash left, the workspaces of Done cards (their caches deleted at once, the rest to trash, wiped after 14 days; in trash, the .git directories of merged cards deleted),
 // the refs a refused push left of Done cards, the config of every ended run (its inbox and outbox stay while the card or chat exists), the run directories and workspaces of deleted cards and chats (to trash, wiped after 14 days), and project images that are
 // neither pinned nor the one before. Containers are the engine's own janitor (pkg/engine/janitor.go), which `ao janitor` asks first.
 type cleaner struct {
@@ -108,7 +108,8 @@ func (c *cleaner) dirs(ctx context.Context, minAge time.Duration, dry bool, card
 	if err != nil {
 		return nil, fmt.Errorf("the take-back record of the workspaces cannot be read: %w", err)
 	}
-	wacts, werr := launcher.SweepWorkspaces(c.runDir, done, untaken, now, dry)
+	held, holdErr := c.held(ctx)
+	wacts, werr := launcher.SweepWorkspaces(c.runDir, done, untaken, held, now, dry)
 	lines = append(lines, wacts...)
 	names, known, err := c.runStates(ctx, card)
 	if err != nil {
@@ -118,7 +119,11 @@ func (c *cleaner) dirs(ctx context.Context, minAge time.Duration, dry bool, card
 	lines = append(lines, racts...)
 	gacts, gerr := c.keptRefs(ctx, done, dry)
 	lines = append(lines, gacts...)
-	errs := []error{werr, rerr, gerr}
+	errs := []error{holdErr, werr, rerr, gerr}
+	merged, err := mergedCards(ctx, c.pool, card) // without the record no .git is known to be on the code host
+	if err != nil {
+		return lines, fmt.Errorf("the cards that are merged cannot be read: %w", err)
+	}
 	if card == "" { // what belongs to no card or chat that exists is the whole-box sweep's
 		folders, err := launcher.WorkspaceNames(c.runDir) // before the owners: a workspace made in between is never taken for an orphan
 		if err != nil {
@@ -128,16 +133,32 @@ func (c *cleaner) dirs(ctx context.Context, minAge time.Duration, dry bool, card
 		if err != nil {
 			return lines, fmt.Errorf("the owners of the workspaces cannot be read: %w", err)
 		}
-		oacts, oerr := launcher.SweepOwnerlessWorkspaces(c.runDir, folders, o, now, dry)
+		oacts, oerr := launcher.SweepOwnerlessWorkspaces(c.runDir, folders, o, held, now, dry)
 		lines = append(lines, oacts...)
 		errs = append(errs, oerr)
 	}
+	// last: what the sweeps above moved to trash is in it now
+	mergedActs, merr := launcher.SweepGitDirs(c.runDir, merged, dry)
+	lines = append(lines, mergedActs...)
+	errs = append(errs, merr)
 	for _, e := range errs {
 		if e != nil {
 			err = e
 		}
 	}
 	return lines, err
+}
+
+// held says which workspaces a container still holds. When podman cannot say, every one counts as held: nothing is deleted on a guess.
+func (c *cleaner) held(ctx context.Context) (func(ws string) bool, error) {
+	if c.w == nil {
+		return nil, nil
+	}
+	h, err := c.w.Holders(ctx)
+	if err != nil {
+		return func(string) bool { return true }, fmt.Errorf("which workspaces a container holds cannot be read, so none is cleared: %w", err)
+	}
+	return func(ws string) bool { return h.Workspaces[ws] }, nil
 }
 
 // keptRefs drops what a Done card's refused push left in its project's repository (gitsync.Store.TakeBack).

@@ -4,6 +4,7 @@
 package skills
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"bufio"
 	"bytes"
 	"context"
@@ -329,7 +330,7 @@ func HiddenPlain(exportDir, name string) bool {
 func oneLine(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > n {
-		s = s[:n] + "..."
+		s = cut.At(s, n) + "..."
 	}
 	return s
 }

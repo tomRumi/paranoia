@@ -145,6 +145,13 @@ func (c *Chats) insertMessage(ctx context.Context, chatID, by int64, key, text s
 
 // addMessage writes the user's message into the transaction that holds the session's lock. Writing in an ended session opens it again, in the same transaction.
 func addMessage(ctx context.Context, tx pgx.Tx, chatID, by int64, key, text string, page *PageRef, pics []picture) (id int64, dup bool, err error) {
+	var archived string
+	err = tx.QueryRow(ctx, `SELECT p.slug FROM ao.chats ch JOIN ao.projects p ON p.id=ch.project_id WHERE ch.id=$1 AND p.archived_at IS NOT NULL`, chatID).Scan(&archived)
+	if err == nil {
+		return 0, false, fmt.Errorf("this session is about the project %s, which is archived: it can be read, not written in", archived)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, err
+	}
 	err = tx.QueryRow(ctx, `INSERT INTO ao.messages(chat_id, role, body, client_key, created_by, page) VALUES ($1,'user',$2,$3,$4,$5) ON CONFLICT (chat_id, client_key) DO NOTHING RETURNING id`,
 		chatID, text, key, by, page).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {

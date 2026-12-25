@@ -4,12 +4,16 @@
 #   2. a box with each fault at once: a newer kernel installed, a package upgrade pending, an enabled service down and a lingering user's unit failed, tailscale offline,
 #      a served port with nothing listening, an allow rule open to the whole internet, a container port published past the firewall, a unit without its memory bound:
 #      each check is red and names what it found, the status says not ok, the script exits 1
+#   5. the tailnet is checked only where it is the chosen access: a local install without Tailscale has no such check and no fault of it (the firewall warning stays), a
+#      recorded tailscale choice with Tailscale stopped is red, and an install from before the choice (an app.env, nothing recorded) counts as tailscale
 #   4. the timer counts from its own start, not from boot (its first install happens during a deploy, long after boot)
 #   3. what is not a fault stays green: a oneshot that ended, a unit whose condition does not hold, a socket-started service, a failed unit whose file is gone, an allow rule
 #      on tailscale0 or from a private range, a container port on loopback
 set -uo pipefail; cd "$(dirname "$0")/../.."; . ci/lib.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export AO_BOXCHECK_TEST_ROOT=$T/r P=$T; mkdir -p $T/bin $T/r/boot $T/r/var/lib/systemd/linger $T/r/var/run
-touch $T/r/boot/vmlinuz-7.0.0-48-generic $T/r/var/lib/systemd/linger/ao_app
+mkdir -p $T/r/etc/ao_app; touch $T/r/boot/vmlinuz-7.0.0-48-generic $T/r/var/lib/systemd/linger/ao_app
+access() { rm -f $T/r/etc/ao_app/*; [ -z "$1" ] || echo "AO_ACCESS=$1" > $T/r/etc/ao_app/instance.env; }
+access tailscale
 S() { cat > "$T/bin/$1"; chmod +x "$T/bin/$1"; }
 S uname <<'X'
 #!/bin/bash
@@ -105,5 +109,16 @@ want exposure "container ports published past the firewall: 3000"
 want bounds "forgejo-runner"
 [[ "$(st services)" != *gone-probe* ]] && [[ "$(st services)" != *old-stack* ]] && pass "3. failed units whose file is gone are left out" || fail "3. gone units named: $(st services)"
 [[ "$(st exposure)" != *8650* ]] && [[ "$(st exposure)" != *2586* ]] && pass "3. a private-range rule and a loopback container port are not exposure" || fail "3. exposure: $(st exposure)"
+has_ts() { jq -e '[.checks[].name] | index("tailscale")' $T/r/var/lib/paranoia/boxcheck/ao.json >/dev/null; }
+rm $T/r/boot/vmlinuz-7.0.0-50-generic; good; touch $T/ts_down; access local; out=$(bash ops/box-check.sh 2>&1); rc=$?
+[ $rc = 0 ] && ! has_ts && [ "$(jq '.checks|length' $T/r/var/lib/paranoia/boxcheck/ao.json)" = 6 ] && pass "5. local access without Tailscale: no Tailscale check, the box passes" || fail "5. local: rc=$rc $(tail -n 8 <<<"$out")"
+access ""; bash ops/box-check.sh >/dev/null 2>&1; ! has_ts && pass "5. a fresh install with nothing recorded is local" || fail "5. nothing recorded, no app.env: a Tailscale check"
+touch $T/open; access local; bash ops/box-check.sh >/dev/null 2>&1; rc=$?
+[ $rc = 1 ] && [[ "$(st exposure)" == false*"8080/tcp from Anywhere"* ]] && pass "5. local access with an open port: the firewall warning comes" || fail "5. exposure on local: rc=$rc $(st exposure)"
+rm $T/open; access tailscale; bash ops/box-check.sh >/dev/null 2>&1; rc=$?
+[ $rc = 1 ] && [[ "$(st tailscale)" == false*Stopped* ]] && pass "5. tailscale chosen and stopped: red" || fail "5. chosen: rc=$rc $(st tailscale)"
+access ""; touch $T/r/etc/ao_app/app.env; bash ops/box-check.sh >/dev/null 2>&1; rc=$?
+[ $rc = 1 ] && [[ "$(st tailscale)" == false*Stopped* ]] && pass "5. an install from before the choice counts as tailscale" || fail "5. older install: rc=$rc $(st tailscale)"
+
 grep -q '^OnActiveSec=' ops/units/paranoia-boxcheck.timer && ! grep -q '^OnBootSec=' ops/units/paranoia-boxcheck.timer && pass "4. the timer counts from its own start (OnActiveSec): a first install during a deploy does not run the old release" || fail "4. the timer fires an elapsed OnBootSec at once when a deploy first installs it"
 finish

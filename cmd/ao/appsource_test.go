@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"agent_orchestrator/pkg/chat"
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/gitsync"
 	"agent_orchestrator/pkg/store"
@@ -37,7 +38,7 @@ func TestACardlessRunGetsTheSourceProjectsRepositoryAtTheRunningRevision(t *test
 	work := workOf(gs, source, rev)
 	ctx := context.Background()
 
-	if err := work(ctx, contract.WakeSpec{CardUID: "chat-7", Agent: "deputy-owner"}, "/w"); err != nil {
+	if _, _, err := work(ctx, contract.WakeSpec{CardUID: "chat-7", Agent: "deputy-owner"}, "/w"); err != nil {
 		t.Fatal(err)
 	}
 	if got := calls(); !strings.Contains(got, "has "+filepath.Join(gs.Dir, "paranoia.git")+" "+rev) || !strings.Contains(got, "snapshot "+filepath.Join(gs.Dir, "paranoia.git")+" /w img "+rev) {
@@ -47,7 +48,7 @@ func TestACardlessRunGetsTheSourceProjectsRepositoryAtTheRunningRevision(t *test
 		t.Fatal("a card-less run was prepared on a card's branch")
 	}
 
-	if err := work(ctx, contract.WakeSpec{Project: "site", CardKey: "S-3", CardUID: "u", Agent: "engineer"}, "/w2"); err != nil {
+	if _, _, err := work(ctx, contract.WakeSpec{Project: "site", CardKey: "S-3", CardUID: "u", Agent: "engineer"}, "/w2"); err != nil {
 		t.Fatal(err)
 	}
 	if got := calls(); !strings.Contains(got, "prepare "+filepath.Join(gs.Dir, "site.git")+" /w2 img card/S-3") {
@@ -59,7 +60,7 @@ func TestACardlessRunGetsTheSourceProjectsRepositoryAtTheRunningRevision(t *test
 func TestACardlessRunOfABuildWithNoRevisionTakesMain(t *testing.T) {
 	gs, calls := recorder(t)
 	work := workOf(gs, func(context.Context) (string, error) { return "paranoia", nil }, "unknown")
-	if err := work(context.Background(), contract.WakeSpec{CardUID: "chat-1", Agent: "a"}, "/w"); err != nil {
+	if _, _, err := work(context.Background(), contract.WakeSpec{CardUID: "chat-1", Agent: "a"}, "/w"); err != nil {
 		t.Fatal(err)
 	}
 	if got := calls(); !strings.HasSuffix(got, "snapshot "+filepath.Join(gs.Dir, "paranoia.git")+" /w img") || strings.Contains(got, "has ") {
@@ -71,7 +72,7 @@ func TestACardlessRunOfABuildWithNoRevisionTakesMain(t *testing.T) {
 func TestACardlessRunWithNoSourceProjectGetsNothing(t *testing.T) {
 	gs, calls := recorder(t)
 	work := workOf(gs, func(context.Context) (string, error) { return "", nil }, strings.Repeat("c", 40))
-	if err := work(context.Background(), contract.WakeSpec{CardUID: "chat-1", Agent: "a"}, "/w"); err != nil || calls() != "" {
+	if _, notice, err := work(context.Background(), contract.WakeSpec{CardUID: "chat-1", Agent: "a"}, "/w"); err != nil || notice != "" || calls() != "" {
 		t.Fatalf("no source project: want nothing done, got %v and %q", err, calls())
 	}
 }
@@ -93,5 +94,22 @@ func TestTheSourceProjectIsTheOwnersSetting(t *testing.T) {
 	}
 	if got, err := src(ctx); err != nil || got != "paranoia" {
 		t.Fatalf("named: %q %v", got, err)
+	}
+}
+
+// A named source project that cannot show the running version does not stop the run: it goes on with a line that says it works without source and why.
+func TestANamedSourceWithoutTheRunningVersionIsSaidNotFailed(t *testing.T) {
+	rev := strings.Repeat("c", 40)
+	source := func(context.Context) (string, error) { return "paranoia", nil }
+	gs, _ := recorder(t)
+	os.WriteFile(gs.Script, []byte("#!/bin/sh\n[ \"$1\" = snapshot ] && exit 10\nexit 1\n"), 0o755)
+	_, notice, err := workOf(gs, source, rev)(context.Background(), contract.WakeSpec{CardUID: "chat-1", Agent: "a"}, t.TempDir())
+	if err != nil || !strings.HasPrefix(notice, chat.SourceLine) || !strings.Contains(notice, "paranoia") || !strings.Contains(notice, "cccccccccccc") {
+		t.Fatalf("want the run to go on with a notice, got %q %v", notice, err)
+	}
+	gs, _ = recorder(t)
+	_, notice, err = workOf(gs, func(context.Context) (string, error) { return "nothing", nil }, rev)(context.Background(), contract.WakeSpec{CardUID: "chat-1", Agent: "a"}, t.TempDir())
+	if err != nil || !strings.HasPrefix(notice, chat.SourceLine) || !strings.Contains(notice, "nothing") {
+		t.Fatalf("a source project with no repository is said too, got %q %v", notice, err)
 	}
 }

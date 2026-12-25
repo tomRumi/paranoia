@@ -18,7 +18,7 @@ func TestASkillsCloneWithoutItsImageBlocksWithTheLink(t *testing.T) {
 	w := &Walls{Skills: func(context.Context, contract.WakeSpec) (SkillMounts, error) {
 		return SkillMounts{}, fmt.Errorf("wrapped: %w", &boximages.MissingError{Ref: "localhost/ao-tools-build:1", Why: "the skills take-back needs it"})
 	}}
-	err := w.placeSkills(context.Background(), contract.WakeSpec{Name: "ao-x"}, nil)
+	err := w.placeSkills(context.Background(), contract.WakeSpec{Name: "ao-x"}, nil, 0)
 	var pe *ready.ProblemError
 	if !errors.As(err, &pe) || pe.Problem.Code != "image_missing" || pe.Problem.Class != ready.Configuration || !strings.Contains(pe.Problem.Text, "localhost/ao-tools-build:1") {
 		t.Fatalf("a skills clone without its image is a configuration finding naming it: %v", err)

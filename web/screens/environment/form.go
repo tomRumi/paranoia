@@ -25,6 +25,7 @@ func inputOf(f url.Values) envsvc.Input {
 	in.Limits.CPUs, _ = strconv.ParseFloat(get("cpus"), 64)
 	in.Limits.Pids, _ = strconv.Atoi(get("pids"))
 	in.Limits.StateMB, _ = strconv.Atoi(get("state_max_mb"))
+	in.CacheFolders, in.CacheCommand = f.Get("cache_folders"), get("cache_command")
 	for k := range f {
 		switch {
 		case strings.HasPrefix(k, fileUse):
@@ -57,6 +58,7 @@ func egressText(f envsvc.Form) string { return environment.EgressText(f.Env.Egre
 func keepTyped(f *envsvc.Form, v url.Values) {
 	in := inputOf(v)
 	f.Env.Limits, f.Env.Browser, f.Env.Dangerous, f.Env.Note = in.Limits, in.Browser, in.Dangerous, in.Note
+	f.Env.CacheFolders, f.Env.CacheCommand = strings.Split(strings.ReplaceAll(in.CacheFolders, "\r\n", "\n"), "\n"), in.CacheCommand
 	for i := range f.Files {
 		f.Files[i].Selected = false
 		for _, u := range in.Files {

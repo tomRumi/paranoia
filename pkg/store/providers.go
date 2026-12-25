@@ -13,6 +13,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/domain/agents"
 	"agent_orchestrator/pkg/domain/integrations"
+	"agent_orchestrator/pkg/hold"
 )
 
 // providerRepo is ao.providers and ao.provider_models (migration 0726 gave a provider its module): the model providers, their models, the key credential each names.
@@ -216,7 +217,7 @@ func (p providerRepo) one(ctx context.Context, sql string, args ...any) error {
 
 // SetKey names the provider's key credential.
 func (p providerRepo) SetKey(ctx context.Context, id, credID int64) error {
-	return p.one(ctx, `UPDATE ao.providers SET secret_ref_id=$2 WHERE id=$1`, id, credID)
+	return p.one(ctx, `UPDATE ao.providers SET secret_ref_id=$2, `+hold.Clear+` WHERE id=$1`, id, credID)
 }
 
 // SetEnabled switches the provider on or off.
@@ -224,9 +225,10 @@ func (p providerRepo) SetEnabled(ctx context.Context, id int64, on bool) error {
 	return p.one(ctx, `UPDATE ao.providers SET enabled=$2 WHERE id=$1`, id, on)
 }
 
-// RecordCheck keeps the last check.
+// RecordCheck keeps the last check. One that passed ends a limit's hold (pkg/hold): a limit that is still on sets it again with the next run.
 func (p providerRepo) RecordCheck(ctx context.Context, id int64, c integrations.Check) error {
-	return p.one(ctx, `UPDATE ao.providers SET last_test_at=$2, last_test_ok=$3, last_test_text=$4, last_test_class=$5, last_test_detail=$6 WHERE id=$1`, id, c.At, c.OK, c.Text, string(c.Class), c.Detail)
+	return p.one(ctx, `UPDATE ao.providers SET last_test_at=$2, last_test_ok=$3, last_test_text=$4, last_test_class=$5, last_test_detail=$6,
+		hold_since=CASE WHEN $3 THEN NULL ELSE hold_since END WHERE id=$1`, id, c.At, c.OK, c.Text, string(c.Class), c.Detail)
 }
 
 // SetEgress keeps the hosts a run of the provider may reach besides its environment's (nil: the base URL's host alone).

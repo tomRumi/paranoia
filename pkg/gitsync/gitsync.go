@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/boximages"
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/redact"
 )
 
@@ -210,24 +211,77 @@ func (s *Store) imageErr(rc int, err error) error {
 	return err
 }
 
-// Prepare brings an agent's clone (work) up to the card's branch before a wake. A conflict is a *ConflictError naming the files.
-func (s *Store) Prepare(ctx context.Context, project, cardKey, work string) error {
-	err := s.remote(ctx, "pull", project, Branch(cardKey))
+// Prepare brings an agent's clone (work) up to the card's branch before a wake. A conflict is a *ConflictError naming the files. readOnly (a run whose work is never taken back) puts the
+// clone at the branch's commit, unless it holds uncommitted changes or commits the branch never had: those stay. head is that commit when the clone stands on it, else "": what the run is given to look at is then not known.
+func (s *Store) Prepare(ctx context.Context, project, cardKey, work string, readOnly bool) (head string, err error) {
+	err = s.remote(ctx, "pull", project, Branch(cardKey))
 	if err != nil && strings.Contains(err.Error(), "have both moved on") && s.setAside(ctx, project, cardKey, work) {
 		err = s.remote(ctx, "pull", project, Branch(cardKey))
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	repo, ok := s.Repo(project)
 	if !ok {
-		return nil
+		return "", nil
 	}
-	out, rc, err := s.run(ctx, "prepare", repo, work, s.Image, Branch(cardKey))
+	args := []string{"prepare", repo, work, s.Image, Branch(cardKey)}
+	if readOnly {
+		args = append(args, "ro")
+	}
+	out, rc, err := s.run(ctx, args...)
 	if rc == 3 {
-		return &ConflictError{Files: strings.Fields(strings.TrimPrefix(out, "CONFLICT"))}
+		return "", &ConflictError{Files: strings.Fields(strings.TrimPrefix(out, "CONFLICT"))}
 	}
-	return s.imageErr(rc, err)
+	if err != nil || !commitRe.MatchString(out) {
+		return "", s.imageErr(rc, err)
+	}
+	return out, nil
+}
+
+var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Head is the commit of the card's branch as the code host and this box have it now, main not brought in; "" when there is no branch or it holds nothing beyond main.
+func (s *Store) Head(ctx context.Context, project, cardKey string) (string, error) {
+	if err := s.remote(ctx, "pull", project, Branch(cardKey)); err != nil {
+		return "", err
+	}
+	repo, ok := s.Repo(project)
+	if !ok {
+		return "", nil
+	}
+	out, _, err := s.run(ctx, "head", repo, Branch(cardKey))
+	return out, err
+}
+
+// Unseen is the commits of head that whoever saw the commit seen has not seen, apart from clean merges of main; seen "" is nothing seen.
+func (s *Store) Unseen(ctx context.Context, project, head, seen string) ([]contract.Commit, error) {
+	repo, ok := s.Repo(project)
+	if !ok {
+		return nil, fmt.Errorf("%s has no repository to judge commit %s in", project, head)
+	}
+	out, _, err := s.run(ctx, "unseen", repo, head, seen)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	var commits []contract.Commit
+	for _, line := range strings.Split(strings.ToValidUTF8(out, "\uFFFD"), "\n") {
+		// an empty subject leaves its tab to the trim of the output: every line is a commit, and none is left out
+		f := append(strings.SplitN(line, "\t", 3), "", "")
+		if !commitRe.MatchString(f[0]) {
+			return nil, fmt.Errorf("gitsync unseen: %.200q is not a commit", line)
+		}
+		commits = append(commits, contract.Commit{SHA: f[0], Author: clip(f[1]), Subject: clip(f[2])})
+	}
+	return commits, nil
+}
+
+// clip bounds a text whoever pushed chose: it goes on the card page, its history and into a brief.
+func clip(s string) string {
+	if r := []rune(s); len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return s
 }
 
 // unpushed names the ref that keeps what a rejected push left on the box, one for each agent's copy of a card.
@@ -280,22 +334,52 @@ func IsRevision(s string) bool { return revRe.MatchString(s) }
 // Snapshot fills the /work of a run that has no card (a chat, a check) with the project's files at commit rev, or at the host's main when rev is "": a read-only look at what the project is.
 // Nothing of it is ever taken back (there is no TakeBack for it, no branch, no push), and the helper resets the tree every time, so what an agent wrote there does not stay. The clone in work
 // stays between runs of the same workspace: a later run only moves the tree. The code host is asked (pull) only when rev is not already in the box's repository, or is "" (main moves). A project
-// with no repository (no code host, none made on this box) leaves /work as it was. A rev the repository does not hold is an error that says so.
+// with no repository (no code host, none made on this box) leaves /work as it was. A rev the repository does not hold, also because the host could not be asked
+// for it, is a *NoSourceError and leaves /work empty.
 func (s *Store) Snapshot(ctx context.Context, project, rev, work string) error {
 	if rev != "" && !IsRevision(rev) {
 		return fmt.Errorf("%q is not a commit id", rev)
 	}
+	var pulled error
 	if repo, ok := s.Repo(project); !ok || rev == "" || !s.has(ctx, repo, rev) {
-		if err := s.remote(ctx, "pull", project, ""); err != nil {
-			return err
+		if pulled = s.remote(ctx, "pull", project, ""); pulled != nil && rev == "" {
+			return pulled
 		}
 	}
 	repo, ok := s.Repo(project)
 	if !ok {
+		if pulled != nil {
+			return &NoSourceError{Project: project, Revision: rev, Why: pulled.Error()}
+		}
 		return nil
 	}
 	_, rc, err := s.run(ctx, "snapshot", repo, work, s.Image, rev)
+	if err != nil && rc == exitNoRevision {
+		ns := &NoSourceError{Project: project, Revision: rev}
+		if pulled != nil {
+			ns.Why = pulled.Error()
+		}
+		return ns
+	}
 	return s.imageErr(rc, err)
+}
+
+// exitNoRevision is snapshot's exit for a revision the repository does not hold; the script has emptied /work.
+const exitNoRevision = 10
+
+// NoSourceError is a source repository that cannot show the revision asked for. Why is the code host's failure when it could not be asked, else "".
+type NoSourceError struct{ Project, Revision, Why string }
+
+func (e *NoSourceError) Error() string {
+	rev := e.Revision
+	if len(rev) > 12 {
+		rev = rev[:12]
+	}
+	w := "the project " + e.Project + " named as the source does not hold the running version " + rev
+	if e.Why != "" {
+		w += ", and asking its code host for it failed: " + e.Why
+	}
+	return w
 }
 
 // has says whether the box's repository holds the commit.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/domain/settings"
 )
 
@@ -281,9 +282,9 @@ func (n *Ntfy) publish(ctx context.Context, tok, server, topic, title, text stri
 		return 0, fmt.Errorf("ntfy does not answer: %v", err)
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != 200 {
-		return resp.StatusCode, fmt.Errorf("ntfy refused the message (HTTP %d): %s", resp.StatusCode, bytes.TrimSpace(b))
+		return resp.StatusCode, fmt.Errorf("ntfy refused the message (HTTP %d): %s", resp.StatusCode, cut.Short(string(bytes.TrimSpace(b)), 400))
 	}
 	return 200, nil
 }

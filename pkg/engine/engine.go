@@ -22,6 +22,7 @@ import (
 	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/naive"
+	"agent_orchestrator/pkg/store"
 )
 
 // Engine is the narrow interface the rest of the product sees (design 4.10).
@@ -231,34 +232,19 @@ func (e *eng) sleepSeconds(ctx context.Context) float64 {
 
 // listen turns NOTIFY into a nudge. It only nudges; the tick decides (the 5 s safety poll corrects a lost one).
 func (e *eng) listen(ctx context.Context) {
-	for ctx.Err() == nil {
-		c, err := e.pool.Acquire(ctx)
-		if err == nil {
-			if _, err = c.Exec(ctx, `LISTEN ao`); err == nil {
-				for {
-					if _, err = c.Conn().WaitForNotification(ctx); err != nil {
-						break
-					}
-					select {
-					case e.wake <- struct{}{}:
-					default:
-					}
-				}
-			}
-			c.Release()
-		}
+	store.Listen(ctx, e.pool, "ao", func() {
 		select {
-		case <-ctx.Done():
-		case <-time.After(time.Second):
+		case e.wake <- struct{}{}:
+		default:
 		}
-	}
+	})
 }
 
 // movable is the one rule of which cards the engine may move: an archived project moves nothing (provision.Archive). Claim, the loop's wait and Health all read it, so none counts
 // a card the claim would never take (the loop spun at 20 Hz on one, and Health called it overdue). It names the cards table unaliased.
 const movable = `NOT EXISTS (SELECT 1 FROM ao.projects p WHERE p.id=cards.project_id AND p.archived_at IS NOT NULL)`
 
-const actionable = `('ready','starting','running','waiting_wip','waiting_slot','waiting_infra','waiting_provider','waiting_children')`
+const actionable = `('ready','starting','running','waiting_wip','waiting_slot','waiting_infra','waiting_provider','waiting_children','waiting_research')`
 
 // A card at an owner gate (waiting_gate) is in none of these: it has no timer. It waits for the owner as long as it takes; only his answer (a command) moves it.
 

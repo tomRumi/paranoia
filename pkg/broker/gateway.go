@@ -266,8 +266,13 @@ func (g *gateway) server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "ao-gateway-" + g.sg.Name, Version: "1"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
 	allowed := map[string]string{}
 	g.listErr = nil
-	cs, err := g.upstream(ctx)
-	if err == nil {
+	var cs *mcp.ClientSession
+	var err error
+	connect := g.mayConnect(ctx) // no login is used and nothing is listed before the owner's Allow
+	if connect {
+		cs, err = g.upstream(ctx)
+	}
+	if connect && err == nil {
 		var all []*mcp.Tool
 		if all, err = listAllTools(ctx, cs); err == nil {
 			var classes map[string]string
@@ -301,12 +306,24 @@ func (g *gateway) server() *mcp.Server {
 // guard is the receiving middleware of the gateway: methods by methodServed, and calls to a tool outside the run's set are refused and logged. The SDK would answer both
 // itself; this adds the row `refused` in tool_calls, which is what a person reading the run page needs to see.
 func (g *gateway) guard(next mcp.MethodHandler) mcp.MethodHandler {
-	return guardMethods(g.lr, g.sg.Name, func(name string) bool {
+	has := func(name string) bool {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		_, ok := g.allowed[name]
 		return ok
-	}, nil, next)
+	}
+	served := guardMethods(g.lr, g.sg.Name, has, nil, next)
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		// a server of a session that has no access yet serves no tool: the refusal says why and how to ask
+		if cr, ok := req.(*mcp.CallToolRequest); ok && g.sg.Access && method == "tools/call" && cr.Params != nil && !has(cr.Params.Name) {
+			why, err := accessRefusal(ctx, g.lr.b.Pool, g.lr.grant, g.sg, cr.Params.Name, cr.Params.Arguments)
+			if err == nil && why != "" {
+				g.lr.logRefused(g.sg.Name, cr.Params.Name, why)
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "refused: " + why}
+			}
+		}
+		return served(ctx, method, req)
+	}
 }
 
 // methodServed is the ONE list of what a gateway or the factory server answers: initialize, ping, tools/list, tools/call and the notifications. Everything else is refused.
@@ -337,7 +354,19 @@ func guardMethods(lr *liveRun, server string, has func(tool string) bool, why fu
 
 func (g *gateway) callHandler(name, class string) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if res, held := g.holdAttended(ctx, name, req.Params.Arguments); held { // an attended run's call with a credential is the owner's click (attended.go)
+		if g.sg.Access { // a session's server: the owner's Allow for this server is the rule, not a hold per call (session.go)
+			why, err := accessRefusal(ctx, g.lr.b.Pool, g.lr.grant, g.sg, name, req.Params.Arguments)
+			if err != nil {
+				why = "the call was not made: the broker could not read this session's access (" + shorten(err) + ")"
+			}
+			if why != "" {
+				g.lr.logRefused(g.sg.Name, name, why)
+				if !g.mayConnect(ctx) {
+					go g.drop()
+				}
+				return toolError(why), nil
+			}
+		} else if res, held := g.holdAttended(ctx, name, req.Params.Arguments); held { // an attended run's call with a credential is the owner's click (attended.go)
 			return res, nil
 		}
 		var id int64
@@ -364,6 +393,9 @@ func (g *gateway) callHandler(name, class string) mcp.ToolHandler {
 			}
 		}()
 		t0 := time.Now()
+		if g.lr.researchMarked(ctx) && !g.changesNothing(ctx, name) { // a run handed a marked research answer changes nothing on a tool server
+			return fail("refused", 0, "the call was not made: "+contract.ResearchRefused)
+		}
 		if g.sg.Keeps && !g.lr.secretsReadable() { // the check below could not be made in full: fail closed
 			return fail("refused", 0, fmt.Sprintf("the call was not made: a secret of this run could not be read just now, so it could not be checked that the call is free of it, and %s keeps what it is given for later runs to read. Try again in a moment.", g.sg.Name))
 		}

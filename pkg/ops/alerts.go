@@ -67,6 +67,16 @@ var ErrNoAlert = errors.New("no such alert")
 // project is the project the problem belongs to (a card's: the card's project), 0 for the box: archiving or deleting the project closes its alerts, and none is opened for a
 // project that is archived or gone.
 func (s Store) Raise(ctx context.Context, project int64, key, text, cause string) error {
+	return s.raise(ctx, project, key, text, cause, nil)
+}
+
+// RaiseAt is Raise for a box problem whose words and urgency change while it is open: the phone is told at pushAt at the earliest. On an open key the words follow, and so does the
+// time of a push that has not been tried yet.
+func (s Store) RaiseAt(ctx context.Context, key, text, cause string, pushAt time.Time) error {
+	return s.raise(ctx, 0, key, text, cause, &pushAt)
+}
+
+func (s Store) raise(ctx context.Context, project int64, key, text, cause string, pushAt *time.Time) error {
 	if key == "" || text == "" {
 		return fmt.Errorf("ops.Raise: a key and a text are required")
 	}
@@ -83,10 +93,14 @@ func (s Store) Raise(ctx context.Context, project int64, key, text, cause string
 				return err
 			}
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO ao.alerts(key, episode, cause, text, project_id)
-			SELECT $1, coalesce((SELECT max(episode) FROM ao.alerts WHERE key=$1),0)+1, $3, $2, nullif($4::bigint, 0)
-			ON CONFLICT DO NOTHING RETURNING id`, key, text, cause, project).Scan(&id)
+		err := tx.QueryRow(ctx, `INSERT INTO ao.alerts(key, episode, cause, text, project_id, next_try_at)
+			SELECT $1, coalesce((SELECT max(episode) FROM ao.alerts WHERE key=$1),0)+1, $3, $2, nullif($4::bigint, 0), coalesce($5::timestamptz, now())
+			ON CONFLICT DO NOTHING RETURNING id`, key, text, cause, project, pushAt).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
+			if pushAt != nil {
+				_, err = tx.Exec(ctx, `UPDATE ao.alerts SET text=$2, next_try_at=CASE WHEN pushed_at IS NULL AND attempts=0 THEN $3 ELSE next_try_at END WHERE key=$1 AND resolved_at IS NULL`, key, text, *pushAt)
+				return err
+			}
 			return nil
 		}
 		if err != nil {

@@ -312,6 +312,38 @@ func TestOpenEgressFollowsTheAgentsSwitchesAndTheGrant(t *testing.T) {
 	want("attended, no tool servers, ro, the token, exposure accepted", true)
 }
 
+// PAR-110: a typed turn of a session about a project gets no open web; where it would have been let out, and only there, its writes are held (runs.writes_held).
+func TestOpenEgressHoldsTheWritesOfASessionAboutAProject(t *testing.T) {
+	ctx, pool := seeded(t, "rw", 994)
+	var chatID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, created_by, project_id) SELECT a.id, a.id, p.id FROM ao.agents a, ao.projects p
+		WHERE a.name='deputy-owner' AND p.kind<>'system' ORDER BY p.id LIMIT 1 RETURNING id`).Scan(&chatID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		label, grant string
+		web, held    bool
+	}{
+		{"open web on, no secret", `{"provider":{"name":"p"}}`, true, true},
+		{"open web off", `{"provider":{"name":"p"}}`, false, false},
+		{"a tool credential is a file in the container", `{"provider":{"name":"p"},"files":[{"file":"t","ref":{"name":"k","mount":"m","path":"p","field":"f"}}]}`, true, false},
+		{"no stored grant", "", true, false},
+	} {
+		if _, err := pool.Exec(ctx, `UPDATE ao.agent_versions SET open_web=$1 WHERE id=(SELECT agent_version_id FROM ao.runs WHERE run_key='k-rw')`, c.web); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE ao.runs SET attended=true, chat_id=$1, writes_held=false, open_egress=false, grant_json=NULLIF($2,'')::jsonb WHERE run_key='k-rw'`, chatID, c.grant); err != nil {
+			t.Fatal(err)
+		}
+		open, err := openEgress(ctx, pool, contract.WakeSpec{RunKey: "k-rw", Mode: "rw"})
+		var held, col bool
+		pool.QueryRow(ctx, `SELECT writes_held, open_egress FROM ao.runs WHERE run_key='k-rw'`).Scan(&held, &col)
+		if err != nil || open || col || held != c.held {
+			t.Errorf("%s: open=%v open_egress=%v writes_held=%v (%v), want not open and held=%v", c.label, open, col, held, err, c.held)
+		}
+	}
+}
+
 // 9C: a run whose model key the broker holds reaches its provider only through the broker, so the provider's host is not on its egress list; a run that holds its own token keeps it.
 func TestHostsOfLeavesOutTheProviderHostOfAProxiedKey(t *testing.T) {
 	ctx, pool := seeded(t, "rw", 993)
@@ -340,5 +372,48 @@ func TestHostsOfLeavesOutTheProviderHostOfAProxiedKey(t *testing.T) {
 	}
 	if got := list(`{"provider":{}}`); !reflect.DeepEqual(got, []string{"github.com", "api.anthropic.com"}) {
 		t.Errorf("a run that holds its own key: %v, want the provider's host too", got)
+	}
+}
+
+// PAR-170: the architect's run is walled before and after a research. Its proxy rules are what hostsOf and openEgress make of the run, so both are asked before the question, and after a
+// clean and a suspect answer has been handed to it.
+func TestResearchLeavesTheArchitectsProxyRulesAsTheyWere(t *testing.T) {
+	ctx, pool := seeded(t, "ro", 994)
+	x := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	x(`UPDATE ao.runs r SET agent_id=a.id, agent_version_id=a.current_version_id, grant_json='{"provider":{"name":"p"}}' FROM ao.agents a WHERE a.name='architect' AND r.run_key='k-ro'`)
+	x(`UPDATE ao.env_versions SET egress='[{"host":"github.com","allowed_in":"both"}]'`)
+	sp := contract.WakeSpec{RunKey: "k-ro", Mode: "ro"}
+	rules := func(when string) []string {
+		t.Helper()
+		hosts, err := hostsOf(ctx, pool, sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open, err := openEgress(ctx, pool, sp)
+		var recorded bool
+		pool.QueryRow(ctx, `SELECT open_egress FROM ao.runs WHERE run_key='k-ro'`).Scan(&recorded)
+		if err != nil || open || recorded {
+			t.Fatalf("%s: open egress %v, recorded %v (%v)", when, open, recorded, err)
+		}
+		return hosts
+	}
+	before := rules("before")
+	if len(before) == 0 {
+		t.Fatal("the run has no rules to compare")
+	}
+	for name, set := range map[string]string{"clean": `screen_outcome='scored', screen_score=0.01`, "suspect": `screen_outcome='flagged', screen_score=0.97`} {
+		x(`INSERT INTO ao.card_research(card_id, run_id, question) SELECT card_id, id, 'Is it true?' FROM ao.runs WHERE run_key='k-ro'`)
+		x(`UPDATE ao.card_research SET state='answered', answer='See https://example.org', closed_at=now(), given_run_id=run_id, ` + set + ` WHERE state='asked'`)
+		if name == "suspect" {
+			x(`UPDATE ao.runs SET research_suspect=true WHERE run_key='k-ro'`)
+		}
+		if after := rules("after a " + name + " answer"); !reflect.DeepEqual(after, before) {
+			t.Errorf("after a %s answer the rules are %v, before %v", name, after, before)
+		}
 	}
 }

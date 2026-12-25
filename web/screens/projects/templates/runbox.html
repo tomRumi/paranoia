@@ -1,0 +1,13 @@
+{{define "runbox"}}{{with .Run}}<div class="box" id="runs" data-starts="{{if .Starts}}deputy{{else}}owner{{end}}" data-state="{{.State}}"><div class="box-h">{{if .Starts}}The deputy-owner starts the next card{{else}}Only the owner starts cards{{end}} <span class="spill {{if eq .State "running"}}ok{{else if eq .State "stopped"}}bad{{else}}mu{{end}}" id="run-state">{{.State}}</span></div>
+<div class="box-b col gap12">
+{{with $.RunRefusal}}<div class="refuse" role="alert"><div class="m"><b>Refused.</b> {{.}}</div></div>{{end}}
+<p class="sm" id="run-why">{{.Why}}</p>
+<p class="sm"><a class="link" id="run-moves" href="{{.Moves}}">Change who starts cards: Who may move what</a></p>
+{{if .Next}}<p class="sm" id="run-next">Next card: <b>{{.Next}}</b></p>{{end}}
+{{if $.CanEdit}}<form method="post" action="/projects/{{$.Slug}}/run" class="row">{{if .Resume}}<button class="btn d" id="run-resume" name="do" value="resume">Resume</button>{{else}}<button class="btn g" id="run-pause" name="do" value="pause">Pause</button>{{end}}</form>{{end}}
+<h2 class="sm b">Order of the cards</h2></div>
+<div class="rows" id="run-order">{{range $i, $c := .Order}}<div class="sr wrap" data-card="{{$c.Key}}"><a class="b" href="/card/{{$c.Key}}">{{$c.Key}}</a><span class="grow sm">{{$c.Title}} <span class="xs mu">{{$c.State}}</span></span>{{if and $.CanEdit $c.Movable}}<form method="post" action="/projects/{{$.Slug}}/run" class="row gap4"><input type="hidden" name="card" value="{{$c.Key}}"><button class="btn s g" name="do" value="up" aria-label="Move {{$c.Key}} up">Up</button><button class="btn s g" name="do" value="down" aria-label="Move {{$c.Key}} down">Down</button><button class="btn s g" name="do" value="remove" aria-label="Take {{$c.Key}} out of the order">Remove</button></form>{{end}}</div>{{else}}<div class="sr"><span class="mu sm">No card is in the order.</span></div>{{end}}</div>
+{{if and $.CanEdit .Add}}<div class="box-b"><form method="post" action="/projects/{{$.Slug}}/run" class="row wrap gap4"><label class="sm" for="run-add-card">Add a card</label><select class="inp grow" id="run-add-card" name="card">{{range .Add}}<option value="{{.Key}}">{{.Key}} {{.Title}}</option>{{end}}</select><button class="btn s d" name="do" value="add">Add to the order</button></form></div>{{end}}
+<div class="box-b col gap4"><h2 class="sm b">Last actions of the deputy-owner</h2></div>
+<div class="rows" id="run-acts">{{range .Acts}}<div class="sr wrap" data-act><span class="xs mu">{{.At}} UTC</span>{{if .Card}}<a class="b" href="/card/{{.Card}}">{{.Card}}</a>{{end}}<span class="grow sm">{{.What}}</span></div>{{else}}<div class="sr"><span class="mu sm">Nothing yet.</span></div>{{end}}</div>
+</div>{{end}}{{end}}

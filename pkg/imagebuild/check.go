@@ -8,6 +8,7 @@
 package imagebuild
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"fmt"
 	"regexp"
 	"slices"
@@ -134,7 +135,7 @@ func instructions(text string) []instruction {
 
 func short(s string) string {
 	if len(s) > 60 {
-		return s[:60] + "..."
+		return cut.At(s, 60) + "..."
 	}
 	return s
 }

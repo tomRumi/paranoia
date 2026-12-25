@@ -2,6 +2,7 @@
 package contract
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -20,7 +21,7 @@ type Problem struct {
 // Command is what a person or a tool asks of a card (design 4.9). ID is the idempotency key.
 type Command struct {
 	ID        string
-	Kind      string // approve, send_back, answer, move, cancel, rerun, decide, restore (Option: the point, "start" or "gate")
+	Kind      string // approve, send_back, answer, move, cancel, rerun, decide, restore (Option: the point, "start" or "gate"), publish_unreviewed (Option: the head shown), answer_for_owner
 	Card      int64
 	Placement int    // the placement the sender saw; 0 = not checked
 	Node      string // the node the sender saw (gate id for approve/send_back)
@@ -32,6 +33,9 @@ type Command struct {
 	// Decider: the sender's login role is owner. Only the owner role passes a gate (design 12: permission is one function, true for the owner, false for anyone else);
 	// a member or admin may move cards but cannot approve or send back.
 	Decider bool
+	// Asked: the deputy-owner sends this on the owner's word (a chat the owner typed, Do it). Without it the command is the deputy-owner's own and is held to more (engine byitself.go).
+	Asked   bool
+	Source  string // answer_for_owner: what the deputy-owner answers from
 	Reason  string
 	ToStage string
 	Option  string
@@ -119,10 +123,19 @@ type WakeSpec struct {
 	Node        string
 	Instance    string       // label ao.instance
 	Message     string       // what the agent is told when it is woken to continue (the owner's answer to its question, or the nudge); "" = the card's title, as for a first wake
+	Head        string       // the commit of the card's branch that the run's /work stands on, set by Prepare; "" when it is not known
 	Attachments []Attachment // pictures the owner sent with the message (a chat turn): handed to the run under /inbox/attachments when its model can see them (pkg/render)
 	// ScratchVolume names the podman volume that is this run's /state in place of the host's workspace directory (slice 10: the researcher's scratch, one per deputy-owner chat). "": the host's.
 	ScratchVolume string
-	Nudge         bool // Message is the engine's own request for a result (the run ended its turn with none), not the owner's answer: it is told as it is, never as an answer
+	Notice        string // set by the launcher's Prepare: what the run must know of its /work; it is in Message already, and a chat shows it as its own line
+	Nudge         bool   // Message is the engine's own request for a result (the run ended its turn with none), not the owner's answer: it is told as it is, never as an answer
+}
+
+// Commit is one commit of a card's branch, as it is named to a person. Author and Subject are the commit's own words: data, never trusted.
+type Commit struct {
+	SHA     string `json:"sha"`
+	Author  string `json:"author"`
+	Subject string `json:"subject"`
 }
 
 // Attachment is one picture of a wake: its stored file on the box (the content-addressed artifact store), the name the owner gave it, and the type found from its bytes.
@@ -184,3 +197,12 @@ type Alert struct {
 	Level, Code, Text string
 	Card              int64
 }
+
+type ownerAsked struct{}
+
+// WithOwnerAsked marks the context of a deputy-owner's action the owner asked for (a turn they typed, Do it); OwnerAsked reads it where the command is made (Command.Asked).
+func WithOwnerAsked(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownerAsked{}, true)
+}
+
+func OwnerAsked(ctx context.Context) bool { v, _ := ctx.Value(ownerAsked{}).(bool); return v }

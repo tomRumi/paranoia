@@ -116,14 +116,6 @@ func filterOf(q url.Values) (domain.CredentialFilter, string, string) {
 	return f, scope, class
 }
 
-// safeNext is a return path the page may redirect to after an add ("New credential…" of a picker): a path of this site only.
-func safeNext(n string) string {
-	if strings.HasPrefix(n, "/") && !strings.HasPrefix(n, "//") && !strings.ContainsAny(n, "\\\r\n") {
-		return n
-	}
-	return ""
-}
-
 var done = map[string]string{
 	"added":      "Credential added. Its value is not shown; the version on its line counts it.",
 	"set":        "Value saved. It is not shown; the version on its line counts it. The old value is kept as the previous version in the vault.",
@@ -176,7 +168,7 @@ func (s *S) showCredentials(w http.ResponseWriter, r *http.Request, u *core.User
 		data["AddOpen"] = true
 	}
 	if _, ok := data["Next"]; !ok {
-		data["Next"] = safeNext(r.URL.Query().Get("next"))
+		data["Next"] = core.LocalPath(r.URL.Query().Get("next"))
 	}
 	if _, ok := data["Form"]; !ok {
 		data["Form"] = map[string]string{"scope": map[bool]string{true: scope}[scope != "all" && scope != "global"], "class": string(domain.ClassTool), "field_1": "value"}
@@ -235,7 +227,7 @@ func value(r *http.Request, key string) string {
 
 // back is where a change lands: the return path of a picker, else the page with its filter and the done banner.
 func back(r *http.Request, what string) string {
-	if n := safeNext(r.PostForm.Get("next")); n != "" {
+	if n := core.LocalPath(r.PostForm.Get("next")); n != "" {
 		return n
 	}
 	q := url.Values{"done": {what}}
@@ -265,7 +257,7 @@ func (s *S) credentialAdd(w http.ResponseWriter, r *http.Request, u *core.User) 
 		form["field_"+k] = f
 		if f == "" {
 			if v != "" {
-				s.showCredentials(w, r, u, 422, map[string]any{"Refusal": "A value was typed without its field name; nothing was added.", "Form": form, "Next": safeNext(r.PostForm.Get("next")), "AddOpen": true})
+				s.showCredentials(w, r, u, 422, map[string]any{"Refusal": "A value was typed without its field name; nothing was added.", "Form": form, "Next": core.LocalPath(r.PostForm.Get("next")), "AddOpen": true})
 				return
 			}
 			continue
@@ -280,7 +272,7 @@ func (s *S) credentialAdd(w http.ResponseWriter, r *http.Request, u *core.User) 
 			s.refuse(w, r, u, err, map[string]any{})
 			return
 		}
-		s.refuse(w, r, u, err, map[string]any{"Form": form, "Next": safeNext(r.PostForm.Get("next")), "AddOpen": true})
+		s.refuse(w, r, u, err, map[string]any{"Form": form, "Next": core.LocalPath(r.PostForm.Get("next")), "AddOpen": true})
 		return
 	}
 	http.Redirect(w, r, back(r, "added"), http.StatusSeeOther)

@@ -16,13 +16,27 @@
     if (a) {
       var k = a.getAttribute('data-a');
       if (k === 'closeov') { closeOv(); return; }
+      if (k === 'untag') { var box = a.closest('.tagbox'); a.parentNode.remove(); if (box) $('#f-tags', box).focus(); return; }
       if (k === 'doneT') { setDone(!document.body.classList.contains('done-open')); e.preventDefault(); return; }
     }
     if (e.target.classList && e.target.classList.contains('ov')) { closeOv(); return; }
     var m = $('#menu'); if (m && !e.target.closest('#menu') && !e.target.closest('#proj-pick')) closeOv();
-    var g = e.target.closest('[data-go]');
-    if (g && !e.target.closest('a,button,input,select,textarea,label')) location.href = g.getAttribute('data-go');
+    openRow(e);
   });
+  // A row or card with data-go opens its page on a click that is not on a control or fold of its own and does not end a text selection; Ctrl, Cmd and the middle button open a new tab.
+  function goRow(t) {
+    var g = t.closest('[data-go]'), own = t.closest('a,button,input,select,textarea,label,details');
+    return g && !(own && g.contains(own)) ? g : null;
+  }
+  function openRow(e) {
+    var g = goRow(e.target), s = getSelection();
+    if (!g || (!s.isCollapsed && g.contains(s.anchorNode))) return;
+    if (e.ctrlKey || e.metaKey || e.button === 1) window.open(g.getAttribute('data-go'), '_blank', 'noopener');
+    else location.href = g.getAttribute('data-go');
+  }
+  document.addEventListener('auxclick', function (e) { if (e.button === 1) openRow(e); });
+  // the middle button on a row would start the browser's autoscroll instead
+  document.addEventListener('mousedown', function (e) { if (e.button === 1 && goRow(e.target)) e.preventDefault(); });
   // ---- Remove dialog (Integrations): a Remove button with data-remove-dialog opens a Bootstrap modal that shows what holds the object and offers "Release all and remove". The
   // body is the server's (GET /integrations/remove); the form posts back to it, and a redirect answer is the page it goes back to. The server holds every rule. ----
   var rmModal = function () {
@@ -95,6 +109,27 @@
     if (t.matches && (t.matches('select[data-autosubmit]') || t.matches('input[data-autosubmit-attach]'))) t.form.requestSubmit();
     if (t.matches && t.matches('input[data-pick]')) showPicked(t);
   });
+
+  // ---- tags in the New card dialog: a chip per name, each posted as a "tag" field. Text left in the field is posted too, so nothing typed is lost. ----
+  function addTag(inp) {
+    inp.value.split(',').forEach(function (n) {
+      n = n.trim().replace(/\s+/g, ' ');
+      if (!n || $$('input[type=hidden][name=tag]', inp.parentNode).some(function (h) { return h.value.toLowerCase() === n.toLowerCase(); })) return;
+      var chip = document.createElement('span'); chip.className = 'ctag'; chip.textContent = n;
+      var h = document.createElement('input'); h.type = 'hidden'; h.name = 'tag'; h.value = n;
+      var x = document.createElement('button'); x.type = 'button'; x.className = 'untag'; x.setAttribute('data-a', 'untag'); x.setAttribute('aria-label', 'Remove the tag ' + n); x.textContent = '×';
+      chip.appendChild(h); chip.appendChild(x); inp.parentNode.insertBefore(chip, inp);
+    });
+    inp.value = '';
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.target.id !== 'f-tags' || e.isComposing || (e.key !== 'Enter' && e.key !== ',') || (e.key === 'Enter' && !e.target.value.trim())) return;
+    e.preventDefault(); addTag(e.target);
+  });
+  document.addEventListener('input', function (e) { // a name picked from the list arrives whole, not key by key
+    if (e.target.id === 'f-tags' && (!e.inputType || e.inputType === 'insertReplacementText')) addTag(e.target);
+  });
+  document.addEventListener('change', function (e) { var t = $('#f-tags'); if (t && e.target.id === 'f-project') t.setAttribute('list', 'tags-' + e.target.value); });
 
   // ---- Done column: open or closed is the page's own state (a rail or the full column; the server sends both) ----
   function setDone(open) {
@@ -248,7 +283,7 @@
           var area = $('#board-area'); if (!area) return;
           var slug = area.getAttribute('data-project');
           var to = ev.to.getAttribute('data-stage'), from = ev.from.getAttribute('data-stage'), list = ev.to.getAttribute('data-list') || '';
-          var vals = { card: ev.item.getAttribute('data-card'), to: to, list: list, scope: (new URLSearchParams(location.search)).get('scope') || 'all', cmd: uuid() };
+          var vals = { card: ev.item.getAttribute('data-card'), to: to, list: list, scope: (new URLSearchParams(location.search)).get('scope') || 'all', tag: (new URLSearchParams(location.search)).get('tag') || '', cmd: uuid() };
           if (from === to && list) vals.to = ''; // inside the backlog: only the list changes
           htmx.ajax('POST', '/board/' + slug + '/move', { values: vals, target: '#board-area', swap: 'outerHTML' });
         }
@@ -273,14 +308,35 @@
   // The observer's only job: set Sortable up on zones that have none yet (the server replaces the board by a refresh or an answer).
   // It must never react to its own work: the scroll cue's text is rewritten by cue(), and a text rewrite is a mutation (the freeze of 3c1efb5~1).
   // So it looks only at nodes that were ADDED, ignores everything inside the cue, and does nothing unless a zone is uninitialised.
+  // The live board replaces the tag row: an open "more" list stays open.
+  var moreOpen = false;
+  document.addEventListener('toggle', function (e) { if (e.target.matches && e.target.matches('.tagmore') && e.target.isConnected) moreOpen = e.target.open; }, true);
+  document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.tagmore a')) moreOpen = false; }, true);
+  // The board's tag row is one line: the chips it has no room for, last first, are shown behind "more" instead. The chosen one stays.
+  function fitTags() {
+    var nav = $('#tagrow'), more = nav && $('.tagmore', nav); if (!more) return;
+    var chips = $$(':scope > a.ctag', nav), copies = $$('.tags > a.ctag', more), n = copies.length - chips.length;
+    var put = function (i, inRow) { chips[i].classList.toggle('d-none', !inRow); copies[i].classList.toggle('d-none', inRow); };
+    chips.forEach(function (c, i) { put(i, true); });
+    var oneLine = function () { var h = $('summary', more).offsetHeight; return nav.offsetHeight < 2 * h; };
+    more.classList.toggle('d-none', !n);
+    for (var i = chips.length - 1; i >= 0 && !oneLine(); i--) {
+      if (chips[i].classList.contains('on')) continue;
+      put(i, false); more.classList.remove('d-none'); $('.tagn', more).textContent = ++n;
+    }
+    $('.tagn', more).textContent = n;
+  }
+  window.addEventListener('resize', fitTags);
   var mo = new MutationObserver(function (muts) {
+    if (muts.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (x) { return x.nodeType === 1 && (x.id === 'tagrow' || x.querySelector('#tagrow')); }); })) fitTags();
+    var more = moreOpen && $('.tagmore'); if (more && !more.open) more.open = true;
     var added = muts.some(function (m) { return m.addedNodes.length && !(m.target.closest && m.target.closest('#scroll-cue')); });
     if (added && $$('.zone').some(function (el) { return !el._s; })) initBoard();
     if (added && $$('table[data-table]').some(function (t) { return !t._t; })) initTables();
   });
   function start() {
     var v = $('#view'); if (v) mo.observe(v, { childList: true, subtree: true });
-    initBoard(); initTables();
+    initBoard(); initTables(); fitTags(); if (document.fonts) document.fonts.ready.then(fitTags);
     if (window.bootstrap) $$('[data-bs-toggle="popover"]').forEach(function (el) { bootstrap.Popover.getOrCreateInstance(el); }); // the help popovers of the pages
     var a = $('#card-scroll'); if (a) a.scrollTop = 0;
   }

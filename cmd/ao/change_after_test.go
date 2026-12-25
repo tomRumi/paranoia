@@ -50,7 +50,7 @@ func TestWhatARunCommittedIsRecordedAfterItsWorkIsBack(t *testing.T) {
 	if err := os.MkdirAll(work, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := gs.Prepare(ctx, "demo", key, work); err != nil {
+	if _, err := gs.Prepare(ctx, "demo", key, work, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordChange(ctx, pool, gs, nil, contract.WakeSpec{RunKey: "k-rw", Project: "demo", CardKey: key}); err != nil { // the record made when the run starts: nothing changed yet

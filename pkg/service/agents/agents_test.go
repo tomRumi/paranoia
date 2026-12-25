@@ -436,3 +436,36 @@ func TestAnExposureThatMeansNothingIsStoredAsOff(t *testing.T) {
 		}
 	}
 }
+
+// memory records what Create asked of the memory service.
+type memory struct {
+	refuse error
+	saved  int
+}
+
+func (m *memory) CheckName(context.Context, string) error { return m.refuse }
+func (m *memory) AfterSave(context.Context)               { m.saved++ }
+
+func TestASavedAgentGetsItsMemoryAndARefusedOneDoesNot(t *testing.T) {
+	s, _ := fixture(t)
+	m := &memory{refuse: contract.Refuse(422, "too long for a notebook")}
+	s.Memory = m
+	_, err := s.Create(context.Background(), 1, bare())
+	refused(t, err, 422, "notebook")
+	m.refuse = nil
+	if _, err := s.Create(context.Background(), 1, bare()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(context.Background(), 1, bare()); err == nil {
+		t.Fatal("the name is taken")
+	}
+	if m.saved != 1 {
+		t.Fatalf("memory is made once, for the agent that was saved: %d", m.saved)
+	}
+}
+
+func bare() agents.NewAgent {
+	a := blank()
+	a.MoveRole = ""
+	return a
+}

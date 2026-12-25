@@ -64,12 +64,14 @@ start|deliver)
   received_write "pi: as passed (pi does not report what it loaded)" "$(skill_dirs | xargs -r -n1 basename | jq -Rsc 'split("\n")|map(select(length>0))')" "$(jq -c '[.mcp[]? | select(.url or .command) | .name]' $ROLE 2>/dev/null)"
   e="$(last_err)"; cls=0; why=; [ -n "$e" ] && { c="$(exit_class "$e")"; cls="${c%%:*}"; [ "$c" != "$cls" ] && why="${c#*:}"; }
   [ "$cls" = 15 ] && capped="${capped:-$why}"
+  lim=; [ "$cls" = 12 ] && lim="$(limit_json "$e")"
   turns_work="$(turns)"
   last="$(jq -rs '[.[]|select(.type=="message_end" and .message.role=="assistant")]|last|.message.content|map(select(.type=="text").text)|join("")' "$RAW" 2>/dev/null)"
   [ -n "$capped" ] && [ -z "$last" ] && last="Stopped at the ${capped}. No final report could be written. Last event: $(last_statement)"
-  ended=end_turn
+  ended=end_turn; [ "$cls" = 13 ] && model_error "$e" && ended=model_error
   printf '%s\n' "$last" > "/outbox/turn-$(date +%s).txt"
   jq -s --arg sid "$sid" --arg model "$model" --arg stop "${capped:-$ended}" --arg sum "${last:0:500}" --arg note "$SESSION_NOTE" --argjson turns "${turns_work:-0}" '[.[]|select(.type=="message_end" and .message.role=="assistant")] as $a | {session_note:$note, session:$sid, model:$model, turns:$turns, input_tokens:([$a[].message.usage|(.input+.cacheRead+.cacheWrite)]|add // 0), output_tokens:([$a[].message.usage.output]|add // 0), cache_tokens:([$a[].message.usage.cacheRead]|add // 0), tool_calls:([.[]|select(.type=="tool_execution_start")]|length), stop_reason:$stop, exit:0, summary:$sum}' "$RAW" > /outbox/result.json 2>/dev/null
+  report_limit "$lim"
   [ -n "$capped" ] && echo "{\"stop_reason\":\"$capped\"}" > /outbox/capped.json
   do_export /outbox/export
   redact_run_files

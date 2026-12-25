@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"agent_orchestrator/pkg/boximages"
 	"agent_orchestrator/pkg/domain/integrations"
 	"agent_orchestrator/pkg/store"
+	"agent_orchestrator/seed"
 	"agent_orchestrator/web/screens/health"
 )
 
@@ -78,8 +80,38 @@ func buildFlags(args []string) (all, record, ok bool) {
 	return all, record, true
 }
 
-// recordBoxImages gives every environment whose current version names a box image that image's digest on this box, as env-image does.
+// recordBoxImages gives every environment whose current version names a box image that image's digest on this box, as env-image does, and moves the system project's environment
+// (the deputy-owner's) to the image this release builds for it, unless the owner chose another there (store.SystemEnvImage).
 func recordBoxImages(ctx context.Context) int {
+	ref, err := releaseSystemImage()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "box-images: record:", err)
+		return 1
+	}
+	return recordImages(ctx, ref)
+}
+
+// releaseSystemImage is the image the release's system.json names for its system_env; "" when it names none.
+func releaseSystemImage() (string, error) {
+	var sf struct {
+		SystemEnv string `json:"system_env"`
+		Envs      []struct {
+			Name     string `json:"name"`
+			ImageRef string `json:"image_ref"`
+		} `json:"envs"`
+	}
+	if err := json.Unmarshal(seed.System, &sf); err != nil {
+		return "", fmt.Errorf("the release's system.json cannot be read: %w", err)
+	}
+	for _, e := range sf.Envs {
+		if e.Name == sf.SystemEnv {
+			return e.ImageRef, nil
+		}
+	}
+	return "", nil
+}
+
+func recordImages(ctx context.Context, systemImage string) int {
 	all, err := boximages.List()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "box-images:", err)
@@ -95,14 +127,25 @@ func recordBoxImages(ctx context.Context) int {
 		return 1
 	}
 	envs, err := store.EnvsOnImages(ctx, db, refs)
+	var system string
+	var releaseOwned bool
+	if err == nil {
+		system, releaseOwned, err = store.SystemEnvImage(ctx, db, systemImage)
+	}
 	db.Close()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "box-images: record:", err)
 		return 1
 	}
 	rc := 0
+	move := releaseOwned && systemImage != ""
+	if move {
+		rc = pinEnvImage(ctx, system, systemImage, true)
+	}
 	for _, e := range envs {
-		rc = max(rc, envImageCmd(ctx, e.Name, e.Image))
+		if !move || e.Name != system {
+			rc = max(rc, envImageCmd(ctx, e.Name, e.Image))
+		}
 	}
 	return rc
 }

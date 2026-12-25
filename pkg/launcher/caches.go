@@ -13,6 +13,14 @@ import (
 // in trash. go: GOCACHE and GOTMPDIR of testdb. home/.cache: tools' caches under HOME. home/go/pkg/mod: Go's modules where the image sets no GOPATH. ui: ci/ui/run.sh.
 var cachePaths = []string{"go", "home/.cache", "home/go/pkg/mod", "ui"}
 
+// dropCachesUnless is dropCaches for a workspace no container holds (held nil: nothing is held). A held one keeps everything until a later sweep.
+func dropCachesUnless(held func(ws string) bool, runDir, name string, dry bool) (string, error) {
+	if held != nil && held(name) {
+		return fmt.Sprintf("workspace %s: caches stay while a container holds it", name), nil
+	}
+	return dropCaches(runDir, name, dry)
+}
+
 // dropCaches deletes the caches of the workspace <runDir>/name and returns the line that says so ("" when there was nothing). The agent wrote /state, so os.Root is opened on /state
 // (a link there cannot reach /work), and a cache path with a link anywhere in it is left alone. dry only reports.
 func dropCaches(runDir, name string, dry bool) (string, error) {
@@ -38,6 +46,11 @@ func dropCaches(runDir, name string, dry bool) (string, error) {
 			}
 		}
 		found = append(found, p)
+	}
+	if layers, err := dropLayers(filepath.Join(runDir, name), dry); err != nil {
+		errs = append(errs, fmt.Errorf("layers of %s: %w", name, err))
+	} else if layers {
+		found = append(found, layersDir)
 	}
 	if found == nil {
 		return "", errors.Join(errs...)

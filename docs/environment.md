@@ -10,17 +10,29 @@ each with its note (**Note of this version**). The old address `/projects/<slug>
 ## Container (`/projects/<slug>/container`)
 
 The tab starts with **At a glance**: what is set and what is missing (the image, the tool servers the steps call), each missing part with a link to its field. The form has one box per
-part: **Image**, **Limits**, **Tool servers**, **Skills** and **Harness**. **Save as a new version** saves them.
+part: **Image**, **Limits**, **Build caches**, **Tool servers**, **Skills** and **Harness**. **Save as a new version** saves them.
 
 1. **Image**: the image every run of the project starts from, pinned by its digest. It is built, or an image on this box is pinned, on **Image…** (below).
 2. **Limits**: memory, CPUs, processes and the state size, the browser profile and whether dangerous tools are allowed in read-write runs.
-3. **Tool servers**: under **Which tool server answers when a step asks for one**, one select per slot a step of the workflow names (no slot name is typed). Pick a server registered under
+3. **Build caches**: **Folders** (one per line, below `/state`) and **Fill command**, both empty by default. See [Build caches](#build-caches).
+4. **Tool servers**: under **Which tool server answers when a step asks for one**, one select per slot a step of the workflow names (no slot name is typed). Pick a server registered under
    Resources, Tool servers, or **None: this project has none**: those steps then run without it, and every page that shows the plan says so. A slot not answered yet
    (**not answered yet**) keeps the project from being turned on. The slot `target` has no select: a step that names it gets the project's targets, which are on the **Targets** tab. Then the
    ticks of **Every run of this project also gets**: servers given to every run of the project. A server started inside the run (stdio) is given only when the image carries it; the form says when it does not.
-4. **Skills**: tick the skills, each from a skill source at its commit. Two skills with one name cannot both be ticked (a run gets one folder per name under `/skills`). The role
+5. **Skills**: tick the skills, each from a skill source at its commit. Two skills with one name cannot both be ticked (a run gets one folder per name under `/skills`). The role
    skills chosen on each agent are named below the ticks.
 5. **Harness**: the harness, provider and model of each agent, chosen on the agent's Config, shown here so the whole run is on one page.
+
+## Build caches
+
+Without this setting every agent of a project builds its own cache under `/state`, often a gigabyte each. With it, Paranoia keeps one base per project and every run reads it.
+
+- **Folders**: the folders a build writes its cache to, such as `/state/<tool>/cache`. A clean path below `/state`, not `/state` itself or `/state/home`, none inside another. Folders and command are set together.
+- Only Paranoia fills a base, in a container of the project's image with main at `/work`, the folders empty, the project's websites and a run's limits, and no secret, tool server or agent's file. The command comes from this setting, never from the repository. It has 30 minutes. It runs at once after the folders, command or image change, otherwise when main has moved and the last fill is 6 hours old. One fill runs at a time on the box; none runs while CI is testing or the disk is full.
+- In a run each folder is the base underneath and the agent's own layer on top. No agent can write into the base. A newer base starts an empty layer. Without a base (not filled yet, the fill failed, another image) the run starts as without the setting. What an earlier run left in the folder itself is deleted.
+- Layers go when the card is Done or a newer base is published, a base when no run uses it, everything when the setting is emptied.
+
+The tab shows under the fields the base's commit, age and size and what the agents' layers take together, or why there is no newer base.
 
 ## Websites (`/projects/<slug>/websites`)
 

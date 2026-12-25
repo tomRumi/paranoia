@@ -21,6 +21,8 @@ type Deps struct {
 	Core        *core.Server
 	Credentials *svc.Credentials
 	Providers   *svc.Providers
+	// SignIns serves Sign in with Claude; nil: only a pasted token.
+	SignIns     *svc.SignIns
 	ToolServers *svc.ToolServers
 	// SkillSources serves Skill sources; nil: the page is not registered.
 	SkillSources *svc.SkillSources
@@ -66,6 +68,9 @@ func Register(d Deps) *S {
 		m.HandleFunc("POST /integrations/providers/{name}/models", a(false, s.modelsSave))
 		m.HandleFunc("POST /integrations/providers/{name}/models/read", a(false, s.modelsRead))
 		m.HandleFunc("POST /integrations/providers/{name}/models/add", a(false, s.modelsAdd))
+		if d.SignIns != nil {
+			s.signInRoutes(m, a)
+		}
 	}
 	if d.ToolServers != nil {
 		d.Core.Live("tool-servers", toolsPath)

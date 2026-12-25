@@ -22,6 +22,9 @@ type Cause struct {
 	Check func(ctx context.Context) ([]Signal, error)
 }
 
+// CauseDeputyRuns is a cause with a phone switch and no checker here: pkg/deputy/runs raises and resolves its keys itself.
+const CauseDeputyRuns = "deputy_runs"
+
 // The Watch's two rules against noise and blindness:
 //   - ClearRounds: a key resolves only after this many clear rounds in a row, so a flapping condition is one episode, not one per flap;
 //   - FailRounds: a cause that cannot check this many rounds in a row raises ops.check:<cause>, so a blind check is itself an alert, not silence.

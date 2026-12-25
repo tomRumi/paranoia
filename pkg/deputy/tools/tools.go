@@ -30,6 +30,8 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/deputy/actions"
+	"agent_orchestrator/pkg/deputy/runs"
+	"agent_orchestrator/pkg/memory"
 	"agent_orchestrator/pkg/ops"
 	"agent_orchestrator/pkg/redact"
 	"agent_orchestrator/pkg/store"
@@ -39,7 +41,8 @@ import (
 // (TestSeedClassesEveryTool holds the two together).
 var Classes = map[string]string{
 	"list_cards": "read", "get_card": "read", "get_change": "read", "get_health": "read", "get_ci": "read", "read_journal": "read", "query_db": "read",
-	"comment_on_card": "write", "file_proposal": "write", "record_check": "write", "start_check": "write", "ack_alert": "write", "act": "write", "list_actions": "read", "research": "read",
+	"comment_on_card": "write", "file_proposal": "write", "record_check": "write", "start_check": "write", "ack_alert": "write", "act": "write", "list_actions": "read", "research": "read", "site_status": "read",
+	"project_papers": "read", "answer_question": "write", "raise_decision": "write", "propose_start": "write",
 }
 
 // Deps are what the tools read and write through.
@@ -69,6 +72,11 @@ type Deps struct {
 	AfterResearch func(ctx context.Context, class string) (bool, error)
 	// Research asks the researcher a question for the calling run and returns its answer and the research run's id (pkg/chat Research.Ask); nil: research answers that it is not available.
 	Research func(ctx context.Context, runID int64, question string) (ResearchResult, error)
+	// Notes reads a project's memory notes and Answer answers an agent's question for the owner, naming the source (a woken run's project_papers and answer_question).
+	Notes  func(ctx context.Context, slug string) ([]memory.Note, error)
+	Answer func(ctx context.Context, by contract.ActorID, card, text, source string) (string, error)
+	// Runs says whether the owner has paused a project or the run stopped: a woken run writes nothing then (nil: it writes nothing).
+	Runs *runs.Runs
 	// Who is the rule that names the calling run (nil: deputy.CallerOf on DB). Tests of a single tool set it.
 	Who func(ctx context.Context, runID int64) (deputy.Caller, error)
 	// ActorID is the deputy-owner's row in ao.actors (nil: read it from DB). Tests without a database set it.
@@ -146,9 +154,11 @@ type def struct {
 }
 
 var defs = map[string]def{
-	"list_cards": {"List the cards of the board: key, title, stage, state and why, and the deputy-owner check of a Done card. Filter by project slug, by stage key, or both.",
+	"site_status": {"Say how a site or host is connected: connected, not connected, connected to another project, on the never list, or failing its check, with the pages to open. Use it before asking the owner to connect or allow something. Never returns a login.",
+		`{"type":"object","properties":{"host":{"type":"string","maxLength":260}},"required":["host"]}`, (*Server).siteStatus},
+	"list_cards": {"List the cards of the board: key, title, tags, stage, state and why, and the deputy-owner check of a Done card. Filter by project slug, by stage key, or both.",
 		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"stage":{"type":"string","maxLength":60}}}`, (*Server).listCards},
-	"get_card": {"Read one card: its body and scope, stage and state, its evidence (what the product and the agents recorded), its runs, its history, and its deputy-owner check.",
+	"get_card": {"Read one card: its body, scope and tags, stage and state, its evidence (what the product and the agents recorded), its runs, its history, and its deputy-owner check.",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40}},"required":["card"]}`, (*Server).getCard},
 	"get_change": {"Read one part of a card's published change (the whole diff, when get_card shows it cut). get_card's ChangeNote says how many parts there are; a done check's pass needs every part read.",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"part":{"type":"integer","minimum":1}},"required":["card","part"]}`, (*Server).getChange},
@@ -159,8 +169,8 @@ var defs = map[string]def{
 		`{"type":"object","properties":{"unit":{"type":"string","maxLength":40},"lines":{"type":"integer","minimum":1,"maximum":500}},"required":["unit"]}`, (*Server).readJournal},
 	"comment_on_card": {"Comment on a card, as the deputy-owner (a triage suggestion: size, model, next stage; or what you found).",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"text":{"type":"string","maxLength":8000}},"required":["card","text"]}`, (*Server).comment},
-	"file_proposal": {"Propose a change as a new card in a project's Backlog: what you saw (evidence) and the exact change, with the acceptance criteria the card is to meet. Nothing is applied until the owner takes it.",
-		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"title":{"type":"string","maxLength":200},"evidence":{"type":"string","maxLength":8000},"change":{"type":"string","maxLength":8000},"criteria":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":2000}}},"required":["project","title","evidence","change"]}`, (*Server).proposal},
+	"file_proposal": {"Propose a change as a new card in a project's Backlog: what you saw (evidence) and the exact change, with the acceptance criteria the card is to meet, and tags if it is to carry some (list_cards shows the names in use). Nothing is applied until the owner takes it.",
+		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"title":{"type":"string","maxLength":200},"evidence":{"type":"string","maxLength":8000},"change":{"type":"string","maxLength":8000},"criteria":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":2000}},"tags":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":40}}},"required":["project","title","evidence","change"]}`, (*Server).proposal},
 	"record_check": {"From chat: record a check of a Done card: verdict fail or cannot_check (never pass), a summary of what you looked at and saw, and the evidence (pages opened, lines read). A check run gives its verdict as its result (submit_result) instead.",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"verdict":{"type":"string","enum":["pass","fail","cannot_check"]},"summary":{"type":"string","maxLength":4000},"evidence":{"type":"string","maxLength":8000}},"required":["card","verdict","summary"]}`, (*Server).recordCheck},
 	"start_check": {"From chat: start a check run of a Done card (a new attempt when its last verdict is not pass). The check run looks and records its own verdict; a pass is never recorded from chat.",
@@ -212,11 +222,20 @@ func (s *Server) Call(ctx context.Context, runID int64, name string, args string
 	if err != nil {
 		return "", err
 	}
+	if by.Project != 0 {
+		if args, err = s.woken(ctx, by, name, args); err != nil {
+			return "", err
+		}
+	}
 	widened, err := s.widens(ctx, by, name, args)
 	if err != nil {
 		return "", err
 	}
-	if widened != "" || s.holds(ctx, by, name, args) { // an open-web or research-marked run's write, or a change that widens the deputy-owner's rights: it waits for the owner's Do it
+	held := widened != "" || s.holds(ctx, by, name, args)
+	if held && by.Project != 0 {
+		return "", outside(by, "a change that waits for the owner's confirmation")
+	}
+	if held { // an open-web or research-marked run's write, or a change that widens the deputy-owner's rights: it waits for the owner's Do it
 		if s.Hold == nil {
 			return "", fmt.Errorf("refused: this run's writes wait for the owner's confirmation and this server cannot hold one, so %s was not done", name)
 		}
@@ -224,6 +243,9 @@ func (s *Server) Call(ctx context.Context, runID int64, name string, args string
 			return "", err
 		}
 		return strings.TrimSpace(deputy.HeldWords + " " + widened), nil
+	}
+	if by.Asked {
+		ctx = contract.WithOwnerAsked(ctx)
 	}
 	return d.do(s, ctx, by, json.RawMessage(args))
 }
@@ -235,7 +257,7 @@ func (s *Server) Execute(ctx context.Context, p deputy.Proposal) (string, error)
 	if !ok || Classes[p.Name] != "write" || p.Source != deputy.SourceDeputy {
 		return "", fmt.Errorf("there is no write tool %s to run", p.Name)
 	}
-	return d.do(s, ctx, deputy.Caller{RunID: p.RunID, Kind: "chat"}, p.Args)
+	return d.do(s, contract.WithOwnerAsked(ctx), deputy.Caller{RunID: p.RunID, Kind: "chat", Asked: true}, p.Args)
 }
 
 func result(text string, err error) *mcp.CallToolResult {
@@ -355,7 +377,8 @@ func (s *Server) listCards(ctx context.Context, by deputy.Caller, args json.RawM
 	if err := decode(args, &in); err != nil {
 		return "", err
 	}
-	rows, err := s.DB.Query(ctx, `SELECT p.prefix||'-'||c.no, p.slug, c.title, c.stage_key, c.state, c.state_detail, coalesce(d.verdict, CASE WHEN d.claim IS NOT NULL THEN 'pending' WHEN d.id IS NOT NULL THEN 'checking' END, '')
+	rows, err := s.DB.Query(ctx, `SELECT p.prefix||'-'||c.no, p.slug, c.title, c.stage_key, c.state, c.state_detail, coalesce(d.verdict, CASE WHEN d.claim IS NOT NULL THEN 'pending' WHEN d.id IS NOT NULL THEN 'checking' END, ''),
+		ARRAY(SELECT t.name FROM ao.card_tags ct JOIN ao.tags t ON t.id=ct.tag_id WHERE ct.card_id=c.id ORDER BY lower(t.name))
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id LEFT JOIN ao.deputy_check_latest d ON d.card_id=c.id AND d.placement=c.placement_seq
 		WHERE p.archived_at IS NULL AND ($1='' OR p.slug=$1) AND ($2='' OR c.stage_key=$2) ORDER BY p.slug, c.no DESC LIMIT 200`, in.Project, in.Stage)
 	if err != nil {
@@ -364,12 +387,13 @@ func (s *Server) listCards(ctx context.Context, by deputy.Caller, args json.RawM
 	defer rows.Close()
 	type card struct {
 		Key, Project, Title, Stage, State, Why string
-		Check                                  string `json:",omitempty"`
+		Check                                  string   `json:",omitempty"`
+		Tags                                   []string `json:",omitempty"`
 	}
 	var out []card
 	for rows.Next() {
 		var c card
-		if err := rows.Scan(&c.Key, &c.Project, &c.Title, &c.Stage, &c.State, &c.Why, &c.Check); err != nil {
+		if err := rows.Scan(&c.Key, &c.Project, &c.Title, &c.Stage, &c.State, &c.Why, &c.Check, &c.Tags); err != nil {
 			return "", err
 		}
 		out = append(out, c)
@@ -394,6 +418,7 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 	var c struct {
 		Key, Project, Title, Body, Scope, Stage, State, Why string
 		Placement                                           int
+		Tags                                                []string
 		Change                                              string `json:",omitempty"` // the product's record of the card's changed files, as published (evidence.PublishedChange); empty with ChangeNote when none landed
 		ChangeNote                                          string `json:",omitempty"` // why Change is empty or cut
 		Criteria                                            []criterion
@@ -403,8 +428,8 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 		Check                                               map[string]any `json:",omitempty"`
 	}
 	var id int64
-	err := s.DB.QueryRow(ctx, `SELECT c.id, p.prefix||'-'||c.no, p.slug, c.title, c.body_md, coalesce(c.scope_md,''), c.stage_key, c.state, c.state_detail, c.placement_seq
-		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE p.prefix||'-'||c.no=$1`, in.Card).Scan(&id, &c.Key, &c.Project, &c.Title, &c.Body, &c.Scope, &c.Stage, &c.State, &c.Why, &c.Placement)
+	err := s.DB.QueryRow(ctx, `SELECT c.id, p.prefix||'-'||c.no, p.slug, c.title, c.body_md, coalesce(c.scope_md,''), c.stage_key, c.state, c.state_detail, c.placement_seq, ARRAY(SELECT t.name FROM ao.card_tags ct JOIN ao.tags t ON t.id=ct.tag_id WHERE ct.card_id=c.id ORDER BY lower(t.name))
+		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE p.prefix||'-'||c.no=$1`, in.Card).Scan(&id, &c.Key, &c.Project, &c.Title, &c.Body, &c.Scope, &c.Stage, &c.State, &c.Why, &c.Placement, &c.Tags)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("there is no card %s", in.Card)
 	} else if err != nil {
@@ -413,7 +438,7 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 	if c.Criteria, err = s.criteriaOf(ctx, id); err != nil {
 		return "", err
 	}
-	rows, err := s.DB.Query(ctx, `SELECT e.kind, e.title, left(coalesce(e.body,''),4000), coalesce(e.url,''), a.name, to_char(e.created_at,'YYYY-MM-DD HH24:MI') FROM ao.evidence e JOIN ao.actors a ON a.id=e.created_by
+	rows, err := s.DB.Query(ctx, `SELECT e.kind, e.title, CASE WHEN length(coalesce(e.body,''))>4000 THEN left(coalesce(e.body,''),4000)||' ... (cut; '||length(coalesce(e.body,''))||' characters in all)' ELSE coalesce(e.body,'') END, coalesce(e.url,''), a.name, to_char(e.created_at,'YYYY-MM-DD HH24:MI') FROM ao.evidence e JOIN ao.actors a ON a.id=e.created_by
 		WHERE e.card_id=$1 ORDER BY e.id DESC LIMIT 40`, id)
 	if err != nil {
 		return "", err
@@ -437,7 +462,7 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 		c.Runs = append(c.Runs, r)
 	}
 	rows.Close()
-	rows, err = s.DB.Query(ctx, `SELECT to_char(h.at,'YYYY-MM-DD HH24:MI')||' '||a.name||' '||h.action||': '||left(h.summary,500) FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id
+	rows, err = s.DB.Query(ctx, `SELECT to_char(h.at,'YYYY-MM-DD HH24:MI')||' '||a.name||' '||h.action||': '||CASE WHEN length(h.summary)>500 THEN left(h.summary,500)||' ... (cut; '||length(h.summary)||' characters in all)' ELSE h.summary END FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id
 		WHERE h.card_id=$1 ORDER BY h.id DESC LIMIT 40`, id)
 	if err != nil {
 		return "", err
@@ -503,7 +528,7 @@ func (s *Server) comment(ctx context.Context, by deputy.Caller, args json.RawMes
 func (s *Server) proposal(ctx context.Context, by deputy.Caller, args json.RawMessage) (string, error) {
 	var in struct {
 		Project, Title, Evidence, Change string
-		Criteria                         []string
+		Criteria, Tags                   []string
 	}
 	if err := decode(args, &in); err != nil {
 		return "", err
@@ -518,7 +543,7 @@ func (s *Server) proposal(ctx context.Context, by deputy.Caller, args json.RawMe
 	if err != nil {
 		return "", err
 	}
-	key, err := s.Cards.CreateCard(ctx, store.NewCard{Project: in.Project, Title: in.Title, List: "qualified", By: who, Run: by.RunID, Criteria: in.Criteria,
+	key, err := s.Cards.CreateCard(ctx, store.NewCard{Project: in.Project, Title: in.Title, List: "qualified", By: who, Run: by.RunID, Criteria: in.Criteria, Tags: in.Tags,
 		Body: "Proposed by the deputy-owner. Nothing is applied until the owner takes it.\n\n## Evidence\n\n" + strings.TrimSpace(in.Evidence) + "\n\n## The exact change\n\n" + strings.TrimSpace(in.Change)})
 	if err != nil {
 		return "", err

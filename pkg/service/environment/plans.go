@@ -106,6 +106,11 @@ func (s *Service) ProjectFixes(ctx context.Context, project string) ([]Fix, erro
 	if f := s.folderFix(ctx, s.UoW.Read().Environments(), project); f != nil { // also for a workflow with no step to carry it
 		seen[*f] = true
 		out = append(out, *f)
+	} else { // an unfinished folder lacks every token and says so itself
+		for _, f := range s.memoryFixes(ctx, project) {
+			seen[f] = true
+			out = append(out, f)
+		}
 	}
 	if f := s.goalsFix(ctx, project); f != nil { // also for a workflow with no step to carry it
 		seen[*f] = true
@@ -124,6 +129,18 @@ func (s *Service) ProjectFixes(ctx context.Context, project string) ([]Fix, erro
 		}
 	}
 	return out, nil
+}
+
+// memoryFixes are the memory tokens missing for the project's agents; a check that cannot be made is a problem, never green.
+func (s *Service) memoryFixes(ctx context.Context, project string) []Fix {
+	if s.MemoryLacks == nil {
+		return nil
+	}
+	fixes, err := s.MemoryLacks(ctx, project)
+	if err != nil {
+		return []Fix{{Text: "Whether every agent has its memory token here could not be read now. Open the project to see.", Field: "Project → Memory tokens", Href: "/projects/" + project + "#memory-tokens"}}
+	}
+	return fixes
 }
 
 // evidenceFix is the problem of a project whose workflow has a tester and whose evidence kind can judge no pass (wfbind.EvidenceGap, the one check the turn-on and the creation use

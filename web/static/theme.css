@@ -43,6 +43,9 @@ select:disabled{opacity:.7}
 .table{--bs-table-bg:transparent;--bs-table-color:var(--fg);--bs-table-border-color:var(--border);--bs-table-hover-bg:var(--hover);--bs-table-hover-color:var(--fg);--bs-table-striped-bg:var(--hover)}
 .table>thead>tr>th{font-size:var(--fs-small);font-weight:400;color:var(--muted);white-space:nowrap}
 .table tr[data-go]{cursor:pointer}
+.table tr[data-go]:hover>*{--bs-table-bg-state:var(--bs-table-hover-bg)} /* only a row that opens a page lights up */
+.tbl tr[data-go],.sr[data-go]{cursor:pointer}
+.tbl tr[data-go]:hover,.sr[data-go]:hover{background:var(--hover)}
 .nav-pills .nav-link,.nav-tabs .nav-link{display:flex;align-items:center;gap:var(--sp-1);min-height:var(--h)}
 .nav-pills{--bs-nav-link-padding-x:var(--sp-2);--bs-nav-link-color:var(--muted);--bs-nav-link-hover-color:var(--fg);--bs-nav-link-font-size:var(--fs-body);--bs-nav-link-font-weight:500;--bs-nav-pills-border-radius:var(--r-s);--bs-nav-pills-link-active-color:var(--fg);--bs-nav-pills-link-active-bg:var(--selected)}
 .alert{--bs-alert-border-width:0;--bs-alert-border-radius:var(--r-m);--bs-alert-padding-y:var(--sp-2);--bs-alert-padding-x:var(--sp-3);--bs-alert-color:var(--fg);font-size:var(--fs-body)}

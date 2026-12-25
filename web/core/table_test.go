@@ -13,7 +13,7 @@ func TestTablePartialDrawsHeaderLabelsAndSortFlags(t *testing.T) {
 		Rows:    []Row{{ID: "7", Class: "on", Go: "/things/7", Cells: []Cell{Text("<b>seven</b>"), Text("a note"), {HTML: "3m", Sort: "1700000000"}}}}}
 	h := string(TableHTML(tb))
 	for _, want := range []string{
-		`<table class="table table-hover align-middle dt" data-table="things" id="things-t"><thead><tr>`,
+		`<table class="table align-middle dt" data-table="things" id="things-t"><thead><tr>`,
 		`<th data-col="name" data-sort aria-sort="none" tabindex="0"`,
 		`<th data-col="note" title="Drag to move the column.">Note</th>`,
 		`<th data-col="when" data-sort aria-sort="none" tabindex="0" title="Sort by When. Drag to move the column." class="r">When</th>`,

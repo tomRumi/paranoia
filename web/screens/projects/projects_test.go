@@ -73,7 +73,11 @@ func newSite(t *testing.T, b *flaky) (*pgxpool.Pool, *httptest.Server) {
 		t.Fatal(err)
 	}
 	// these pages are tested on an install with a memory service connected (its server rows, as `ao memory seed` makes them): the memory step is one of a project's steps
-	if err := (&provision.P{DB: pool, Mount: "agent_orchestrator"}).Servers(ctx, "http://127.0.0.1:1/mcp"); err != nil {
+	seeded := &provision.P{DB: pool, Admin: &flaky{written: map[string]string{}}, Mount: "agent_orchestrator"}
+	if err := seeded.Servers(ctx, "http://127.0.0.1:1/mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := seeded.Complete(ctx); err != nil { // the agents' notebooks and tokens, as that seed makes them
 		t.Fatal(err)
 	}
 	for login, role := range map[string]string{"boss": "owner", "guest": "member"} {
@@ -300,5 +304,39 @@ func TestTheProjectsListShowsEachProject(t *testing.T) {
 		if code, _, _ := send(t, c, ts, "GET", "/projects/new", nil); code != 200 {
 			t.Errorf("%s: /projects/new %d", who, code)
 		}
+	}
+}
+
+// A project whose workflow names an agent without a memory token says so on its page, with a button that makes it.
+func TestTheProjectPageMakesAMissingMemoryToken(t *testing.T) {
+	b := &flaky{written: map[string]string{}}
+	pool, ts := newSite(t, b)
+	c := login(t, ts, "boss")
+	send(t, c, ts, "POST", "/projects/new", form)
+	if _, err := pool.Exec(context.Background(), `DELETE FROM ao.secret_refs WHERE name='memory/ao-p-guinea/run.engineer'`); err != nil {
+		t.Fatal(err)
+	}
+	b.failMemory = true
+	_, body, _ := send(t, c, ts, "GET", "/projects/guinea", nil)
+	for _, want := range []string{"a memory token is missing", "A memory token is missing for engineer", `id="make-memory-tokens"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if _, _, loc := send(t, c, ts, "POST", "/projects/guinea/retry", nil); !strings.Contains(loc, "retried=failed") {
+		t.Errorf("with the memory service down: %q", loc)
+	}
+	var notOK int // a failed press must not stop a project that works
+	pool.QueryRow(context.Background(), `SELECT count(*) FROM ao.project_provision v JOIN ao.projects p ON p.id=v.project_id WHERE p.slug='guinea' AND v.status<>'ok'`).Scan(&notOK)
+	_, body, _ = send(t, c, ts, "GET", "/projects/guinea?retried=failed", nil)
+	if notOK != 0 || strings.Contains(body, "incomplete") || strings.Contains(body, "A step still fails") || !strings.Contains(body, "Not every memory token could be made") {
+		t.Errorf("after the failed press: %d steps not ok, or the page says a step failed", notOK)
+	}
+	b.failMemory = false
+	if _, _, loc := send(t, c, ts, "POST", "/projects/guinea/retry", nil); !strings.Contains(loc, "retried=done") {
+		t.Errorf("the button: %q", loc)
+	}
+	if _, body, _ = send(t, c, ts, "GET", "/projects/guinea", nil); !strings.Contains(body, `id="creation-state">complete`) || strings.Contains(body, `id="make-memory-tokens"`) {
+		t.Error("the page still says a token is missing")
 	}
 }

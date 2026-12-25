@@ -15,7 +15,7 @@ import (
 //	ci_runs      the CI of the whole repository, for a reader with no card (the deputy-owner's get_ci, the ci alert): the base branch's head and the open merge requests' heads, each as
 //	             ci_status answers it. No input.
 //	merge        only after ci_status of the same head is green, pinned to that head; fast-forward only where the host can (Forgejo), else a merge commit (GitHub's API has no
-//	             fast-forward merge); the host's refusal is a typed result, not a failure
+//	             fast-forward merge); the host's refusal is a typed result, not a failure. "sha" is the head the engine judged: another head is head_moved and nothing is merged
 //	repo_delete  the project's repository is deleted, because the project is (provision.Delete); a repository that is already gone is "deleted": false, not a failure
 
 // CI states: the whole answer and each run.
@@ -37,11 +37,13 @@ const (
 	MergeRefused = "refused"      // nothing was merged: the host refused for another reason ("detail" has its words),
 	// BaseMoved: nothing was merged, and the base branch has commits the head lacks: the card's branch is brought up to date and waits for the checks of the new head. Never a failure of the card.
 	BaseMoved = "base_moved"
+	// HeadMoved: nothing was merged, the request's head is not the commit the merge was asked for ("sha"): the card looks at the branch again.
+	HeadMoved = "head_moved"
 )
 
 var ciStates = []string{CIGreen, CIPending, CIRed, CICancelled, CINone}
 
-var mergeResults = []string{Merged, NeedsOwner, CINotGreen, MergePending, MergeRefused, BaseMoved}
+var mergeResults = []string{Merged, NeedsOwner, CINotGreen, MergePending, MergeRefused, BaseMoved, HeadMoved}
 
 // Branch is the answer of branch_open.
 type Branch struct {
@@ -205,7 +207,7 @@ func validateCode(verb string, out []byte, bad func(string, ...any) error) error
 	case "merge":
 		var m Merge
 		if json.Unmarshal(out, &m) != nil || !slices.Contains(mergeResults, m.Result) || m.URL == "" {
-			return bad(`"result" must be merged, needs_owner, ci_not_green, pending or refused, with the merge request as "url"`)
+			return bad(`"result" must be merged, needs_owner, ci_not_green, pending, refused, base_moved or head_moved, with the merge request as "url"`)
 		}
 		if m.CI != nil {
 			if err := validateCI(*m.CI, bad); err != nil {

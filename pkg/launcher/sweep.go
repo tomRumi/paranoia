@@ -1,11 +1,13 @@
 package launcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -115,7 +117,7 @@ var wsOwner = regexp.MustCompile(`^ws-(?:chat-(\d+)|check-([0-9a-f-]{36})|([0-9a
 // was deleted, and a check workspace of a card that is deleted or Done with no check running. A chat that exists keeps its workspace: its /state is the session the next message
 // resumes. A name this does not recognise stays. dry only reports.
 // names are the directories of runDir (WorkspaceNames), listed before o was read: a workspace made in between is of an owner o may not hold yet.
-func SweepOwnerlessWorkspaces(runDir string, names []string, o Owners, now time.Time, dry bool) ([]string, error) {
+func SweepOwnerlessWorkspaces(runDir string, names []string, o Owners, held func(ws string) bool, now time.Time, dry bool) ([]string, error) {
 	var acts []string
 	var errs []error
 	for _, name := range names {
@@ -136,6 +138,10 @@ func SweepOwnerlessWorkspaces(runDir string, names []string, o Owners, now time.
 		default:
 			continue
 		}
+		if held != nil && held(name) {
+			acts = append(acts, fmt.Sprintf("workspace %s stays while a container holds it", name))
+			continue
+		}
 		acts = append(acts, fmt.Sprintf("workspace %s to trash: %s", name, why))
 		line, err := dropCaches(runDir, name, dry)
 		if line != "" {
@@ -154,4 +160,84 @@ func SweepOwnerlessWorkspaces(runDir string, names []string, o Owners, now time.
 		}
 	}
 	return acts, errors.Join(errs...)
+}
+
+// SweepNetworks removes run networks (and their lists) of this instance that have no container and are older than minAge, and lists that belong to no network any more. A network
+// is made in Prepare, before its container exists, so a young one is never touched. With dry set it only lists. It is what `ao janitor` calls. The names come back: networks as
+// their name, lists as "list <file>".
+func (w *Walls) SweepNetworks(ctx context.Context, minAge time.Duration, dry bool) ([]string, error) {
+	out, err := w.Pod(ctx, "network", "ls", "--filter", "label=ao.instance="+w.Instance, "--format", "{{.Name}}")
+	if err != nil {
+		return nil, fmt.Errorf("podman network ls: %v: %s", err, out)
+	}
+	var gone []string
+	var errs []error // a network that cannot be removed is reported, and the sweep goes on with the rest
+	for _, n := range strings.Fields(out) {
+		name, ok := strings.CutPrefix(n, "aonet-")
+		if !ok {
+			continue
+		}
+		old, err := w.networkOlderThan(ctx, n, minAge)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !old {
+			continue
+		}
+		if _, rc, err := w.podRC(ctx, "container", "exists", name); err != nil || rc != 1 { // only "does not exist" frees the network
+			continue
+		}
+		if !dry {
+			if err := w.teardown(ctx, name); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		gone = append(gone, n)
+	}
+	lists, err := w.sweepLists(ctx, minAge, dry)
+	return append(gone, lists...), errors.Join(append(errs, err)...)
+}
+
+func (w *Walls) networkOlderThan(ctx context.Context, net string, minAge time.Duration) (bool, error) {
+	cr, _, err := w.podRC(ctx, "network", "inspect", net, "--format", "{{.Created.Unix}}")
+	if err != nil {
+		return false, err
+	}
+	sec, perr := strconv.ParseInt(strings.TrimSpace(cr), 10, 64)
+	return perr == nil && time.Since(time.Unix(sec, 0)) >= minAge, nil
+}
+
+// sweepLists removes egress lists whose subnet no run network has (the network was removed some other way): a list outlives its network only by accident, and a stale one would
+// hand the next run on that subnet somebody else's hosts until Prepare rewrites it.
+func (w *Walls) sweepLists(ctx context.Context, minAge time.Duration, dry bool) ([]string, error) {
+	files, _ := filepath.Glob(filepath.Join(w.Net.ListsDir, w.Net.Base+".*.list"))
+	var gone []string
+	for _, f := range files {
+		fi, err := os.Stat(f)
+		if err != nil || time.Since(fi.ModTime()) < minAge {
+			continue
+		}
+		var oct int
+		if _, err := fmt.Sscanf(filepath.Base(f), w.Net.Base+".%d.list", &oct); err != nil {
+			continue
+		}
+		if has, err := w.hasNetworkOnOctet(ctx, oct); err != nil || has {
+			continue
+		}
+		gone = append(gone, "list "+filepath.Base(f))
+		if !dry {
+			os.Remove(f)
+		}
+	}
+	return gone, nil
+}
+
+func (w *Walls) hasNetworkOnOctet(ctx context.Context, oct int) (bool, error) {
+	out, err := w.Pod(ctx, "network", "ls", "--format", "{{range .Subnets}}{{.Subnet}} {{end}}")
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(out, fmt.Sprintf("%s.%d.0/24", w.Net.Base, oct)), nil
 }

@@ -27,6 +27,8 @@ type Service struct {
 	Goals func(ctx context.Context, project string) (string, error)
 	// Deputy is the sentence of the deputy-owner having no real provider while the other agents have one ("" when there is none), from pkg/wfbind (cmd/ao). The Done check is the deputy-owner's, for every project. nil: this instance does not check.
 	Deputy func(ctx context.Context) (string, error)
+	// MemoryLacks are the memory tokens the agents of the project's workflow lack (pkg/provision ProjectLacks, cmd/ao). nil: this instance does not check.
+	MemoryLacks func(ctx context.Context, project string) ([]Fix, error)
 }
 
 // Ref names an environment: a project's own (Project), or one by its name (Name: the template, the system project's).

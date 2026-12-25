@@ -8,7 +8,11 @@ import (
 // Compose is what a run of in gets. Pure, total and deterministic: the same inputs give the same plan, and nothing is left out silently (what cannot be given is a Problem).
 func Compose(in Inputs) RunPlan {
 	p := RunPlan{Node: in.Node, Mode: in.Mode, EnvVersion: in.Env.Number, Image: in.Env.Image, Harness: in.Harness, AllowDangerous: in.Env.AllowDangerous, Skills: skillUses(in), Sources: slices.Clone(in.AllSkills)}
-	p.Files, p.Problems = files(in.Env, in.Mode)
+	fileMode := in.Mode
+	if in.Session { // no card and no reviewer between the owner's words and the agent: a login only rw runs may have stays out
+		fileMode = "ro"
+	}
+	p.Files, p.Problems = files(in.Env, fileMode)
 	if !in.NoToolServers { // an agent set to no tool servers (the researcher) gets no server of any list, no memory and no credential file: its run can only read and answer
 		p.Tools = tools(in)
 	} else {
@@ -20,7 +24,9 @@ func Compose(in Inputs) RunPlan {
 	}
 	p.Problems = append(append(p.Problems, unanswered(in)...), stdioNotCarried(in)...)
 	p.Egress = EgressList(in.Env.Egress, in.Mode, in.Provider)
-	p.Egress = append(p.Egress, targetEgress(in, p.Tools, p.Egress)...)
+	if !in.Session { // a session reaches its targets through the broker only, never from its own container
+		p.Egress = append(p.Egress, targetEgress(in, p.Tools, p.Egress)...)
+	}
 	return p
 }
 
@@ -89,6 +95,11 @@ func tools(in Inputs) []ToolUse {
 	for _, id := range in.Env.Extra {
 		add(id, WhyEnv)
 	}
+	if in.Session {
+		for _, t := range slotTargets(in) {
+			add(t.Server, WhySessionTarget(t.Name))
+		}
+	}
 	for _, n := range in.Workflow {
 		if n.ID != in.Node {
 			continue
@@ -113,6 +124,11 @@ func tools(in Inputs) []ToolUse {
 	for _, id := range ids {
 		if s := in.Servers[id]; s.Owner != 0 && s.Owner == in.Agent && in.CardLess {
 			out = append(out, use(s, in.Env.Carried, WhyOwn))
+		}
+	}
+	for i, u := range out { // the project's own servers: not memory (every run has it) and not the agent's own
+		if s := in.Servers[u.ID]; in.Session && u.Kind == KindHTTP && !s.AllRuns && s.Owner == 0 {
+			out[i].Access = true
 		}
 	}
 	return out

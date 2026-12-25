@@ -102,7 +102,7 @@ func (p projSettingsRepo) GoalsVersions(ctx context.Context, id int64, n int) ([
 
 func (p projSettingsRepo) SecretRef(ctx context.Context, name string) (projects.SecretRef, bool, error) {
 	var v projects.SecretRef
-	err := p.q.QueryRow(ctx, `SELECT bao_path, kind FROM ao.secret_refs WHERE name=$1 AND removed_at IS NULL`, name).Scan(&v.Path, &v.Kind)
+	err := p.q.QueryRow(ctx, `SELECT bao_path, kind FROM ao.secret_refs WHERE name=$1 AND removed_at IS NULL AND session_chat IS NULL`, name).Scan(&v.Path, &v.Kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, false, nil
 	}

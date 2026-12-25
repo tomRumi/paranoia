@@ -2,13 +2,13 @@
   {
     "name": "claude",
     "version": "2.1.311",
-    "tree_sha256": "d3c8b1dcfd80ca18cc1fb1d5b589bb6ea7bc81b2003678fa02ae491caeda1536",
+    "tree_sha256": "6c6feea3b8eded86a910584d79287e422c673f39d21048201162ec46431e7619",
     "suite": "ci/harness-contract/real.sh claude",
     "suite_sha256": "9d57ac14994bcaa328c8636588f5eb73659fa6bbe4e2dab80c19d19ecd510c9f",
     "result": "ALL PASS",
-    "commit": "806b3ed5487ce0a06ce1d2b29d68e8a4f98bcfbb",
-    "release": "2.2.0",
-    "ran_at": "2026-12-23T22:30:53Z",
+    "commit": "25210110fb770f4555975f98f894c0e2ab605102",
+    "release": "2.3.0",
+    "ran_at": "2026-12-25T00:06:25Z",
     "always": [
       "batch",
       "claude-api",
@@ -35,21 +35,21 @@
     "suite": "ci/harness-contract/run.sh",
     "suite_sha256": "13a29025928494ca7bee9992136e5d268060fec5ecc0abd35d6de01c863b244e",
     "result": "ALL PASS",
-    "commit": "806b3ed5487ce0a06ce1d2b29d68e8a4f98bcfbb",
-    "release": "2.2.0",
-    "ran_at": "2026-12-23T22:31:22Z",
+    "commit": "25210110fb770f4555975f98f894c0e2ab605102",
+    "release": "2.3.0",
+    "ran_at": "2026-12-25T00:06:42Z",
     "always": []
   },
   {
     "name": "pi",
     "version": "1.5.0",
-    "tree_sha256": "22a3b5bfd456dd722efa3df16011be78dc552a91c41c23b283b8c8c7ebb9a7ea",
+    "tree_sha256": "7a21545ff5e0dfcf290c86aa86e7ff80011074bd9f7eae93d95a474bbf949342",
     "suite": "ci/harness-contract/real.sh pi",
     "suite_sha256": "9d57ac14994bcaa328c8636588f5eb73659fa6bbe4e2dab80c19d19ecd510c9f",
     "result": "ALL PASS",
-    "commit": "806b3ed5487ce0a06ce1d2b29d68e8a4f98bcfbb",
-    "release": "2.2.0",
-    "ran_at": "2026-12-23T22:34:35Z",
+    "commit": "25210110fb770f4555975f98f894c0e2ab605102",
+    "release": "2.3.0",
+    "ran_at": "2026-12-25T00:09:32Z",
     "always": []
   }
 ]

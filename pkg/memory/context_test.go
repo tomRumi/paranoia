@@ -16,9 +16,39 @@ func TestBriefBlockHoldsOnlyRealHits(t *testing.T) {
 	if got := briefBlock("[wiki: not built for x]\n[memory unavailable: boom]\n"); got != "" {
 		t.Errorf("an answer with no hit added %q", got)
 	}
-	long := briefBlock("[memory note #1] " + strings.Repeat("é", 4000))
-	if body := strings.TrimSuffix(strings.SplitN(long, "\n", 2)[1], "\n[/memory-context]"); len([]rune(body)) != ContextBudget+1+2 { // + the quote mark "| "
-		t.Errorf("the answer is cut to %d runes and a mark, got %d", ContextBudget, len([]rune(body)))
+}
+
+// The stored recall is whole; the brief's copy of each block is cut to the budget and names the file with all of it, in a line no note can write.
+func TestALongRecallIsShortenedPerBlockAndNamesTheWhole(t *testing.T) {
+	_, text := Brief([]Recalled{{Server: "project_memory", Text: "[memory note #1] " + strings.Repeat("é", 4000) + "\nEND-OF-FIRST"}, {Server: "agent_memory", Text: "[memory note #2] short"}})
+	if !strings.Contains(text, "END-OF-FIRST") {
+		t.Fatalf("the stored recall is cut:\n%s", text)
+	}
+	got, cut := Fit(text, "/inbox/recall.md, 9 characters")
+	lines := strings.Split(got, "\n")
+	if !cut || lines[3] != "(cut; whole text: /inbox/recall.md, 9 characters)" || lines[4] != "[/memory-context]" {
+		t.Fatalf("cut %v:\n%s", cut, got)
+	}
+	if n := len([]rune(lines[2])); n != ContextBudget+2+1 { // the quote mark and the "…"
+		t.Errorf("the block keeps %d runes, want %d", n, ContextBudget+3)
+	}
+	if strings.Contains(got, "END-OF-FIRST") || !strings.Contains(got, "| [memory note #2] short\n[/memory-context]") {
+		t.Errorf("the first block is not cut, or the second lost text:\n%s", got)
+	}
+	if same, cut := Fit("short", "x"); cut || same != "short" {
+		t.Errorf("a short text changed: %v %q", cut, same)
+	}
+}
+
+// A line that ends exactly on the budget is kept whole; what follows it is left out and must still be named.
+func TestARecallThatEndsOnTheBudgetNamesWhatItLeftOut(t *testing.T) {
+	const mark = "(cut; whole text: /inbox/recall.md, 9 characters)"
+	for n := ContextBudget - 100; n <= ContextBudget+100; n++ {
+		_, text := Brief([]Recalled{{Server: "project_memory", Text: strings.Repeat("x", n) + "\nSECOND-NOTE\nTHIRD-NOTE"}})
+		got, cut := Fit(text, "/inbox/recall.md, 9 characters")
+		if lost := !strings.Contains(got, "SECOND-NOTE") || !strings.Contains(got, "THIRD-NOTE"); lost != cut || cut != (strings.Count(got, mark) == 1) {
+			t.Fatalf("first line of %d: lost %v, cut %v:\n%s", n, lost, cut, got[len(got)-100:])
+		}
 	}
 }
 

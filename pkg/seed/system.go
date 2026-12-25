@@ -40,11 +40,7 @@ func seedSystemProject(ctx context.Context, tx pgx.Tx, root string, template, sy
 		if err != nil && err != pgx.ErrNoRows {
 			return "", err
 		}
-		if err == nil {
-			// like every project's env (a copy of the template), the system env runs on the template's pinned image: without a digest chat and the deputy cannot start
-			if _, err := store.PinTemplateImageIfNone(ctx, tx, envID, template, sys); err != nil {
-				return "", err
-			}
+		if err == nil { // it keeps system.json's image; the record step gives it the digest once the box has built it (never the template's, which lacks what the harnesses need)
 			return "system project ao (env " + rf.SystemEnv + ")", nil
 		}
 	}

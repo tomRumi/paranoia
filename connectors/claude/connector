@@ -8,8 +8,8 @@ of requests to the provider's base_url; it is never printed, and redirects are n
 Input of every verb but manifest: auth (anthropic_oauth | anthropic_key) and base_url (the provider row's, https://api.anthropic.com).
 
   manifest    profile provider: title, wire anthropic, the base URL, the two sign-in options (the Max subscription token is the default), the egress host, the starting models.
-  The subscription (Max) token is NEVER sent by this module, on any verb: Anthropic allows it only inside the Claude CLI, so it is used only by the runs' own harness.
-  check       anthropic_oauth: the FORM of the token only (it starts with OAUTH_PREFIX), no network; a run's own start proves it. anthropic_key: GET /v1/models with the key.
+  The subscription (Max) token is NEVER sent by this module, on any verb: Anthropic allows it only inside the Claude CLI, so only the harness uses it (runs, and the app's sign-in proof).
+  check       anthropic_oauth: the FORM of the token only (it starts with OAUTH_PREFIX), no network; signing in inside Paranoia proves it, and so does a run's start. anthropic_key: GET /v1/models with the key.
   models      anthropic_key: GET /v1/models (the provider's list with its limits). anthropic_oauth: the module's known models (KNOWN, with their limits), no network.
   model_info  anthropic_key: GET /v1/models/<model>: max_input_tokens is the context window, max_tokens the largest answer. anthropic_oauth: from the known models, no network.
 """
@@ -25,7 +25,7 @@ OAUTH_PATTERN = "^" + re.escape(OAUTH_PREFIX)
 KNOWN = [{"id": i, "context_tokens": 1000000, "max_output_tokens": 128000, "vision": True}
          for i in ("claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")]
 STARTING = KNOWN
-KNOWN_WORDS = "Known models: the module's built-in list of Claude models and their limits. The subscription token is used only by the Claude CLI inside runs, so Anthropic is not asked; an API key reads Anthropic's own list."
+KNOWN_WORDS = "Known models: the module's built-in list of Claude models and their limits. The subscription token is used only by the Claude CLI, so Anthropic is not asked for a list with it; an API key reads Anthropic's own list."
 MANIFEST = {
     "profile": "provider",
     "verbs": VERBS,
@@ -36,7 +36,8 @@ MANIFEST = {
     "auth": [
         {"kind": "anthropic_oauth", "label": "Claude subscription (Max) token", "vault_field": "oauth_token", "default": True, "agent_can_read": True,
          "proxy": "never", "check": "format", "pattern": OAUTH_PATTERN,
-         "how_to": "On a computer where you are signed in to Claude Code, run `claude setup-token` and paste the token it prints."},
+         "how_to": "Or make a token on a computer where you are signed in to Claude Code: run `claude setup-token` and paste what it prints.",
+         "sign_in": {"hosts": ["platform.claude.com", "api.anthropic.com"], "model": "claude-haiku-5-5"}},
         {"kind": "anthropic_key", "label": "Anthropic API key (billed per token)", "vault_field": "api_key", "default": False, "agent_can_read": True,
          "proxy": "possible", "check": "call",
          "how_to": "console.anthropic.com -> API keys -> Create key, and paste the key (it starts with " + API_PREFIX + ")."},
@@ -118,7 +119,7 @@ def check(req):
     if a == "anthropic_oauth":
         if not re.match(OAUTH_PATTERN, key):
             return {"ok": False, "class": "auth", "text": "This is not a Claude subscription token: it starts with " + OAUTH_PREFIX + " (the output of `claude setup-token`)."}
-        return {"ok": True, "text": "The token has the form of a Claude subscription token. Only the form is checked here: Anthropic allows it only inside the Claude CLI, so a run's start proves it."}
+        return {"ok": True, "text": "The token has the form of a Claude subscription token. Only the form is checked here: Anthropic allows it only inside the Claude CLI. Signing in with Claude proves it with a real answer, and so does a run's start."}
     status, body, msg = api(req, "/v1/models?limit=1")
     if status == 200:
         return {"ok": True, "text": "Anthropic accepted the key."}

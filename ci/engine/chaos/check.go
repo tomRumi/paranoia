@@ -406,7 +406,7 @@ func (e *Env) checkHealth(ctx context.Context) {
 		}
 		// the engine's own overdue figure must show an overdue card: a card due for over 60 s (design 4.1: a tick older than 60 s is critical) with no impairment to explain it
 		var over float64
-		if e.Pool.QueryRow(ctx, `SELECT coalesce(extract(epoch FROM max(now() - coalesce(greatest(due_at, claimed_until), due_at))) FILTER (WHERE due_at <= now() - interval '60 seconds'),0) FROM ao.cards WHERE state IN ('ready','starting','running','waiting_wip','waiting_slot','waiting_infra','waiting_provider')`).Scan(&over) == nil && over > 60 {
+		if e.Pool.QueryRow(ctx, `SELECT coalesce(extract(epoch FROM max(now() - coalesce(greatest(due_at, claimed_until), due_at))) FILTER (WHERE due_at <= now() - interval '60 seconds'),0) FROM ao.cards WHERE state IN ('ready','starting','running','waiting_wip','waiting_slot','waiting_infra','waiting_provider','waiting_research')`).Scan(&over) == nil && over > 60 {
 			now := time.Now()
 			if effective := time.Duration(over*float64(time.Second)) - e.impaired(now.Add(-time.Duration(over*float64(time.Second))), now); effective > 60*time.Second && h.OK && h.Engine.Loop < 60 {
 				e.find("false report", "/healthz of engine %d reports a live loop (age %.1f s) while a card has been due for %.0f s: the loop is not doing its work", g.i, h.Engine.Loop, over)
@@ -421,7 +421,7 @@ func (e *Env) checkHealth(ctx context.Context) {
 // checkStalls: every card that should be claimed is claimed within the bound (the table in the file comment). due_at is when the engine must look again; a lease pushes it out.
 func (e *Env) checkStalls(ctx context.Context) {
 	rows, err := e.Pool.Query(ctx, `SELECT p.prefix||'-'||c.no, c.state, coalesce(c.engine_node,''), c.due_at, c.claimed_until, now() FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id
-		WHERE c.state IN ('ready','starting','running','waiting_wip','waiting_slot','waiting_infra','waiting_provider','waiting_gate','waiting_children')`)
+		WHERE c.state IN ('ready','starting','running','waiting_wip','waiting_slot','waiting_infra','waiting_provider','waiting_gate','waiting_children','waiting_research')`)
 	if err != nil {
 		return
 	}

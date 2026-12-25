@@ -104,8 +104,7 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 	case "blocked":
 		from, gateFrom = blocked, c.BlockedIn
 	}
-	to := cmd.ToStage
-	prevState, prevPlacement := c.State, c.Placement
+	to, prevState, prevPlacement := cmd.ToStage, c.State, c.Placement
 	if why := delegatedRefusal(tx, c, cmd); why != "" {
 		return "", contract.Refuse(409, "%s", why)
 	}
@@ -118,8 +117,16 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 	if _, ok := g.StageByKey(to); !ok {
 		return "", contract.Refuse(409, "there is no stage %q", to)
 	}
-	if !g.CanMove(cmd.Role, from, to) {
-		return "", contract.Refuse(409, "%s", notAllowed(tx, c, g, cmd, from, to))
+	if c.State == "blocked" && e.twoStepsBack(tx, c, g, cmd, gateFrom, to) {
+		first := cmd
+		first.ToStage = gateFrom
+		if _, err := e.move(tx, c, first, manifest); err != nil {
+			return "", err
+		}
+		return e.move(tx, e.loadCard(tx, c.ID), cmd, manifest)
+	}
+	if why := e.mayMove(tx, c, g, cmd, from, to); why != "" {
+		return "", contract.Refuse(409, "%s", why)
 	}
 	if c.State == "blocked" && to != backlog && to != gateFrom {
 		back := "the Backlog"
@@ -155,9 +162,9 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 	}
 	// a jump inside the workflow: stop any run, go to the entry of the stage
 	e.endRunsOfCard(tx, c, "stopped", "", "card moved by hand")
+	staleUnseen(tx, c.ID)
 	e.supersedeFrom(tx, c, g, toInfo.Node)
-	node := toInfo.Node
-	tx.X(`UPDATE ao.cards SET engine_node=$2, state='ready', state_detail='', stage_key=$3, due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL, blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, updated_at=now() WHERE id=$1`, c.ID, node, toInfo.Key)
+	tx.X(`UPDATE ao.cards SET engine_node=$2, state='ready', state_detail='', stage_key=$3, due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL, blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, updated_at=now() WHERE id=$1`, c.ID, toInfo.Node, toInfo.Key)
 	rec(to, fmt.Sprintf("moved %s to %s", name(g, gateFromOr(from, gateFrom)), name(g, to)))
 	return "moved to " + name(g, to), nil
 }

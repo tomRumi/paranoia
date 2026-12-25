@@ -25,7 +25,8 @@ func formChange() environment.Change {
 	return environment.Change{Limits: environment.Limits{Memory: "1g", CPUs: 1.5, Pids: 300, StateMB: 700}, Browser: true, Note: "the form",
 		Egress: []environment.EgressRow{{Host: "files.example.org", AllowedIn: "rw"}, {Host: ".mirror.example.org", AllowedIn: "both"}},
 		Files:  []environment.FileUse{{Secret: 7, File: "admin-password", InRO: true}}, Extra: []int64{5, 3},
-		Slots: map[string]environment.SlotAnswer{"target": {Server: 4}, "playwright": {None: true}}, Skills: []string{"greet", "team/review"}}
+		Slots: map[string]environment.SlotAnswer{"target": {Server: 4}, "playwright": {None: true}}, Skills: []string{"greet", "team/review"},
+		CacheFolders: []string{"/state/go/cache"}, CacheCommand: "make warm"}
 }
 
 // A project's environment is found by the project; a save over the current version makes the next one, holding every field the form gives (the slots as a whole set,
@@ -49,6 +50,7 @@ func environmentsGetSaveVersions(t *testing.T, b Backend) {
 	want := before
 	want.Version, want.Limits, want.Browser, want.Dangerous, want.Note = v, ch.Limits, true, false, "the form"
 	want.Egress, want.Files, want.Extra, want.Slots, want.Skills = ch.Egress, ch.Files, ch.Extra, ch.Slots, ch.Skills
+	want.CacheFolders, want.CacheCommand = ch.CacheFolders, ch.CacheCommand
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("read back\n got %+v\nwant %+v", got, want)
 	}

@@ -41,6 +41,20 @@ func moveActions(s Services) []Action {
 					return Done{Summary: "moved " + in.Card + " (" + out + "): " + reason, Path: "/cards/" + in.Card}, err
 				}
 			}),
+		act("projects_set_order", "projects", "orders.SaveOrderOf", "Set the order in which the deputy-owner starts a project's cards: every card of the order, first to last (an empty list takes the order away). Only when the owner asks for it in this chat.",
+			`{"type":"object","properties":{"project":{"type":"string"},"cards":{"type":"array","maxItems":200,"items":{"type":"string"}}},"required":["project","cards"]}`,
+			func(in struct {
+				Project string
+				Cards   []string
+			}) (Target, runFn) {
+				return Target{Kind: KindProject, Project: in.Project}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+					if !contract.OwnerAsked(ctx) {
+						return Done{}, contract.Refuse(403, "refused: the order is the owner's. It is set only when the owner asks for it in a chat")
+					}
+					err := s.Orders.SaveOrderOf(ctx, in.Project, in.Cards, by)
+					return Done{Summary: "set the order of project " + in.Project + ": " + strings.Join(in.Cards, ", "), Path: "/projects/" + in.Project}, err
+				}
+			}),
 		one("block", "moves.Block", "Block a card.", "blocked", s.moveBlock),
 		one("unblock", "moves.Unblock", "Unblock a Blocked card: back to the stage it was blocked in.", "unblocked", s.moveUnblock),
 		one("rerun", "moves.Rerun", "Re-run the step a Blocked card stopped at.", "re-ran a step of", s.moveRerun),

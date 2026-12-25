@@ -104,7 +104,7 @@ func TestTheCodeHostTokenStaysOffTheCommandLine(t *testing.T) {
 	s := &Store{Script: stub, Dir: d, Image: "img", Remote: func(context.Context, string) (Remote, bool, error) {
 		return Remote{URL: url, Token: "tok-s3cret"}, true, nil
 	}}
-	err := s.Prepare(context.Background(), "demo", "C-1", t.TempDir())
+	_, err := s.Prepare(context.Background(), "demo", "C-1", t.TempDir(), false)
 	if err == nil || strings.Contains(err.Error(), "tok-s3cret") {
 		t.Fatalf("the error of a failed pull: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestTheCodeHostTokenStaysOffTheCommandLine(t *testing.T) {
 	s.Remote = func(context.Context, string) (Remote, bool, error) {
 		return Remote{URL: url, Token: "tok-s3cret", User: "x-access-token"}, true, nil
 	}
-	err = s.Prepare(context.Background(), "demo", "C-1", t.TempDir())
+	_, err = s.Prepare(context.Background(), "demo", "C-1", t.TempDir(), false)
 	if err == nil || strings.Contains(err.Error(), "tok-s3cret") || strings.Contains(err.Error(), strings.TrimPrefix(basic, "Basic ")) {
 		t.Fatalf("the error of a failed pull with basic: %v", err)
 	}
@@ -132,12 +132,12 @@ func TestTheCodeHostTokenStaysOffTheCommandLine(t *testing.T) {
 		return Remote{URL: url, Token: "tok-s3cret"}, true, nil
 	}
 	url = "file:///etc"
-	if err := s.Prepare(context.Background(), "demo", "C-1", t.TempDir()); err == nil || !strings.Contains(err.Error(), "must be https") {
+	if _, err := s.Prepare(context.Background(), "demo", "C-1", t.TempDir(), false); err == nil || !strings.Contains(err.Error(), "must be https") {
 		t.Errorf("a file: address: %v", err)
 	}
 	s.Remote = func(context.Context, string) (Remote, bool, error) { return Remote{}, false, nil } // a project without a code host: the bare repository only, nothing asked of the script
 	os.Remove(filepath.Join(d, "args"))
-	if err := s.Prepare(context.Background(), "demo", "C-1", t.TempDir()); err != nil {
+	if _, err := s.Prepare(context.Background(), "demo", "C-1", t.TempDir(), false); err != nil {
 		t.Errorf("a project without a code host and without a repository: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(d, "args")); err == nil {

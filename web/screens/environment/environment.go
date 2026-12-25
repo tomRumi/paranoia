@@ -36,7 +36,7 @@ type S struct {
 }
 
 func newS(d Deps, render func(http.ResponseWriter, *http.Request, *core.User, int, core.Page)) *S {
-	return &S{Deps: d, render: render, tpl: template.Must(template.New("").Funcs(core.Funcs()).Funcs(template.FuncMap{"why": whyWords, "from": fromWords, "fromTarget": fromTarget}).ParseFS(tplFS, "templates/*.html"))}
+	return &S{Deps: d, render: render, tpl: template.Must(template.New("").Funcs(core.Funcs()).Funcs(template.FuncMap{"why": whyWords, "from": fromWords, "fromTarget": fromTarget, "lines": lines, "cacheLines": cacheLines}).ParseFS(tplFS, "templates/*.html"))}
 }
 
 // Register adds the routes to the shell's mux.

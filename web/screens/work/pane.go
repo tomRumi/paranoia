@@ -37,6 +37,7 @@ type paneVM struct {
 	Kind, Heading, GateName   string // Kind: approval, decision, question
 	What, Why, Reason, Detail template.HTML
 	Recommended               string
+	Warnings                  []string // Paranoia's own lines at a gate (gateWarnings)
 	Options                   []paneOpt
 	CanDecide                 bool
 	Action, FormID, NoteID    string
@@ -90,7 +91,11 @@ func (w *W) pane(r *http.Request, u *core.User, id int64) (*paneVM, error) {
 			return nil, err
 		}
 	}
-	return paneOf(q, g, u.CanDecide()), nil
+	pv := paneOf(q, g, u.CanDecide())
+	if pv != nil && q.kind == "approval" {
+		pv.Warnings, err = w.gateWarnings(r, "", id)
+	}
+	return pv, err
 }
 
 // paneOf draws a request: g is the card's workflow (a gate only, nil when the card has none). The buttons' values name the option and, at a gate, the way it goes; paneAnswer reads them back.
@@ -268,6 +273,7 @@ func (w *W) cardPanes(r *http.Request, u *core.User, cp *cardPage) []waitVM {
 	for _, g := range cp.Gates { // a gate that waits on the owner with no Inbox item behind it is still answered here
 		if g.Waiting && g.Item == 0 && !gateDrawn {
 			p := paneOf(paneRequest{kind: "approval", title: g.Name, node: g.Node, cardTitle: cp.Title, owner: owner}, nil, true)
+			p.Warnings, _ = w.gateWarnings(r, cp.Key, 0)
 			id := p.onCard(cp, g, 0)
 			gateDrawn = true
 			out = append(out, waitVM{Key: id, Title: g.Name, Lead: "Waiting on " + owner + ": ", Pane: p})

@@ -41,13 +41,13 @@ func TestADoneCardsCachesAreDeletedAndAnOpenCardsStay(t *testing.T) {
 		fill(t, root, ws)
 	}
 	untaken := map[string]bool{held: true}
-	if _, err := SweepWorkspaces(root, []string{uidA}, untaken, time.Now(), true); err != nil {
+	if _, err := SweepWorkspaces(root, []string{uidA}, untaken, nil, time.Now(), true); err != nil {
 		t.Fatal(err)
 	}
 	if !onDisk(root, done+"/state/go/cache/ab/e") || !onDisk(root, held+"/state/ui/ao") {
 		t.Fatal("a dry run deleted a cache")
 	}
-	if _, err := SweepWorkspaces(root, []string{uidA}, untaken, time.Now(), false); err != nil {
+	if _, err := SweepWorkspaces(root, []string{uidA}, untaken, nil, time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, root, filepath.Join(today(), done))
@@ -57,7 +57,7 @@ func TestADoneCardsCachesAreDeletedAndAnOpenCardsStay(t *testing.T) {
 			t.Errorf("the open card lost %s", p)
 		}
 	}
-	if acts, _ := SweepWorkspaces(root, []string{uidA}, untaken, time.Now(), false); len(acts) != 1 {
+	if acts, _ := SweepWorkspaces(root, []string{uidA}, untaken, nil, time.Now(), false); len(acts) != 1 {
 		t.Errorf("a second sweep must only report the workspace that stays: %v", acts)
 	}
 }
@@ -76,7 +76,7 @@ func TestALinkInPlaceOfACacheDeletesNothing(t *testing.T) {
 	other := "ws-" + uidA + "-tester"
 	mkTree(t, root, other+"/work/go/w")
 	os.Symlink("work", filepath.Join(root, other, "state"))
-	if _, err := SweepWorkspaces(root, []string{uidA}, nil, time.Now(), false); err != nil {
+	if _, err := SweepWorkspaces(root, []string{uidA}, nil, nil, time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	moved := filepath.Join(today(), ws)
@@ -119,7 +119,7 @@ func TestAReadOnlyCacheIsDeleted(t *testing.T) {
 	ws := "ws-" + uidA + "-engineer"
 	mkTree(t, root, ws+"/work/f")
 	readOnly(t, filepath.Join(root, ws, "state/home/go/pkg/mod"))
-	if _, err := SweepWorkspaces(root, []string{uidA}, nil, time.Now(), false); err != nil {
+	if _, err := SweepWorkspaces(root, []string{uidA}, nil, nil, time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	if onDisk(root, filepath.Join(today(), ws, "state/home/go/pkg/mod")) {
@@ -134,7 +134,7 @@ func TestTrashLosesItsCachesAndIsWiped(t *testing.T) {
 	fill(t, root, ws)
 	mkTree(t, root, today()+"/ao-card-x/state/ui/f")
 	readOnly(t, filepath.Join(root, "trash/2026-01-01/ws-x/work/ro"))
-	if _, err := SweepWorkspaces(root, nil, nil, time.Now(), false); err != nil {
+	if _, err := SweepWorkspaces(root, nil, nil, nil, time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, root, ws)
@@ -152,7 +152,7 @@ func TestAnOwnerlessWorkspaceLosesItsCaches(t *testing.T) {
 	ws := "ws-check-" + uidA + "-deputy-owner"
 	fill(t, root, ws)
 	o := Owners{Cards: map[string]bool{uidA: true}, Done: map[string]bool{uidA: true}, Busy: map[string]bool{}}
-	if _, err := SweepOwnerlessWorkspaces(root, dirs(root), o, time.Now(), false); err != nil {
+	if _, err := SweepOwnerlessWorkspaces(root, dirs(root), o, nil, time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, root, filepath.Join(today(), ws))

@@ -486,6 +486,10 @@ func TestAgentsAreReadFromTheDatabaseAndAUserHasManySessions(t *testing.T) {
 	if ss, _ = cs.Sessions(ctx, "engineer", owner, "owner"); ss[1].Label != "Plan the migration of the billing tables…" {
 		t.Errorf("a long first message is trimmed: %q", ss[1].Label)
 	}
+	pool.Exec(ctx, `UPDATE ao.messages SET body='## Plan the **billing** [move](/card/PAR-1)' WHERE chat_id=$1`, first)
+	if ss, _ = cs.Sessions(ctx, "engineer", owner, "owner"); ss[1].Label != "Plan the billing move" {
+		t.Errorf("a label shows the marks: %q", ss[1].Label)
+	}
 	if ss, _ = cs.Sessions(ctx, "engineer", other, "owner"); len(ss) != 0 {
 		t.Errorf("another user sees %+v", ss)
 	}
@@ -537,5 +541,30 @@ func TestAMessageSentBesideAPageTellsTheTurnWhichPage(t *testing.T) {
 	}
 	if ms[0].Body != "What is this?" || ms[0].Page == nil || ms[0].Page.Path != "/decisions" || ms[0].Page.Told != "" || ms[2].Page != nil {
 		t.Errorf("stored %+v and %+v", ms[0], ms[2])
+	}
+}
+
+// PAR-187: a turn that ends on the model's limit says so in words and holds the provider, as a card's run does.
+func TestATurnThatMeetsTheLimitHoldsTheProvider(t *testing.T) {
+	ctx := context.Background()
+	pool := site(t)
+	f := &fake{runDir: t.TempDir(), rd: &render.Renderer{Pool: pool}, exit: 12, report: `{"limit":{"kind":"weekly limit","resets_at":0,"text":"You've hit your weekly limit"}}`}
+	cs := &chat.Chats{R: &chat.Runner{DB: pool, L: f, RunDir: f.runDir, Instance: "t-chat", Poll: 10 * time.Millisecond}}
+	var owner int64
+	pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='system'`).Scan(&owner)
+	id, err := cs.Open(ctx, "deputy-owner", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cs.Send(ctx, id, owner, "k1", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	cs.Wait()
+	var reason string
+	var held int
+	pool.QueryRow(ctx, `SELECT reason FROM ao.runs WHERE chat_id=$1`, id).Scan(&reason)
+	pool.QueryRow(ctx, `SELECT count(*) FROM ao.providers WHERE hold_since IS NOT NULL AND hold_kind='weekly limit'`).Scan(&held)
+	if !strings.Contains(reason, "the weekly limit is reached, tries again at") || held != 1 {
+		t.Fatalf("reason %q, %d holds", reason, held)
 	}
 }

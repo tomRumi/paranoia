@@ -35,3 +35,16 @@
 .form-control.screen-th{width:6rem}
 .mr.mr-sus{border-left-color:var(--bad)}.mr-why{overflow-wrap:anywhere}
 .mr>p{white-space:pre-line}.mr>p+p{margin-top:8px}.mr-h{line-height:1.25}
+.chat-about{position:sticky;top:0;z-index:2;display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;background:var(--canvas);border-bottom:1px solid var(--border2)}
+.chat-allowed{list-style:none;margin:0;padding:0;max-height:30vh;overflow-y:auto}
+.chat-allowed li{display:flex;gap:var(--sp-2);align-items:center;justify-content:space-between;padding:var(--sp-1) 0}
+.chat-allowed span{min-width:0;overflow-wrap:anywhere}
+.chat-allowed .btn{flex:none}
+.chat-why{overflow-wrap:anywhere;white-space:pre-wrap}
+.chat-login{margin:var(--sp-2) 0 var(--sp-1);max-width:28rem}
+.chat-login fieldset{display:flex;flex-direction:column;gap:var(--sp-1);margin-bottom:var(--sp-2)}
+.chat-login legend{float:none;width:auto;margin:0}
+.chat-keep{display:flex;gap:var(--sp-2);align-items:baseline}
+.chat-about-pick{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;padding:var(--sp-1) 0}
+.chat-about-pick select{width:auto;max-width:100%}
+.chat-decide{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-1)}

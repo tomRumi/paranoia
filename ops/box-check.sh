@@ -5,7 +5,7 @@
 #   reboot    a reboot is pending: /var/run/reboot-required, or the running kernel is not the newest installed one
 #   updates   apt has package upgrades pending (the goal is a box that is up to date; the unattended upgrade takes security fixes only)
 #   services  an enabled service or timer of the system, or of a lingering user (the app's, the CI's, the admin's), is not running (oneshot services and unmet conditions aside)
-#   tailscale the tailnet is up and this machine online in it
+#   tailscale the tailnet is up and this machine online in it (only where the install chose the tailnet as its access, ops/instance.sh ACCESS; else there is no such check)
 #   served    every port tailscale serve publishes on the tailnet has its local service listening
 #   exposure  the firewall is on and drops incoming by default; no allow rule is open to the whole internet (an allow rule must be on tailscale0 or from a private range);
 #             no container port is published past the firewall (Docker's DNAT rules bypass ufw) except on loopback
@@ -16,6 +16,7 @@
 set -uo pipefail; umask 022
 R=${AO_BOXCHECK_TEST_ROOT:-}
 . "$(dirname "$0")/pins.txt"; . "$(dirname "$0")/instance.sh"
+[ -z "$R" ] || ACCESS=$(access_of "$R")
 STATUS=$R/var/lib/paranoia/boxcheck/$INST_LABEL.json
 checks=()   # one JSON object per check
 add() { # name ok detail
@@ -60,10 +61,12 @@ if [ -n "$off$failed" ]; then add services false "${off:+not running: $off}${fai
 else add services true "every enabled service and timer runs, the lingering users' too"; fi
 
 # tailscale
+if [ "$ACCESS" = tailscale ]; then
 ts=$(tailscale status --json 2>/dev/null)
 if [ "$(jq -r '.BackendState // ""' <<<"$ts" 2>/dev/null)" = Running ] && [ "$(jq -r '.Self.Online // false' <<<"$ts" 2>/dev/null)" = true ]; then
   add tailscale true "running, $(jq -r '.Self.HostName' <<<"$ts") online at $(jq -r '.Self.TailscaleIPs[0]' <<<"$ts")"
 else add tailscale false "tailscale is not running or this machine is offline in the tailnet (state: $(jq -r '.BackendState // "no answer"' <<<"$ts" 2>/dev/null || echo no answer))"; fi
+fi
 
 # served: tailscale serve's local targets listen
 listen=$(ss -Hltn 2>/dev/null | awk '{print $4}')

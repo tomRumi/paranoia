@@ -117,10 +117,10 @@ func TestARejectedPushStillLetsTheAgentRunAgain(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	repo, _ := s.Repo("demo")
-	if err := s.Prepare(ctx, "demo", "DEMO-1", filepath.Join(t.TempDir(), "another")); err == nil || !strings.Contains(err.Error(), "both moved on") {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-1", filepath.Join(t.TempDir(), "another"), false); err == nil || !strings.Contains(err.Error(), "both moved on") {
 		t.Fatalf("another agent's copy: %v", err)
 	}
-	if err := s.Prepare(ctx, "demo", "DEMO-1", work); err != nil {
+	if _, err := s.Prepare(ctx, "demo", "DEMO-1", work, false); err != nil {
 		t.Fatalf("the agent's next run: %v", err)
 	}
 	if err := s.TakeBack(ctx, "demo", "DEMO-1", work); err != nil {

@@ -182,12 +182,35 @@ supervise() {
 
 # exit_class TEXT : the exit code for an error text (design 8.2: the context limit first, then 429/529/503, then 401/403, else 13). Prints "CODE[:stop_reason]".
 exit_class() {
+  case "$1" in *context_length*|*"context window"*|*"prompt is too long"*|*"Prompt is too long"*|*"maximum context"*) echo 15:context; return;; esac
+  [ -n "$(limit_kind "$1")" ] && { echo 12; return; }
   case "$1" in
-    *context_length*|*"context window"*|*"prompt is too long"*|*"Prompt is too long"*|*"maximum context"*) echo 15:context;;
-    429*|529*|503*|*overloaded*|*rate_limit*|*"usage limit"*|*"Usage limit"*) echo 12;;
+    429*|529*|503*|*"API Error: 429"*|*"API Error: 529"*|*"Request rejected (429)"*|*"not your usage limit"*|*overloaded*|*rate_limit*) echo 12;;
     401*|403*|*authentication*|*"Invalid bearer"*|*OAuth*) echo 11;;
     *) echo 13;;
   esac
+}
+# limit_kind TEXT : which limit of the model subscription TEXT says is reached (one that ends by itself: the card waits), empty when it says none. The one place this is recognised.
+# The words are claude 2.1.311's; the last rule takes a text this list does not know. A seat or an admin's ban never resets: no limit; nor is a short throttle of the server, which says so.
+limit_kind() {
+  case "$1" in
+    *"seat type"*|*"disabled by"*|*'limit is set to $0'*|*"not your usage limit"*) ;;
+    *"session limit"*) echo "session limit";;
+    *"weekly limit"*) echo "weekly limit";;
+    *"Opus limit"*) echo "Opus limit";;
+    *"Sonnet limit"*) echo "Sonnet limit";;
+    *"spend limit"*) echo "spend limit";;
+    *"usage limit"*|*"Usage limit"*|*"You've hit your "*|*"You've reached your "*|*"You're out of usage credits"*|*"You're out of extra usage"*|*"Your org is out of usage"*) echo "usage limit";;
+    *limit*resets*|*Limit*resets*|*resets*limit*) echo "usage limit";;
+  esac
+}
+# model_error TEXT : the model's server failed (HTTP 5xx, no connection): the run is a fault, but a result it had handed in before counts
+model_error() { case "$1" in *"API Error: 5"[0-9][0-9]*|*"API Error: Connection"*|5[0-9][0-9]*) return 0;; esac; return 1; }
+# limit_json TEXT EVENT : the report's "limit" for a run that ended on one (exit 12), empty for a plain overload. EVENT is the CLI's own rejected limit event, or empty.
+limit_json() {
+  local k ev="${2:-null}"; k="$(limit_kind "$1")"
+  [ -z "$k" ] && [ "$ev" = null ] && return 0
+  jq -nc --arg kind "$k" --arg text "${1:0:300}" --argjson ev "$ev" '{kind:(if $kind!="" then $kind else ({five_hour:"session limit",seven_day:"weekly limit",seven_day_opus:"Opus limit",seven_day_sonnet:"Sonnet limit"}[$ev.rateLimitType // ""] // "usage limit") end), resets_at:($ev.resetsAt // 0 | if type=="number" then floor else 0 end), text:$text}'
 }
 # a final statement for a run that cannot produce one (the last events, never nothing)
 last_statement() { jq -rs '[.[]|select(.kind=="llm" and (.text//"")!="")]|last|.text // empty' /outbox/events.jsonl 2>/dev/null; }
@@ -200,4 +223,9 @@ received_write() { # SOURCE SKILLS-JSON TOOLS-JSON [REPO-SKILLS-JSON]
   envs="$(for n in $SECRET_NAMES; do [ -n "${!n:-}" ] && echo "$n"; done | jq -Rsc 'split("\n")|map(select(length>0))|unique')"
   jq -nc --arg s "$1" --argjson k "${2:-[]}" --argjson t "${3:-[]}" --argjson r "${4:-[]}" --argjson f "$files" --argjson e "$envs" \
     '{source:$s, skills:$k, repo_skills:$r, tools:$t, secret_files:$f, env_names:$e}' > /outbox/received.json 2>/dev/null || true
+}
+# report_limit JSON : put a run's limit into its result.json
+report_limit() {
+  [ -n "$1" ] && jq -c --argjson l "$1" '. + {limit:$l}' /outbox/result.json > /outbox/result.json.new 2>/dev/null && mv /outbox/result.json.new /outbox/result.json
+  return 0
 }

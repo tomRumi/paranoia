@@ -57,7 +57,7 @@ type secretVM struct {
 // declared is the project's credentials: its secret_refs rows below projects/<slug>/, grouped by vault path, without the ones Paranoia manages (expected-keys).
 func (s *S) declared(ctx context.Context, slug string) ([]secretVM, error) {
 	base := "projects/" + slug + "/"
-	rows, err := s.DB.Query(ctx, `SELECT name, bao_path, bao_field, connector_only, kind FROM ao.secret_refs WHERE left(bao_path, $2) = $1 AND kind <> 'managed' AND removed_at IS NULL ORDER BY bao_path, bao_field`, base, len(base))
+	rows, err := s.DB.Query(ctx, `SELECT name, bao_path, bao_field, connector_only, kind FROM ao.secret_refs WHERE left(bao_path, $2) = $1 AND kind <> 'managed' AND session_chat IS NULL AND removed_at IS NULL ORDER BY bao_path, bao_field`, base, len(base))
 	if err != nil {
 		return nil, err
 	}

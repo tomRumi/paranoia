@@ -427,7 +427,11 @@ func TestTheForgejoConnectorTakesACardToMain(t *testing.T) {
 	if c["state"] != CIGreen || c["url"] != mr["url"] || c["runs"].([]any)[0].(map[string]any)["url"] != "https://forgejo.example/o/r/actions/runs/1" {
 		t.Fatalf("ci_status of a green run: %v", c)
 	}
-	m := must("merge", card)
+	if m := must("merge", map[string]any{"card": "P1-7", "sha": "c0"}); m["result"] != HeadMoved || len(f.merges) != 0 {
+		t.Fatalf("merge of a head that is not the branch's: %v", m)
+	}
+	reviewed := map[string]any{"card": "P1-7", "sha": "c1"}
+	m := must("merge", reviewed)
 	if m["result"] != Merged || m["sha"] != "c1" || f.branches["main"] != "c1" {
 		t.Fatalf("merge: %v, main %s", m, f.branches["main"])
 	}
@@ -493,12 +497,13 @@ func TestWorkflowFilesAndNoRunYetIsPendingNotNone(t *testing.T) {
 	call("branch_open", card)
 	f.push("card/P1-8", "c8")
 	call("mr_open", card)
+	reviewed := map[string]any{"card": "P1-8", "sha": "c8"}
 	f.workflows = []string{".forgejo/workflows/ci.yml"}
 	c, err := call("ci_status", card)
 	if err != nil || c["state"] != CIPending || !strings.Contains(fmt.Sprint(c["detail"]), "none has started yet") || strings.Contains(fmt.Sprint(c["detail"]), "c8") {
 		t.Fatalf("workflow files and no run: %v %v", c, err)
 	}
-	if m, err := call("merge", card); err != nil || m["result"] != CINotGreen || len(f.merges) != 0 {
+	if m, err := call("merge", reviewed); err != nil || m["result"] != CINotGreen || len(f.merges) != 0 {
 		t.Fatalf("merge before the first run exists: %v %v", m, err)
 	}
 	f.workflows = []string{".github/workflows/ci.yml"} // a repository that keeps its workflows in .github is read too
@@ -511,7 +516,7 @@ func TestWorkflowFilesAndNoRunYetIsPendingNotNone(t *testing.T) {
 		t.Fatalf("Actions off: %v %v", c, err)
 	}
 	f.noActions, f.workflows = false, nil
-	m, err := call("merge", card)
+	m, err := call("merge", reviewed)
 	if err != nil || m["result"] != Merged || !strings.Contains(fmt.Sprint(m["detail"]), "No checks are required for this repository") {
 		t.Fatalf("a merge without CI says why: %v %v", m, err)
 	}
@@ -522,7 +527,7 @@ func TestWorkflowFilesAndNoRunYetIsPendingNotNone(t *testing.T) {
 func TestNothingRequiredMeansNothingToWaitFor(t *testing.T) {
 	f := newFakeForgejo(t)
 	_, call := f.runner(t)
-	card := map[string]any{"card": "P1-6"}
+	card := map[string]any{"card": "P1-6", "sha": "c6"}
 	call("branch_open", card)
 	f.push("card/P1-6", "c6")
 	call("mr_open", card)
@@ -566,7 +571,7 @@ func TestAPostedGreenStatusDoesNotMergeARedCard(t *testing.T) {
 	if c, err := call("ci_status", map[string]any{"card": "P1-8"}); err != nil || c["state"] != CIRed {
 		t.Fatalf("ci_status: %v %v", c, err)
 	}
-	m, err := call("merge", map[string]any{"card": "P1-8"})
+	m, err := call("merge", map[string]any{"card": "P1-8", "sha": "c2"})
 	if err != nil || m["result"] != CINotGreen || len(f.merges) != 0 || f.branches["main"] != "m0" {
 		t.Fatalf("merge of a red card with a green status: %v %v (merge calls %d)", m, err, len(f.merges))
 	}
@@ -581,17 +586,17 @@ func TestAFenceRequestIsHandedToTheOwnerOnceGreen(t *testing.T) {
 	mr, _ := call("mr_open", map[string]any{"card": "P1-9"})
 	f.fence["card/P1-9"] = true
 	f.run("smoke.yml", "push", "c3", "waiting")
-	if m, err := call("merge", map[string]any{"card": "P1-9"}); err != nil || m["result"] != CINotGreen || len(f.merges) != 0 {
+	if m, err := call("merge", map[string]any{"card": "P1-9", "sha": "c3"}); err != nil || m["result"] != CINotGreen || len(f.merges) != 0 {
 		t.Fatalf("a fence request with its CI not done is not the owner's yet: %v %v", m, err)
 	}
 	f.runs[0].state, f.statuses["c3"] = "success", "success"
-	m, err := call("merge", map[string]any{"card": "P1-9"})
+	m, err := call("merge", map[string]any{"card": "P1-9", "sha": "c3"})
 	if err != nil || m["result"] != NeedsOwner || m["url"] != mr["url"] || f.branches["main"] != "m0" || !strings.Contains(m["detail"].(string), "Changed protected files") {
 		t.Fatalf("merge of a green fence request: %v %v", m, err)
 	}
 	f.fence["card/P1-9"] = false
 	f.mergeErr = &fakeAnswer{405, map[string]any{"message": "Work in progress PRs cannot be merged"}}
-	if m, err := call("merge", map[string]any{"card": "P1-9"}); err != nil || m["result"] != MergeRefused || !strings.Contains(m["detail"].(string), "Work in progress") {
+	if m, err := call("merge", map[string]any{"card": "P1-9", "sha": "c3"}); err != nil || m["result"] != MergeRefused || !strings.Contains(m["detail"].(string), "Work in progress") {
 		t.Fatalf("another refusal: %v %v", m, err)
 	}
 }
@@ -601,7 +606,7 @@ func TestAFenceRequestIsHandedToTheOwnerOnceGreen(t *testing.T) {
 func TestAMergeWhileForgejoIsStillCheckingWaits(t *testing.T) {
 	f := newFakeForgejo(t)
 	_, call := f.runner(t)
-	card := map[string]any{"card": "P1-4"}
+	card := map[string]any{"card": "P1-4", "sha": "c4"}
 	call("branch_open", card)
 	f.push("card/P1-4", "c4")
 	call("mr_open", card)
@@ -623,7 +628,7 @@ func TestAMergeWhileForgejoIsStillCheckingWaits(t *testing.T) {
 func TestAReworkPushToAnOldRequestWaits(t *testing.T) {
 	f := newFakeForgejo(t)
 	_, call := f.runner(t)
-	card := map[string]any{"card": "P1-6"}
+	card := map[string]any{"card": "P1-6", "sha": "c6"}
 	call("branch_open", card)
 	f.push("card/P1-6", "c6")
 	call("mr_open", card)
@@ -640,7 +645,7 @@ func TestARefusedMergeAtAMovedBaseIsBaseMoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeForgejo(t)
 			_, call := f.runner(t)
-			card := map[string]any{"card": "P1-3"}
+			card := map[string]any{"card": "P1-3", "sha": "c3"}
 			call("branch_open", card)
 			f.push("card/P1-3", "c3")
 			call("mr_open", card)
@@ -658,7 +663,7 @@ func TestARefusedMergeAtAMovedBaseIsBaseMoved(t *testing.T) {
 func TestAnEmptyRequestIsRefused(t *testing.T) {
 	f := newFakeForgejo(t)
 	_, call := f.runner(t)
-	card := map[string]any{"card": "P1-7"}
+	card := map[string]any{"card": "P1-7", "sha": "c7"}
 	call("branch_open", card)
 	f.push("card/P1-7", "c7")
 	call("mr_open", card)

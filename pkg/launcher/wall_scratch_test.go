@@ -102,6 +102,7 @@ echo "curl $(curl --version | head -1 | cut -d' ' -f2)"
 CH=$(ls /opt/pw-browsers/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell | head -1)
 echo "chromium $(HOME=/state $CH --headless --no-sandbox --dump-dom 'data:text/html,<body><script>document.body.textContent=String(6*7)</script></body>' 2>/dev/null | tr -d '\n')"
 `
+	wd.w.Limits = func(contract.WakeSpec) Limits { return Limits{Memory: "256m", CPUs: "1", Pids: 256} } // the browser starts more threads the more cores the box has: 66 processes on 8 cores, where 64 hang it
 	p := wd.prepare("ro", img, nil, script)
 	out := lines(p.run(120 * time.Second))
 	if out["git"] == "" || out["clone"] != "yes" || out["curl"] == "" {

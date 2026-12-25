@@ -76,7 +76,7 @@ func (e *eng) runCommand(ctx context.Context, tx Tx, cmd contract.Command) (res 
 
 func (e *eng) command(ctx context.Context, tx Tx, cmd contract.Command) (res contract.Result, err error) {
 	var manifest *manifestOut
-	if cmd.Kind == "move" { // a move out of Backlog places the card, and placing asks the connector: an outside call, so before the row is locked
+	if cmd.Kind == "move" || startsProposed(ctx, tx, cmd) { // a move out of Backlog places the card, and placing asks the connector: an outside call, so before the row is locked
 		if manifest, err = e.manifestFor(ctx, tx, cmd.Card); err != nil {
 			return res, err
 		}
@@ -88,17 +88,8 @@ func (e *eng) command(ctx context.Context, tx Tx, cmd contract.Command) (res con
 	} else if e != nil {
 		return res, e
 	}
-	if cmd.Role == "" {
-		return res, contract.Refuse(403, "you may not change cards")
-	}
-	if cmd.Role == deputyRole && cmd.Kind != "move" && cmd.Kind != "rerun" { // it moves and re-runs; it never answers for the owner
-		return res, contract.Refuse(403, "the deputy-owner can only move and re-run a card")
-	}
-	switch cmd.Kind {
-	case "approve", "send_back", "decide", "answer", "restore": // design 12 and 13.4: the owner role alone passes a gate, answers a question put to the owner and restores a target (rule M7: written here once)
-		if !cmd.Decider {
-			return res, contract.Refuse(403, "only the owner can approve, send back, decide, answer or restore")
-		}
+	if err := roleAllows(cmd); err != nil {
+		return res, err
 	}
 	var status, drop string
 	if e := tx.QueryRow(ctx, `SELECT status, coalesce(drop_reason,'') FROM ao.commands WHERE id=$1`, cmd.ID).Scan(&status, &drop); e == nil {
@@ -124,6 +115,11 @@ func (e *eng) command(ctx context.Context, tx Tx, cmd contract.Command) (res con
 		notify(tx)
 		return contract.Result{Applied: true, Message: msg}, nil
 	}
+	if cmd.Role == deputyRole {
+		if why := e.deputyRefusal(tx, c, cmd); why != "" {
+			return drop2(why)
+		}
+	}
 	switch cmd.Kind {
 	case "approve", "send_back":
 		return e.gateAnswer(ctx, tx, c, cmd, drop2, applied)
@@ -137,19 +133,22 @@ func (e *eng) command(ctx context.Context, tx Tx, cmd contract.Command) (res con
 		}
 		return applied(msg)
 	case "cancel":
-		r := e.cancelRun(tx, c, cmd)
-		if !r {
+		if !e.cancelRun(tx, c, cmd) {
 			return drop2(fmt.Sprintf("%s has no run in progress to cancel.", c.key()))
 		}
 		return applied("cancelled")
 	case "decide":
-		return e.decide(ctx, tx, c, cmd, drop2, applied)
+		return e.decide(ctx, tx, c, cmd, manifest, drop2, applied)
 	case "rerun":
 		return e.rerun(ctx, tx, c, cmd, drop2, applied)
 	case "restore":
 		return e.restore(tx, c, cmd, drop2, applied)
+	case "publish_unreviewed":
+		return e.publishUnreviewed(ctx, tx, c, cmd, drop2, applied)
 	case "answer":
 		return e.answer(ctx, tx, c, cmd, drop2, applied)
+	case "answer_for_owner":
+		return e.answerForOwner(tx, c, cmd, drop2, applied)
 	}
 	return res, contract.Refuse(501, "the %q command is not available in this build", cmd.Kind)
 }
@@ -219,7 +218,7 @@ func (e *eng) gateAnswer(ctx context.Context, tx Tx, c *card, cmd contract.Comma
 //     the outside-effect answers go to decideOutside.
 //   - An agent's Decision (file_decision, kind choice) is only recorded: the agent reads the answer on its next wake (history.md, delta.md: the decision.decided row), and a card
 //     that waits at Done for it (stageTick, kind done) looks again now. It is answered with one of its options, or in words when it offers none.
-func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, drop2 func(string) (contract.Result, error), applied func(string) (contract.Result, error)) (contract.Result, error) {
+func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, manifest *manifestOut, drop2 func(string) (contract.Result, error), applied func(string) (contract.Result, error)) (contract.Result, error) {
 	var kind, st string
 	var dec *int64
 	var owner *int64
@@ -246,6 +245,13 @@ func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 		return contract.Result{}, contract.Refuse(400, "choose one of: %s", strings.Join(options, ", "))
 	}
 	said := decision.Answer(answer, note)
+	if dkind == "choice" && startsProposed(ctx, tx, cmd) { // before the Decision is decided: the move itself supersedes it, and a refusal leaves it waiting
+		if why, err := e.startProposed(tx, c, cmd, manifest); err != nil {
+			return contract.Result{}, err
+		} else if why != "" {
+			return drop2(why)
+		}
+	}
 	// Nothing here asks whether the card is still blocked at that step: a waiting engine Decision and its open item exist only while it is (migration 0005 closes them in the
 	// same transaction that takes the card out of Blocked), and the item was found open above. The rule is the trigger's, written once.
 	tx.X(`UPDATE ao.decisions SET status='decided', chosen=$2, decided_by=$3, decided_at=now() WHERE id=$1`, *dec, answer, int64(cmd.By))
@@ -404,6 +410,9 @@ func (e *eng) rerun(ctx context.Context, tx Tx, c *card, cmd contract.Command, d
 		if !g.CanMove(cmd.Role, from, to) {
 			return drop2(notAllowed(tx, c, g, cmd, from, to))
 		}
+		if why := e.untickedNow(tx, c, cmd, from, to); why != "" {
+			return drop2(why)
+		}
 		said = ": " + cmd.Reason
 	}
 	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer='rerun' WHERE card_id=$1 AND kind='failure' AND status='open'`, c.ID)
@@ -443,5 +452,31 @@ func (e *eng) answer(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$2 WHERE id=$1`, cmd.Item, text)
 	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID)
 	e.hist(tx, cmd.By, "card", "card.answered", c, 0, "answered: "+text)
+	return applied("answered")
+}
+
+// answerForOwner is the deputy-owner's answer to an agent's question, from a source it names. It is a command of its own: answer and Decider stay the owner's. A question its asker
+// marked never-alone is refused.
+func (e *eng) answerForOwner(tx Tx, c *card, cmd contract.Command, drop2 func(string) (contract.Result, error), applied func(string) (contract.Result, error)) (contract.Result, error) {
+	text, source := strings.TrimSpace(cmd.Option), strings.TrimSpace(cmd.Source)
+	if text == "" || source == "" {
+		return contract.Result{}, contract.Refuse(400, "an answer needs words and the source it comes from")
+	}
+	var mark string
+	if err := tx.QueryRow(tx.ctx, `SELECT never_alone FROM ao.inbox_items WHERE id=$1 AND card_id=$2 AND kind='question' AND status='open'`, cmd.Item, c.ID).Scan(&mark); err == pgx.ErrNoRows {
+		return drop2(fmt.Sprintf("That question is closed: %s was answered, moved or re-run since.", c.key()))
+	} else if err != nil {
+		return contract.Result{}, err
+	}
+	if mark != "" {
+		return drop2("the question is marked never-alone (" + mark + "): only the owner answers it.")
+	}
+	if c.State != "waiting_owner" {
+		return drop2(fmt.Sprintf("%s is still working: its agent has asked but not ended its turn.", c.key()))
+	}
+	said := text + " (answered by the deputy-owner for the owner; source: " + source + ")"
+	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$2 WHERE id=$1`, cmd.Item, said)
+	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID)
+	e.hist(tx, cmd.By, "card", "card.answered", c, 0, "answered: "+said)
 	return applied("answered")
 }

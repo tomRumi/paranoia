@@ -27,7 +27,7 @@ const podmanRetry = 5 * time.Second
 func podmanWaiting(err error) string {
 	m := err.Error()
 	if len(m) > 160 {
-		m = m[:160]
+		m = cut.At(m, 160)
 	}
 	return "Podman does not answer (" + m + "): the run is left alone and asked about again."
 }
@@ -187,6 +187,10 @@ func (e *eng) ensureContainer(ctx context.Context, l *launching) (string, error)
 		return "", nil
 	}
 	if err := e.clearTheWay(ctx, l); err != nil {
+		return "", err
+	}
+	// the commit the run is given, written before it can act (PAR-174: what a review or a test has seen)
+	if _, err := e.pool.Exec(ctx, `UPDATE ao.runs SET head_sha=NULLIF($2,'') WHERE id=$1 AND status='starting'`, l.runID, spec.Head); err != nil {
 		return "", err
 	}
 	if st.Exists && st.Status == "created" {

@@ -1,0 +1,8 @@
+[2K[1A[2K[1A[2K[G[1A[1C[1A[38;5;153mRetrying…[39m[K[1B[K[1B[K[1B[K[2A[1C[1A[38;5;246mBrowser didn't open? Use the url below to sign in (c to copy)[39m
+
+]8;id=1pf3rk5;https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=STANDIN&code_challenge_method=S256&state=STANDIN[38;5;246mhttps://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=STANDIN&code_challenge_method=S256&state=STANDIN[39m]8;;
+
+[2G[38;5;246mHold[7GShift[13Gwhile[19Gselecting[29Gto[32Guse[36Gyour[41Gterminal's[52Gnative[59Gcopy[39m
+
+
+[2GPaste[8Gcode[13Ghere[18Gif[21Gprompted[30G>

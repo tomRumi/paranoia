@@ -50,9 +50,23 @@ var rules = []rule{
 		h, l := blockfix.ModelsPage(in.Provider)
 		return why{in.Reason, h, l, false}
 	}},
+	{regexp.MustCompile(`does not hold the (revision|running version)`), func(in whyIn) why {
+		return why{"The source project does not hold the version Paranoia is running. Choose another on the deputy-owner's settings, or none.", "/settings/deputy", "Open the Deputy-owner settings", false}
+	}},
+	{regexp.MustCompile(`cannot run in the image of the environment`), func(in whyIn) why { // the finding names the image and the program it lacks
+		w := why{Words: in.Reason[strings.Index(in.Reason, "Harness "):]}
+		if in.Project != "" {
+			w.Href, w.Label = "/projects/"+in.Project+"/environment/image", "Open the image"
+		}
+		return w
+	}},
 	{blockfix.ImageNotBuilt, func(in whyIn) why {
 		h, l := blockfix.For(in.Tag, in.Project, in.Reason)
-		return why{"The box could not prepare the card's branch: an image it needs is not built on this machine. Open the Health page to build it, then press Re-run on the card.", h, l, false}
+		then := "then send the message again."
+		if in.Card != "" {
+			then = "then press Re-run on the card."
+		}
+		return why{"The run could not start: an image it needs is not built on this machine. Open the Health page to build it, " + then, h, l, false}
 	}},
 	{regexp.MustCompile(`(?i)authentication failed with provider|refused its key`), func(in whyIn) why {
 		return why{"The model provider refused its key. Replace the key on the provider's page, then Re-run the card.", "/integrations/providers/" + in.Provider, "Open the provider", false}
@@ -80,6 +94,9 @@ func words(in whyIn) why {
 	}
 	switch in.Status {
 	case "parked":
+		if strings.Contains(in.Reason, "researcher") {
+			return why{"The agent asked the researcher and ended its turn. The card goes on when the research ends.", cardPage(in), "Open the card", false}
+		}
 		return why{"The agent asked a question and waits for your answer.", "/inbox", "Open the Inbox", false}
 	case "cancelled":
 		return why{"The run was cancelled. Open the card to Re-run it or move it on.", cardPage(in), "Open the card", true}

@@ -125,6 +125,13 @@ type AuthOption struct {
 	Check        string   `json:"check"`          // call | format | none
 	Pattern      string   `json:"pattern,omitempty"`
 	HowTo        string   `json:"how_to"`
+	SignIn       *SignIn  `json:"sign_in,omitempty"` // Paranoia can get this token itself (pkg/service/integrations SignIns)
+}
+
+// SignIn is what Paranoia needs to sign in to a subscription inside its own walled container and prove the token: the only hosts the sign-in reaches, and the model asked.
+type SignIn struct {
+	Hosts []string `json:"hosts"`
+	Model string   `json:"model"`
 }
 
 // ModelSpec is a model as a module's manifest or models verb names it.
@@ -294,6 +301,14 @@ func (m ProviderManifest) Validate(verbOK func(string) bool) error {
 			return bad("the sign-in option %s checks the format only, so it needs a pattern", o.Kind)
 		case o.Kind != AuthNone && strings.TrimSpace(o.HowTo) == "":
 			return bad("the sign-in option %s needs how_to: where the owner gets the key, in a sentence", o.Kind)
+		}
+		if in := o.SignIn; in != nil {
+			if o.Kind != AuthAnthropicOAuth || len(in.Hosts) == 0 || in.Model == "" || strings.ContainsAny(in.Model, " \t\n") || strings.HasPrefix(in.Model, "-") {
+				return bad("the sign-in option %s: sign_in is for a subscription token (%s) only, and names its hosts and a model", o.Kind, AuthAnthropicOAuth)
+			}
+			if err := CheckEgressHosts(in.Hosts); err != nil {
+				return err
+			}
 		}
 		if o.Pattern != "" {
 			if _, err := regexp.Compile(o.Pattern); err != nil {

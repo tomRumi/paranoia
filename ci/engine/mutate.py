@@ -18,19 +18,20 @@ L = 'pkg/engine/launch.go'
 CARD = 'pkg/engine/card.go'
 CL = 'pkg/engine/classify.go'
 MV = 'pkg/engine/move.go'
+DG = 'pkg/engine/delegated.go'
 LN, WS = 'pkg/launcher/step.go', 'web/core/server.go'
 # id, file, old text (must occur), new text
 M = [
  # --- hand moves (design 4.4 / 4.9)
  ('move-to-same-column-allowed', MV, 'if from == to {\n\t\treturn "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))\n\t}', 'if false {\n\t\treturn "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))\n\t}'),
- ('moves-table-not-consulted', MV, 'if !g.CanMove(cmd.Role, from, to) {', 'if false {'),
+ ('moves-table-not-consulted', DG, 'if !g.CanMove(cmd.Role, from, to) {', 'if false {'),
  ('blocked-returns-anywhere', MV, 'if c.State == "blocked" && to != backlog && to != gateFrom {', 'if false {'),
- ('forward-move-skips-gates', MV, 'if !toInfo.Implicit && c.State != "idle" {\n\t\tif gate := e.firstUnpassedGate(tx, c, g, gateFrom, to)', 'if false {\n\t\tif gate := e.firstUnpassedGate(tx, c, g, gateFrom, to)'),
+ ('forward-move-skips-gates', DG, 'if to.Implicit || c.State == "idle" && !delegated(cmd) {', 'if true {'),
  ('gate-range-includes-target-stage', MV, 'if gi < fi || gi >= ti || gi >= firstAt {', 'if gi < fi || gi > ti || gi >= firstAt {'),
  ('gate-range-excludes-own-stage', MV, 'if gi < fi || gi >= ti || gi >= firstAt {', 'if gi <= fi || gi >= ti || gi >= firstAt {'),
  ('approval-of-another-placement-counts', MV, 'AND gate_node_id=$2 AND placement=$3 AND chosen=\'approve\' AND status=\'decided\')`, []any{c.ID, n.ID, c.Placement}', 'AND gate_node_id=$2 AND $3::int IS NOT NULL AND chosen=\'approve\' AND status=\'decided\')`, []any{c.ID, n.ID, c.Placement}'),
  ('block-needs-no-reason', MV, 'if cmd.Reason == "" {\n\t\t\treturn "", contract.ErrBlockedNeedsReason', 'if false {\n\t\t\treturn "", contract.ErrBlockedNeedsReason'),
- ('hand-move-keeps-old-approvals', MV, '\te.endRunsOfCard(tx, c, "stopped", "", "card moved by hand")\n\te.supersedeFrom(tx, c, g, toInfo.Node)', '\te.endRunsOfCard(tx, c, "stopped", "", "card moved by hand")'),
+ ('hand-move-keeps-old-approvals', MV, 'staleUnseen(tx, c.ID)\n\te.supersedeFrom(tx, c, g, toInfo.Node)', 'staleUnseen(tx, c.ID)'),
  ('hand-move-leaves-the-run', MV, '\te.endRunsOfCard(tx, c, "stopped", "", "card moved by hand")', ''),
  ('place-keeps-the-old-placement', MV, 'placement_seq=placement_seq+1, state=\'ready\', state_detail=\'Starting\'', 'placement_seq=placement_seq, state=\'ready\', state_detail=\'Starting\''),
  ('place-keeps-old-rounds', MV, "stage_key=$4, rounds='{}', attempts=0,", 'stage_key=$4, attempts=0,'),
@@ -38,7 +39,7 @@ M = [
  ('move-leaves-no-history-row', MV, '\t\trec(to, fmt.Sprintf("moved %s to the backlog", from))\n', ''),
  ('moves-from-backlog-leave-no-history', MV, '\t\trec(to, fmt.Sprintf("moved %s to %s", name(g, from), name(g, to)))\n\t\treturn "placed in "', '\t\treturn "placed in "'),
  # --- gate decisions
- ('a-member-passes-a-gate', C, '\t\tif !cmd.Decider {\n\t\t\treturn res, contract.Refuse(403, "only the owner can approve, send back, decide, answer or restore")', '\t\tif false {\n\t\t\treturn res, contract.Refuse(403, "only the owner can approve, send back, decide, answer or restore")'),
+ ('a-member-passes-a-gate', DG, '\t\tif !cmd.Decider {\n\t\t\treturn contract.Refuse(403, "only the owner can approve,', '\t\tif false {\n\t\t\treturn contract.Refuse(403, "only the owner can approve,'),
  ('approve-at-any-state', C, 'if c.WFV == 0 || c.State != "waiting_gate" || c.Node != cmd.Node ||', 'if c.WFV == 0 || c.Node != cmd.Node ||'),
  ('approve-at-any-node', C, 'if c.WFV == 0 || c.State != "waiting_gate" || c.Node != cmd.Node ||', 'if c.WFV == 0 || c.State != "waiting_gate" ||'),
  ('stale-placement-accepted', C, '(cmd.Placement != 0 && cmd.Placement != c.Placement) ||', ''),
@@ -66,7 +67,7 @@ M = [
  ('block-keeps-the-run', T, 'func (e *eng) blockCard(tx Tx, c *card, tag, reason string, failureNotice bool) {\n\te.endRunsOfCard(tx, c, "lost", tag, reason)', 'func (e *eng) blockCard(tx Tx, c *card, tag, reason string, failureNotice bool) {'),
  ('ending-runs-wakes-nobody', T, '\te.wakeSlots(tx)\n\ttx.After(func() { e.stopRemove(container) })', '\ttx.After(func() { e.stopRemove(container) })'),
  ('round-cap-off-by-one', T, 'if c.RoundsMax > 0 && c.Rounds[k] > c.RoundsMax {', 'if c.RoundsMax > 0 && c.Rounds[k] >= c.RoundsMax {'),
- ('rounds-not-counted', T, 'if ed.Counted() {\n\t\te.supersedeFrom(tx, c, g, ed.To)\n\t\tk := ed.RoundKey()\n\t\tc.Rounds[k]++', 'if false && ed.Counted() {\n\t\te.supersedeFrom(tx, c, g, ed.To)\n\t\tk := ed.RoundKey()\n\t\tc.Rounds[k]++'),
+ ('rounds-not-counted', T, 'if ed.Counted() {\n\t\tstaleUnseen(tx, c.ID)\n', 'if false && ed.Counted() {\n\t\tstaleUnseen(tx, c.ID)\n'),
  ('gate-evidence-not-checked', T, 'if n.Cfg.Gate == "none" || e.d.Evidence == nil {\n\t\treturn nil\n\t}\n\tmissing, err', 'if true {\n\t\treturn nil\n\t}\n\tmissing, err'),
  ('approval-leaves-no-decision', T, '\tif e.d.Notify != nil {\n\t\tvar offered []byte', '\tif false && e.d.Notify != nil {\n\t\tvar offered []byte'),
  ('approval-leaves-the-inbox-item-open', T, '\t\te.d.Notify.ResolveInbox(tx.ctx, tx.Tx, "gate:"+c.gateKey(n.ID), chosen)\n\t}\n\te.hist(tx, by, "gate", action, c, run, summary)', '\t}\n\te.hist(tx, by, "gate", action, c, run, summary)'),
@@ -113,7 +114,7 @@ M = [
  ('live-check-fail-asks-nobody', T, 'if ed.To == graph.ToBlocked && ed.Decision == "restore" {', 'if false && ed.To == graph.ToBlocked && ed.Decision == "restore" {'),
  ('unknown-publish-skips-the-live-check', K, '\t\t\tif lc := liveCheckAfter(g, n); lc != nil {', '\t\t\tif lc := liveCheckAfter(g, n); false && lc != nil {'),
  ('live-check-words-left-off-the-decision', K, '\tif saw != "" {\n\t\tmsg = saw', '\tif false {\n\t\tmsg = saw'),
- ('restore-open-to-members', C, 'case "approve", "send_back", "decide", "answer", "restore":', 'case "approve", "send_back", "decide", "answer":'),
+ ('restore-open-to-members', DG, 'case "approve", "send_back", "decide", "answer", "restore", ', 'case "approve", "send_back", "decide", "answer", '),
  ('restore-ignores-the-chosen-point', K, 'if cond, ok := RestorePointKinds[chosen]; ok {', 'if cond, ok := RestorePointKinds[chosen]; false && ok {'),
  ('restore-point-not-verified', K, '\tif !v.Verified || rp.ID == "" {', '\tif false {'),
  ('restore-point-not-taken-before-implement', R, 'if ac.RestorePoint && c.Connector != nil && !e.ensureRestorePoint(tx, c, c.restoreKey(n.ID), "step "+ac.Name) {', 'if false && ac.RestorePoint && c.Connector != nil && !e.ensureRestorePoint(tx, c, c.restoreKey(n.ID), "step "+ac.Name) {'),
@@ -149,7 +150,7 @@ M = [
  ('container-removed-before-the-commit', T, '\ttx.After(func() { e.stopRemove(container) })\n}', '\te.stopRemove(container)\n\tvar title string\n\ttx.Q1(`SELECT c.title FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id WHERE r.id=$1`, []any{id}, &title)\n\te.hook(tx.ctx, tx, "after_remove", &card{Title: title})\n}'),
  ('wip-count-without-the-project-lock', T, 'tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`', 'tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1`'),
  ('exit-gates-of-the-stage-left-ignored', MV, "\t\tti = fi + 1 // a move to a work stage needs", "\t\tti = fi // a move to a work stage needs"),
- ('move-to-done-checks-only-the-exit-gates', MV, "si.Kind != \"done\" && ti > fi+1 {", "si.Kind != \"\" && ti > fi+1 {"),
+ ('move-to-done-checks-only-the-exit-gates', MV, "si.Kind != \"done\" && ti > fi+1 && !every {", "si.Kind != \"\" && ti > fi+1 && !every {"),
  # --- the gate fix round (2026-11-08): whose evidence counts, the owner's answer, the engine's lock order, outside calls that panic, the look and the commit, two containers
  ('evidence-of-the-whole-card-counts', EV, "return scope{sql: `r.run_key LIKE 'card:' || (SELECT uid::text FROM ao.cards WHERE id=$1) || ':p' || (SELECT placement_seq FROM ao.cards WHERE id=$1) || ':%'`}, true", "return scope{sql: `r.card_id = $1`}, true"),
  ('reviewers-own-evidence-from-any-run', EV, "return scope{sql: `r.agent_id = (SELECT agent_id FROM ao.runs WHERE id=$2) AND ` + fmt.Sprintf(placementOf, \"r.run_key\") + ` = (SELECT ` + fmt.Sprintf(placementOf, \"run_key\") + ` FROM ao.runs WHERE id=$2)`, args: []any{approver}}, true", "return scope{sql: `r.card_id = $1`}, true"),
@@ -285,4 +286,4 @@ def main():
     for r in bad: print('  broken mutant:', r[0], r[2])
     return 1 if surv or bad else 0
 
-sys.exit(main())
+if __name__ == "__main__": sys.exit(main())

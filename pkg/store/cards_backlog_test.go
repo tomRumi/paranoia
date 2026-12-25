@@ -61,7 +61,7 @@ func TestTheBacklogWritesRefuseACardInAStageAtTheWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	// in the Backlog all three work
-	if err := cards.EditBacklog(ctx, key, "new title", "notes", 1); err != nil {
+	if err := cards.EditBacklog(ctx, key, ptr("new title"), ptr("notes"), nil, 1); err != nil {
 		t.Fatalf("edit in the backlog: %v", err)
 	}
 	if err := cards.SetPriorityBacklog(ctx, key, "high", 1); err != nil {
@@ -75,7 +75,7 @@ func TestTheBacklogWritesRefuseACardInAStageAtTheWrite(t *testing.T) {
 		if _, err := pool.Exec(ctx, move); err != nil {
 			t.Fatal(err)
 		}
-		if err := cards.EditBacklog(ctx, key, "other", "x", 1); err == nil {
+		if err := cards.EditBacklog(ctx, key, ptr("other"), ptr("x"), nil, 1); err == nil {
 			t.Errorf("%s: EditBacklog wrote a card outside the backlog", move)
 		}
 		if err := cards.SetPriorityBacklog(ctx, key, "low", 1); err == nil {

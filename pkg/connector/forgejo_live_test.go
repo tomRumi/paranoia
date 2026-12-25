@@ -55,7 +55,7 @@ func TestLiveForgejo(t *testing.T) {
 		work := filepath.Join(t.TempDir(), "work")
 		os.MkdirAll(work, 0o777)
 		os.Chmod(work, 0o777)
-		if err := gs.Prepare(context.Background(), "live", card, work); err != nil {
+		if _, err := gs.Prepare(context.Background(), "live", card, work, false); err != nil {
 			t.Fatalf("prepare %s: %v", card, err)
 		}
 		change(work)
@@ -95,7 +95,7 @@ func TestLiveForgejo(t *testing.T) {
 	if c := waitCI(red); c["state"] != CIRed {
 		t.Fatalf("the red card's CI: %v", c)
 	}
-	if m := call("merge", map[string]any{"card": red}); m["result"] != CINotGreen {
+	if m := call("merge", map[string]any{"card": red, "sha": waitCI(red)["sha"]}); m["result"] != CINotGreen {
 		t.Fatalf("merge of a red card: %v", m)
 	}
 
@@ -115,11 +115,11 @@ func TestLiveForgejo(t *testing.T) {
 	if c := waitCI(plain); c["state"] != CIGreen {
 		t.Fatalf("the plain card's CI: %v", c)
 	}
-	m := call("merge", map[string]any{"card": plain})
+	m := call("merge", map[string]any{"card": plain, "sha": mr["sha"]})
 	if m["result"] != Merged {
 		t.Fatalf("merge of the plain card: %v", m)
 	}
-	if again := call("merge", map[string]any{"card": plain}); again["result"] != Merged || again["already"] != true {
+	if again := call("merge", map[string]any{"card": plain, "sha": mr["sha"]}); again["result"] != Merged || again["already"] != true {
 		t.Errorf("merge asked again: %v", again)
 	}
 
@@ -135,7 +135,7 @@ func TestLiveForgejo(t *testing.T) {
 	if c := waitCI(fence); c["state"] != CIGreen {
 		t.Fatalf("the fence card's CI: %v", c)
 	}
-	m = call("merge", map[string]any{"card": fence})
+	m = call("merge", map[string]any{"card": fence, "sha": mr["sha"]})
 	if m["result"] != NeedsOwner || m["url"] != mr["url"] {
 		t.Fatalf("merge of a fence card: %v (want needs_owner with %v)", m, mr["url"])
 	}

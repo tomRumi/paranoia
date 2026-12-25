@@ -22,6 +22,7 @@ func cloneEnv(c environment.Current) environment.Current {
 	c.Image.Carried = append([]string{}, c.Image.Carried...)
 	c.Egress, c.Files = append([]environment.EgressRow{}, c.Egress...), append([]environment.FileUse{}, c.Files...)
 	c.Extra, c.Skills = append([]int64{}, c.Extra...), append([]string{}, c.Skills...)
+	c.CacheFolders = append([]string{}, c.CacheFolders...)
 	c.Slots = maps.Clone(c.Slots)
 	if c.Slots == nil {
 		c.Slots = map[string]environment.SlotAnswer{}
@@ -40,7 +41,7 @@ func (st *state) env(name, project string) envRow {
 		kind = environment.KindTemplate
 	}
 	cur := cloneEnv(environment.Current{Name: name, Kind: kind, Project: project, Version: 1, Image: environment.Image{Ref: "localhost/test", Digest: "sha256:test"},
-		Limits: environment.Limits{Memory: "2g", CPUs: 2, Pids: 256, StateMB: 512}, Egress: []environment.EgressRow{}, Files: []environment.FileUse{}, Extra: []int64{}, Skills: []string{}})
+		Limits: environment.Limits{Memory: "2g", CPUs: 2, Pids: 256, StateMB: 512}, Egress: []environment.EgressRow{}, Files: []environment.FileUse{}, Extra: []int64{}, Skills: []string{}, CacheFolders: []string{}})
 	return envRow{cur: cur, versions: []environment.VersionRow{{Version: 1, Note: "made", Image: cur.Image.Ref}}}
 }
 
@@ -162,6 +163,7 @@ func (e environments) Save(ctx context.Context, by int64, name string, base int,
 	c.Version++
 	c.Limits, c.Browser, c.Dangerous, c.Note = ch.Limits, ch.Browser, ch.Dangerous, ch.Note
 	c.Egress, c.Files, c.Extra, c.Skills, c.Slots = ch.Egress, ch.Files, ch.Extra, ch.Skills, ch.Slots
+	c.CacheFolders, c.CacheCommand = append([]string{}, ch.CacheFolders...), ch.CacheCommand
 	if p := ch.Pin; p != nil {
 		c.Image.Ref, c.Image.Digest = p.Ref, p.Digest
 		if len(p.Tools) > 0 {

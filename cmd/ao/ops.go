@@ -53,13 +53,7 @@ func startOps(ctx context.Context, e core.Env, w *launcher.Walls) {
 		p.Broker = op.Up
 	}
 	lg := log.New(os.Stderr, "", log.LstdFlags)
-	ciLimit := func(ctx context.Context) time.Duration {
-		var h float64
-		if e.DB.QueryRow(ctx, `SELECT (value#>>'{}')::float FROM ao.settings WHERE key='ci_stale_hours'`).Scan(&h) == nil && h > 0 {
-			return time.Duration(h * float64(time.Hour))
-		}
-		return ops.CIStale
-	}
+	ciLimit := func(ctx context.Context) time.Duration { return ciStale(ctx, e.DB) }
 	wd := ops.Watchdog{Heartbeat: os.Getenv("AO_WATCHDOG_HEARTBEAT"), Started: time.Now()}
 	slowFactor := func(ctx context.Context) float64 {
 		var f float64
@@ -74,10 +68,20 @@ func startOps(ctx context.Context, e core.Env, w *launcher.Walls) {
 		ops.Backup{Path: envOr("AO_BACKUP_STATUS", ops.BackupStatusPath), Started: time.Now()}.Cause(), ops.HostMemory{}.Cause(), ops.FailedUnits{}.Cause(),
 		ops.BoxCheck{Path: envOr("AO_BOXCHECK_STATUS", ops.BoxCheckStatusPath), Started: time.Now()}.Cause()}
 	go (&ops.Watch{Alerts: st, Log: lg, Causes: causes}).Run(ctx)
+	go ops.ProviderLimits{Store: st, Log: lg}.Run(ctx)
 	pushConfig := func(ctx context.Context) (string, error) { st, err := adm.NotifyStatus(ctx); return st.Config, err }
 	notSetUp := func(ctx context.Context) bool { st, err := adm.NotifyStatus(ctx); return err == nil && !st.Configured }
 	go (&ops.Notifier{DB: e.DB, Send: adm, Log: lg, Config: pushConfig, NotSetUp: notSetUp}).Run(ctx)
 	alerts.Register(e, st, wd)
+}
+
+// ciStale is how long a CI run may stay unfinished before it counts as stuck: the owner's setting ci_stale_hours, else ops.CIStale.
+func ciStale(ctx context.Context, db *pgxpool.Pool) time.Duration {
+	var h float64
+	if db.QueryRow(ctx, `SELECT (value#>>'{}')::float FROM ao.settings WHERE key='ci_stale_hours'`).Scan(&h) == nil && h > 0 {
+		return time.Duration(h * float64(time.Hour))
+	}
+	return ops.CIStale
 }
 
 // ciCode is how the app finds the projects whose CI the code host holds and reads it (ops.CICode), for the ci alert and the deputy-owner's get_ci alike.

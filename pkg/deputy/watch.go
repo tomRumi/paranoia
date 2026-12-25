@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"agent_orchestrator/pkg/chat"
+	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/proof"
 	"agent_orchestrator/pkg/store"
 )
@@ -212,6 +213,16 @@ var errNotQueued = errors.New("the check is not queued any more")
 
 // launch starts one queued attempt: its env confirmed, its run inserted and followed. A check that cannot start is recorded cannot_check at once, in words.
 func (c *Checks) launch(ctx context.Context, rowID int64, key string, attempt int) bool {
+	provider, h, err := hold.OfAgent(ctx, c.DB, Agent)
+	if err != nil || h.Holds(time.Now()) { // the model's limit: the check stays queued, and the cards' rule holds it too (pkg/hold)
+		if err == nil {
+			err = hold.Seen(ctx, c.DB, provider, time.Now())
+		}
+		if err != nil {
+			log.Printf("deputy: the provider's limit, before %s: %v", key, err)
+		}
+		return false
+	}
 	k, err := c.card(ctx, key)
 	if err != nil { // the card left Done while the check was queued
 		c.settle(ctx, rowID, key, "cannot_check", "The check did not start: "+err.Error()+".", "", "system", false)
@@ -236,6 +247,10 @@ func (c *Checks) launch(ctx context.Context, rowID int64, key string, attempt in
 			err = errNotQueued
 		}
 		return err
+	}
+	if err := hold.Probe(ctx, c.DB, provider, hold.Backoff(ctx, c.DB), time.Now()); err != nil {
+		log.Printf("deputy: the provider's limit, before %s: %v", key, err)
+		return false
 	}
 	var linkErr error
 	runID, fresh, err := c.R.Insert(ctx, t, func(tx pgx.Tx, id int64) error { linkErr = link(tx, id); return linkErr })

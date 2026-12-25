@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/naive"
+	"agent_orchestrator/pkg/richtext"
 	"agent_orchestrator/pkg/store"
 	"agent_orchestrator/pkg/wfbind"
 	"agent_orchestrator/web/core"
@@ -31,8 +33,10 @@ type cardVM struct {
 	ActHref, ActText                       string // the open Inbox item that waits on the owner: where to click to decide or answer it
 	FixHref, FixText, Cmd                  string // a blocked card: where its reason is fixed, and the id of the tile's Re-run command
 	StartTo                                string // a Qualified or kept card its viewer may move: the first working stage, where the tile's Start takes it (Cmd is that command's id)
-	Live, Blocked, Answered                bool   // Answered: a Blocked card whose agent question the owner has answered since it blocked; only Re-run continues it
+	Live, Blocked, Answered, High          bool   // High: drawn beside the key; Answered: a Blocked card whose agent question the owner has answered since it blocked; only Re-run continues it
 	Chips                                  []chip
+	Tags                                   []tagChip
+	id                                     int64
 	col                                    string
 	list                                   string
 	state                                  string
@@ -48,6 +52,7 @@ type colVM struct {
 
 type pill struct {
 	Key, Label string
+	Href       string
 	N          int
 	On         bool
 }
@@ -58,14 +63,16 @@ type boardVM struct {
 	Working        int
 	Cols           []colVM
 	Refusal, Okmsg string
-	Scope          string
+	Scope, Tag     string // Tag is the address's tag filter as given
+	Here           string // this board's own address, scope and tag kept
+	Tags           tagRow
 	Elsewhere      []elsewhere // owner items this board shows no tile for: other projects' cards, and items with no card
 	More           int         // how many more there are than Elsewhere names (a link to the Inbox)
 	OOB            bool        // set for the live push: the pills and the strip are sent as out-of-band swaps
 	AskReason      *reasonVM   // set when a card was dropped on Blocked with no reason: the board comes back with the question
 }
 
-type reasonVM struct{ Key, To, Cmd, Slug, Scope string }
+type reasonVM struct{ Key, To, Cmd, Slug, Scope, Tag string }
 
 func (w *W) boardIndex(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	slug := ""
@@ -134,7 +141,8 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 	}
 	rows, err := w.DB.Query(r.Context(), `SELECT p.prefix||'-'||c.no, c.title, c.body_md, c.stage_key, c.state, c.state_detail, c.priority, c.backlog_list, c.wip_held, c.updated_at, c.blocked_tag, coalesce(c.engine_node,''), coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''),
 		coalesce((SELECT a.name FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id WHERE r.card_id=c.id ORDER BY r.id DESC LIMIT 1),''),
-		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.kind='choice' AND d.status='decided' AND d.decided_at > coalesce((SELECT max(h.at) FROM ao.history h WHERE h.card_id=c.id AND h.action='card.blocked'), '-infinity'))
+		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.kind='choice' AND d.status='decided' AND d.decided_at > coalesce((SELECT max(h.at) FROM ao.history h WHERE h.card_id=c.id AND h.action='card.blocked'), '-infinity')),
+		c.id
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.project_id=$1 `+boardOrder, p.ID)
 	if err != nil {
 		return nil, err
@@ -145,7 +153,7 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 		stageName[s.Key] = s.Name
 	}
 	bl, bk := g.Implicit["backlog"].Key, g.Implicit["blocked"].Key
-	vm := &boardVM{Slug: p.Slug, Scope: scope}
+	vm := &boardVM{Slug: p.Slug, Scope: scope, Tag: r.URL.Query().Get("tag")} // boardFilter reads them
 	waits := map[string]ownerWait{}
 	if u.CanDecide() { // what waits on the owner, and where to click, is for the person who may decide it; a member sees the board without it
 		if waits, err = w.ownerWaits(r, p.ID); err != nil {
@@ -153,25 +161,26 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 		}
 		vm.Elsewhere, vm.More = w.otherWaits(r, p.ID)
 	} else if scope == "waiting" {
-		scope, vm.Scope = "all", "all"
+		vm.Scope = "all"
 	}
 	var all []cardVM
 	nWorking, nBlocked := 0, 0
 	for rows.Next() {
+		var id int64
 		var key, title, body, stage, state, detail, prio, list, tag, node, agent, fixHref, fixText string
 		var wip, answered bool
 		var t time.Time
 		var tg *string
-		if err := rows.Scan(&key, &title, &body, &stage, &state, &detail, &prio, &list, &wip, &t, &tg, &node, &fixHref, &fixText, &agent, &answered); err != nil {
+		if err := rows.Scan(&key, &title, &body, &stage, &state, &detail, &prio, &list, &wip, &t, &tg, &node, &fixHref, &fixText, &agent, &answered, &id); err != nil {
 			return nil, err
 		}
 		if tg != nil {
 			tag = *tg
 		}
-		c := cardVM{Key: key, Title: title, Upd: ago(t), state: state, list: list, Agent: agent}
+		c := cardVM{id: id, Key: key, Title: title, Upd: ago(t), state: state, list: list, Agent: agent}
 		switch state {
 		case "idle":
-			c.col, c.Desc, c.Agent = bl, firstLine(body, 110), ""
+			c.col, c.Desc, c.Agent = bl, firstLine(richtext.Line(firstLine(body, richtext.LineMax)), 110), ""
 			c.StartTo, c.Cmd = tileStart(u, g)
 		case "blocked":
 			c.col = bk
@@ -205,9 +214,7 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 				c.Desc = stepLine(stepName(g, node), plainPull(stateText(state, detail)))
 			}
 		}
-		if prio == "high" {
-			c.Chips = append(c.Chips, chip{Text: "High", Class: "high"})
-		}
+		c.High = prio == "high"
 		if wt, ok := waits[key]; ok {
 			c.ActHref, c.ActText = wt.href(), wt.verb()
 		}
@@ -222,24 +229,10 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 			all[i].Chips = append(all[i].Chips, chip{Text: b.Text, Class: b.Class, Title: b.Title})
 		}
 	}
-	keep := func(c cardVM) bool {
-		switch scope {
-		case "working":
-			return c.Live
-		case "waiting":
-			return c.ActHref != ""
-		case "blocked":
-			return c.Blocked
-		}
-		return true
+	tagged, keep, err := w.boardFilter(r, u, p, vm, all, boardCounts{len(all), nWorking, len(waits), nBlocked})
+	if err != nil {
+		return nil, err
 	}
-	nWaiting := len(waits)
-	vm.Working = nWorking
-	vm.Pills = []pill{{"all", "All", len(all), scope == "all" || scope == ""}, {"working", "Working", nWorking, scope == "working"}}
-	if u.CanDecide() {
-		vm.Pills = append(vm.Pills, pill{"waiting", "Waiting on me", nWaiting, scope == "waiting"})
-	}
-	vm.Pills = append(vm.Pills, pill{"blocked", "Blocked", nBlocked, scope == "blocked"})
 	for _, s := range g.Stages() {
 		col := colVM{Key: s.Key, Name: s.Name, Slug: p.Slug, Icon: s.Icon, Owners: s.Owners, Backlog: s.Kind == "backlog", Done: s.Kind == "done"}
 		col.BoardEmpty = col.Backlog && len(all) == 0
@@ -250,7 +243,7 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 			col.Icon = "blocked"
 		}
 		col.Gate, col.GateTitle = g.StageGate(s)
-		for _, c := range all {
+		for _, c := range tagged {
 			if c.col != s.Key || !keep(c) {
 				continue
 			}
@@ -378,7 +371,7 @@ func (w *W) boardMove(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	} else {
 		res, err := w.apply(r, u, contract.Command{Kind: "move", Card: id, ToStage: to, Reason: strings.TrimSpace(r.PostForm.Get("reason"))}, r.PostForm.Get("cmd"))
 		if rf, isRf := err.(contract.Refusal); isRf && rf == contract.ErrBlockedNeedsReason {
-			ask = &reasonVM{Key: key, To: to, Cmd: randID(), Slug: p.Slug, Scope: r.PostForm.Get("scope")}
+			ask = &reasonVM{Key: key, To: to, Cmd: randID(), Slug: p.Slug, Scope: r.PostForm.Get("scope"), Tag: r.PostForm.Get("tag")}
 			if r.PostForm.Has("reason") {
 				refusal = "Write why the card is blocked first."
 			}
@@ -396,6 +389,7 @@ func (w *W) boardMove(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	q := r.URL.Query()
 	q.Set("scope", r.PostForm.Get("scope"))
+	q.Set("tag", r.PostForm.Get("tag"))
 	r.URL.RawQuery = q.Encode()
 	area, err := w.boardAreaAsk(r, u, p, refusal, msg, ask)
 	if err != nil {
@@ -414,6 +408,28 @@ type dlgVM struct {
 	Error, Title, Body, Scope, Project, List string
 	Criteria                                 string // the criteria typed in the dialog, one per line
 	Projects                                 []projectRow
+	Tags                                     []string  // the tags typed in the dialog
+	Names                                    []tagList // the tag names each project has, offered while typing
+}
+
+type tagList struct {
+	Slug  string
+	Names []string
+}
+
+// newCardForm draws the dialog, with a project chosen and the tag names to offer.
+func (w *W) newCardForm(r *http.Request, d dlgVM) template.HTML {
+	if !slices.ContainsFunc(d.Projects, func(p projectRow) bool { return p.Slug == d.Project }) && len(d.Projects) > 0 {
+		d.Project = d.Projects[0].Slug
+	}
+	for _, p := range d.Projects {
+		names, err := store.ProjectTags(r.Context(), w.DB, p.ID)
+		if err != nil {
+			names = nil // nothing is offered; a name can still be typed
+		}
+		d.Names = append(d.Names, tagList{p.Slug, store.TagNames(names)})
+	}
+	return w.render("newcard", d)
 }
 
 func (w *W) newCardDialog(wr http.ResponseWriter, r *http.Request, u *core.User) {
@@ -423,7 +439,7 @@ func (w *W) newCardDialog(wr http.ResponseWriter, r *http.Request, u *core.User)
 			d.Project = c.Value
 		}
 	}
-	w.Core.Plain(wr, 200, w.render("newcard", d))
+	w.Core.Plain(wr, 200, w.newCardForm(r, d))
 }
 
 func (w *W) newCard(wr http.ResponseWriter, r *http.Request, u *core.User) {
@@ -438,19 +454,20 @@ func (w *W) newCard(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	d := dlgVM{Title: r.FormValue("title"), Body: r.FormValue("body"), Scope: strings.ReplaceAll(r.FormValue("scope"), "\r\n", "\n"), Project: r.FormValue("project"), List: r.FormValue("list"), Projects: w.projects(r)}
 	d.Criteria = strings.ReplaceAll(r.FormValue("criteria"), "\r\n", "\n")
+	d.Tags = typedTags(r.Form["tag"])
 	if r.MultipartForm != nil { // limits first: a bad file must not leave a card behind
 		if cerr := w.checkFiles(r.MultipartForm.File["file"]); cerr != nil {
 			d.Error = cerr.Error()
-			w.Core.Plain(wr, 422, w.render("newcard", d))
+			w.Core.Plain(wr, 422, w.newCardForm(r, d))
 			return
 		}
 	}
 	if d.List != "later" && strings.TrimSpace(d.Criteria) == "" { // the form's required, said by the server too; only Keep for later takes a card with none
 		d.Error = "Add at least one acceptance criterion, or keep the card for later."
-		w.Core.Plain(wr, 422, w.render("newcard", d))
+		w.Core.Plain(wr, 422, w.newCardForm(r, d))
 		return
 	}
-	key, err := w.Cards.CreateCard(r.Context(), store.NewCard{Project: d.Project, Title: d.Title, Body: d.Body, Scope: d.Scope, Criteria: strings.Split(d.Criteria, "\n"), List: d.List, By: contract.ActorID(u.ID)})
+	key, err := w.Cards.CreateCard(r.Context(), store.NewCard{Project: d.Project, Title: d.Title, Body: d.Body, Scope: d.Scope, Criteria: strings.Split(d.Criteria, "\n"), List: d.List, Tags: d.Tags, By: contract.ActorID(u.ID)})
 	if err == nil && r.MultipartForm != nil {
 		for _, fh := range r.MultipartForm.File["file"] {
 			f, ferr := fh.Open()
@@ -467,7 +484,7 @@ func (w *W) newCard(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	if err != nil {
 		if _, isInput := err.(store.ErrInput); isInput {
 			d.Error = err.Error()
-			w.Core.Plain(wr, 422, w.render("newcard", d))
+			w.Core.Plain(wr, 422, w.newCardForm(r, d))
 			return
 		}
 		http.Error(wr, err.Error(), 500)

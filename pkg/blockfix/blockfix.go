@@ -11,7 +11,7 @@ import (
 
 // ImageNotBuilt matches the words of a run or a block whose cause is a box image (the tools image) that is not built on this machine. The project's own image that is "not on this machine"
 // (pkg/launcher/step.go) is not one: it is fixed on the project's Environment image page, which its block records.
-var ImageNotBuilt = regexp.MustCompile(`(?i)git helper|ao-tools|trying to pull|image .* not built`)
+var ImageNotBuilt = regexp.MustCompile(`(?i)image \S+ is not (built|usable)|trying to pull|image .* not built`)
 
 // KeyRefused matches the engine's words for a run its provider refused (exit 11): "Authentication failed with provider <name>: check its key." The provider's name is the first group.
 var KeyRefused = regexp.MustCompile(`Authentication failed with provider ([a-z0-9]+(?:-[a-z0-9]+)*):`)

@@ -32,6 +32,7 @@ type card struct {
 	BlockedIn string // the stage a blocked card was blocked in ("" when it is not blocked)
 	ask       *call  // set by a transition that needs an outside call (see call)
 	cmd, role string // set while a command acts on the card: every history row it writes names the command and the role (the checker pairs them)
+	blockTag  string // set while the block row is written
 }
 
 func (c *card) key() string { return fmt.Sprintf("%s-%d", c.Prefix, c.No) }
@@ -86,6 +87,9 @@ func (e *eng) hist(tx Tx, actor contract.ActorID, kind, action string, c *card, 
 	}
 	if c.cmd != "" {
 		m["cmd"], m["role"] = c.cmd, c.role
+	}
+	if c.blockTag != "" { // a second block at the same step with the same tag stops the deputy-owner (pkg/deputy/runs)
+		m["node"], m["tag"] = c.Node, c.blockTag
 	}
 	var after any
 	if len(m) > 0 {

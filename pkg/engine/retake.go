@@ -58,15 +58,19 @@ func (e *eng) retake(tx Tx, c *card, g *graph.Graph, n *graph.Node) bool {
 	var r liveRun
 	var code int
 	var result []byte
-	err := tx.QueryRow(tx.ctx, `SELECT q.id, q.container_name, q.kind, a.name, q.exit_code, q.result FROM (SELECT * FROM ao.runs WHERE card_id=$1 ORDER BY id DESC LIMIT 1) q JOIN ao.agents a ON a.id=q.agent_id
+	var stop string
+	err := tx.QueryRow(tx.ctx, `SELECT q.id, q.container_name, q.kind, a.name, q.exit_code, q.result, coalesce(q.stop_reason,'') FROM (SELECT * FROM ao.runs WHERE card_id=$1 ORDER BY id DESC LIMIT 1) q JOIN ao.agents a ON a.id=q.agent_id
 		WHERE q.status='failed' AND q.reason=$2 AND q.node_id=$3 AND starts_with(q.run_key,$4) AND q.exit_code IS NOT NULL AND q.result IS NOT NULL
 		AND NOT EXISTS (SELECT 1 FROM ao.history h WHERE h.run_id=q.id AND h.action='run.takeback_dropped')
 		AND NOT EXISTS (SELECT 1 FROM ao.inbox_items i WHERE i.run_id=q.id AND i.kind='question')`,
-		c.ID, notTakenBack, n.ID, fmt.Sprintf("card:%s:p%d:%s:g%d:a", c.UID, c.Placement, n.ID, c.totalRounds())).Scan(&r.ID, &r.Name, &r.Kind, &r.Agent, &code, &result)
+		c.ID, notTakenBack, n.ID, fmt.Sprintf("card:%s:p%d:%s:g%d:a", c.UID, c.Placement, n.ID, c.totalRounds())).Scan(&r.ID, &r.Name, &r.Kind, &r.Agent, &code, &result, &stop)
 	if err == pgx.ErrNoRows {
 		return false
 	} else if err != nil {
 		panic(err)
+	}
+	if report, _ := json.Marshal(map[string]string{"stop_reason": stop}); resultStands(code, report) { // as classify reads it
+		code = 0
 	}
 	if !accepted(code, result) {
 		return false

@@ -40,6 +40,11 @@ func (s *Service) Create(ctx context.Context, by contract.ActorID, in NewAgent) 
 	if err := agents.CheckName(in.Name); err != nil {
 		return 0, err
 	}
+	if s.Memory != nil {
+		if err := s.Memory.CheckName(ctx, in.Name); err != nil {
+			return 0, err
+		}
+	}
 	err := s.UoW.Do(ctx, func(ctx context.Context, r agents.Repos) error {
 		if err := s.nameFree(ctx, r.Agents(), in.Name); err != nil {
 			return err
@@ -57,6 +62,9 @@ func (s *Service) Create(ctx context.Context, by contract.ActorID, in NewAgent) 
 		}
 		return r.History().Record(ctx, integrations.HistoryEntry{Actor: int64(by), Kind: "config", Action: "agent.created", Summary: fmt.Sprintf("%s: agent created (version 1)", in.Name), After: shape(v)})
 	})
+	if err == nil && s.Memory != nil {
+		s.Memory.AfterSave(ctx)
+	}
 	return 1, err
 }
 

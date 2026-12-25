@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/store"
@@ -34,6 +36,9 @@ func (e *eng) transition(ctx context.Context, tx Tx, c *card) error {
 		return nil
 	case "waiting_children":
 		return e.childrenTick(tx, c, g)
+	case "waiting_research":
+		e.researchTick(tx, c)
+		return nil
 	}
 	switch n.Type {
 	case graph.Trigger:
@@ -214,7 +219,7 @@ func (e *eng) endRun(tx Tx, id int64, container, status, tag, reason string, st 
 	// What the run did is the harness's own report (turns, tokens, why it stopped). It is a file the agent could write, so a value of the wrong type or size is not stored (store.ReportStatsSet), and the run ends all the same.
 	tx.X(`UPDATE ao.runs SET status=$2, fail_tag=CASE WHEN $3 IN ('INFRA','AGENT') THEN $3 END, reason=$4, exit_code=$5, result=coalesce($6::jsonb, result),
 		`+store.ReportStatsSet(7)+`,
-		stop_reason=CASE WHEN $2='parked' THEN 'waiting_owner' ELSE `+store.ReportStop(7)+` END, slot_pool=NULL, ended_at=now() WHERE id=$1 AND status IN ('starting','running')`, id, status, tag, reason, code, result, report)
+		stop_reason=CASE WHEN $2='parked' AND $4='`+researchWait+`' THEN 'waiting_research' WHEN $2='parked' THEN 'waiting_owner' ELSE `+store.ReportStop(7)+` END, slot_pool=NULL, ended_at=now() WHERE id=$1 AND status IN ('starting','running')`, id, status, tag, reason, code, result, report)
 	e.wakeSlots(tx)
 	tx.After(func() { e.stopRemove(container) })
 }
@@ -259,7 +264,9 @@ func (e *eng) blockCard(tx Tx, c *card, tag, reason string, failureNotice bool) 
 	tx.X(`UPDATE ao.cards SET state='blocked', state_detail=$2, blocked_tag=$3, blocked_fix=NULL, blocked_from_stage=stage_key, due_at=NULL, waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID, reason, tag)
 	var n int
 	tx.Q1(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='card.blocked'`, []any{c.ID}, &n)
+	c.blockTag = tag
 	e.hist(tx, 0, "card", "card.blocked", c, 0, reason)
+	c.blockTag = ""
 	if e.d.Notify != nil && failureNotice {
 		e.d.Notify.Inbox(tx.ctx, tx.Tx, contract.InboxItem{Key: fmt.Sprintf("card:%s:p%d:%s:blocked:%d", c.UID, c.Placement, c.Node, n+1), Kind: "failure", Card: c.ID, From: contract.ActorID(e.sys),
 			Title: c.key() + " is blocked: " + firstLine(reason), Sub: tag, Body: reason})
@@ -272,7 +279,7 @@ func firstLine(s string) string {
 		s = s[:i]
 	}
 	if len(s) > 100 {
-		s = s[:100] + "..."
+		s = cut.At(s, 100) + "..."
 	}
 	return s
 }
@@ -283,6 +290,7 @@ func (e *eng) applyEdge(tx Tx, c *card, g *graph.Graph, ed graph.Edge, why strin
 		return e.askRestoreOrKeep(tx, c, ed.From, "The Live check failed after the publish: "+why+".")
 	}
 	if ed.Counted() {
+		staleUnseen(tx, c.ID)
 		e.supersedeFrom(tx, c, g, ed.To)
 		k := ed.RoundKey()
 		c.Rounds[k]++
@@ -432,6 +440,7 @@ func (e *eng) agentVerdict(ctx context.Context, tx Tx, c *card, g *graph.Graph, 
 			e.block(tx, c, "AGENT", why)
 			return nil
 		}
+		e.noteJudged(tx, c, g, cmp.Or(n.Cfg.Consumes, n.ID))
 		return e.approve(tx, c, g, n, 0, r.summary, r.run)
 	case "send_back", "bug", "fail":
 		return e.doSendBack(tx, c, g, n, 0, r.summary, r.run)
@@ -585,5 +594,6 @@ func (e *eng) conditionTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error
 	}
 	e.hist(tx, 0, "card", "card.routed", c, 0, fmt.Sprintf("%s: %s", n.Cfg.Name, *v))
 	why := fmt.Sprintf("%s reported %s", n.Cfg.Name, *v)
+	e.noteRouted(tx, c, g, n.ID, ed)
 	return e.applyEdge(tx, c, g, ed, why)
 }

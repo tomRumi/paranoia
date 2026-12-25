@@ -46,6 +46,8 @@ type Renderer struct {
 	CardBranch func(project, cardKey string) string
 	// Files is the store of evidence files (agentfs.Importer.Files), read to put a report into an inbox.
 	Files string
+	// ImportWait is how long a render waits for report files that are attached but not stored yet.
+	ImportWait time.Duration
 }
 
 // usesSubagentModel: which harnesses give their subagents a model of their own. The harness manifest has no capability list yet (the harness name is all the data there is), so this is the ONE place
@@ -255,7 +257,7 @@ func (x *run) nodeName(r *Renderer, ctx context.Context) string {
 }
 
 const movesNote = "The project's workflow says which cards you may move (Who may move what): act with moves_move, moves_block, moves_unblock or moves_rerun. Move a card by yourself only when " +
-	"the owner told you to in chat, or a scheduled task of yours asks for it. Give the reason and say what you moved. A refusal is final. You still never decide for the owner."
+	"the owner told you to in chat, a scheduled task of yours asks for it, or you were woken for it. Give the reason and say what you moved. A refusal is final. You still never decide for the owner."
 
 // roleText is design 9.1's order: the project's goals, the common rules, the agent's instructions, the project's instructions. A part that is empty is left out (readiness refuses a run
 // with empty goals, common rules or agent instructions before this is called).
@@ -301,6 +303,8 @@ func (r *Renderer) gitText(x *run) string {
 	// the merged result is read here, not fetched: the product refreshes main in the clone before every wake (pkg/gitsync prepare)
 	b.WriteString("Criteria are judged on the card's branch, not on main: the Publish step merges the branch into main after the checks pass. So never merge into main, never push to it, and never ask the owner to; read a criterion that names main as the card's branch.\n")
 	b.WriteString("Main: origin/main in /work is the project's main as it was when this run started (the card's branch is in it once the card is published). Read it with git show origin/main:PATH or git diff origin/main; there is no network, so git fetch does not work.\n")
+	// git worktree writes into /work, which a ro run cannot; a shared clone borrows /work's objects and is a few hundred KB of git data
+	b.WriteString("To see the base beside the branch, never make a second full clone: `git clone -q --shared --no-checkout /work /state/base && git -C /state/base checkout -q --detach $(git -C /work rev-parse origin/main)`. Make one such copy and use it again (later only the checkout part). Compare commits from /work: origin/main inside /state/base can be old.\n")
 	return b.String()
 }
 
@@ -348,8 +352,14 @@ func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []str
 	if err != nil {
 		return "", err
 	}
+	session, err := r.sessionText(ctx, x)
+	if err != nil {
+		return "", err
+	}
+	srv += session
 	b.WriteString(srv)
-	b.WriteString(recallText(x.RecallStatus, x.RecallMD, x.CardID == 0))
+	recalled, _ := recallShort(x.RecallMD)
+	b.WriteString(recallText(x.RecallStatus, recalled, x.CardID == 0))
 	rules, err := r.stepRules(ctx, x) // the verdict words, what the gate asks of the step and the tester's evidence rule: the same text a resumed wake's delta carries
 	if err != nil {
 		return "", err
@@ -357,7 +367,7 @@ func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []str
 	b.WriteString(r.skillsText(x))
 	b.WriteString(rules)
 	if !resumed { // a resumed wake has it in the delta
-		ci, err := r.ciText(ctx, x)
+		ci, err := r.checksText(ctx, x)
 		if err != nil {
 			return "", err
 		}
@@ -372,10 +382,15 @@ func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []str
 // grantView is the part of a run's recorded grant (ao.runs.grant) the brief is written from.
 type grantView struct {
 	Servers []struct {
-		Name  string   `json:"name"`
-		Tools []string `json:"tools"`
-		Note  string   `json:"note"`
+		Name     string   `json:"name"`
+		Tools    []string `json:"tools"`
+		Note     string   `json:"note"`
+		Access   bool     `json:"access"` // of a session about a project: not reached without the owner's Allow
+		Target   bool     `json:"target"`
+		ReadOnly bool     `json:"read_only"`
 	} `json:"servers"`
+	SessionChat  int64          `json:"session_chat"`
+	LeftOut      []string       `json:"left_out"`
 	FactoryTools []string       `json:"factory_tools"`
 	Perms        contract.Perms `json:"perms"`
 	Provider     struct {
@@ -480,84 +495,6 @@ func orNone(s string) string {
 		return "no tool is allowed in this mode"
 	}
 	return s
-}
-
-// historyText is /inbox/history.md: the card, its scope, what happened to it, and the earlier runs. Cut with a statement when it is long (design 9.1).
-func (r *Renderer) historyText(ctx context.Context, x *run, w wholes) (string, error) {
-	const maxLines = 60
-	var b strings.Builder
-	if x.CardID == 0 {
-		return "# No card\n\nThis run is not on a card: it is a direct turn (a chat, or a check you were asked for). The message says what it is about.\n", nil
-	}
-	fmt.Fprintf(&b, "# Card %s: %s\n\n%s\n\n", x.Key, x.Title, strings.TrimSpace(x.Body))
-	if strings.TrimSpace(x.Scope) != "" {
-		fmt.Fprintf(&b, "## Scope\n\n%s\n\n", strings.TrimSpace(x.Scope))
-	}
-	crit, err := store.Criteria(ctx, r.Pool, x.CardID)
-	if err != nil {
-		return "", err
-	}
-	if len(crit) > 0 { // the rows a checker grades, by id; the grade and who set it are what the card shows too
-		b.WriteString("## Acceptance criteria\n\n")
-		for _, c := range crit {
-			state := "not tested"
-			if c.Passed != nil && *c.Passed {
-				state = "passed, set by " + c.SetBy
-			} else if c.Passed != nil {
-				state = "failed, set by " + c.SetBy
-			}
-			fmt.Fprintf(&b, "- %s (%s): %s\n", c.ID, state, w.line("criterion-"+c.ID+".md", c.Text, 2000))
-		}
-		b.WriteString("\n")
-	}
-	rows, err := r.Pool.Query(ctx, `SELECT h.id, h.at, a.name, h.kind, h.summary FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id WHERE h.card_id=$1 AND h.kind IN ('comment','gate','card','run') ORDER BY h.id DESC LIMIT $2`, x.CardID, maxLines+1)
-	if err != nil {
-		return "", err
-	}
-	var lines []string
-	for rows.Next() {
-		var id int64
-		var at time.Time
-		var who, kind, sum string
-		rows.Scan(&id, &at, &who, &kind, &sum)
-		lines = append(lines, fmt.Sprintf("- %s %s (%s): %s", at.UTC().Format("2006-01-02 15:04"), who, kind, w.line(fmt.Sprintf("history-%d.md", id), sum, 600)))
-	}
-	rows.Close()
-	cut := len(lines) > maxLines
-	if cut {
-		lines = lines[:maxLines]
-	}
-	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
-		lines[i], lines[j] = lines[j], lines[i]
-	}
-	found, err := r.saidSections(ctx, x, w)
-	if err != nil {
-		return "", err
-	}
-	b.WriteString(found + "## What has happened to the card\n\n")
-	if cut {
-		fmt.Fprintf(&b, "(Cut: only the last %d entries are shown.)\n", maxLines)
-	}
-	b.WriteString(strings.Join(lines, "\n") + "\n\n")
-	rr, err := r.Pool.Query(ctx, `SELECT r.id, a.name, coalesce(r.node_id,''), r.status, coalesce(r.reason,''), coalesce(r.result->>'verdict',''), coalesce(r.result->>'summary','') FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id
-		WHERE r.card_id=$1 AND r.id<>$2 ORDER BY r.id DESC LIMIT 10`, x.CardID, x.ID)
-	if err != nil {
-		return "", err
-	}
-	defer rr.Close()
-	b.WriteString("## Earlier runs on this card (newest first)\n\n")
-	n := 0
-	for rr.Next() {
-		var id int64
-		var who, node, st, reason, verdict, sum string
-		rr.Scan(&id, &who, &node, &st, &reason, &verdict, &sum)
-		b.WriteString("- " + w.runLine(id, who, node, st, verdict, sum, reason) + "\n")
-		n++
-	}
-	if n == 0 {
-		b.WriteString("None.\n")
-	}
-	return b.String(), nil
 }
 
 // proofText is the tester's evidence rule (pkg/proof, the one place that words it) for the project's declared evidence kind, with the pages the project's publish returned. Nothing for

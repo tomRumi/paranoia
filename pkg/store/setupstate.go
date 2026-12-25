@@ -78,7 +78,7 @@ func SetupStateFor(ctx context.Context, q DBTX, need SetupNeeds) ([]SetupItem, e
 
 // ownCredentials is the SELECT of the credentials the owner added: the tool and file ones, not a provider's key, not a code host's token or webhook secret, which their own steps made.
 func ownCredentials() string {
-	return `SELECT r.name FROM ao.secret_refs r WHERE r.removed_at IS NULL AND r.kind IN ('tool','file') AND NOT EXISTS (SELECT 1 FROM ao.code_hosts h WHERE h.token_ref_id=r.id OR h.webhook_ref_id=r.id)`
+	return `SELECT r.name FROM ao.secret_refs r WHERE r.removed_at IS NULL AND r.session_chat IS NULL AND r.kind IN ('tool','file') AND NOT EXISTS (SELECT 1 FROM ao.code_hosts h WHERE h.token_ref_id=r.id OR h.webhook_ref_id=r.id)`
 }
 
 // SetupDone is true when every item is.

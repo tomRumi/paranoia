@@ -70,13 +70,16 @@ start|deliver)
   if [ -z "$capped" ] && jq -es '[.[]|select(.type=="result")]|last|.subtype=="error_max_turns"' "$RAW" 2>/dev/null | grep -q true; then capped=turn_cap; fi
   e="$(err_text)"; cls=0; why=; [ "$capped" != turn_cap ] && [ -n "${e// }" ] && { c="$(exit_class "$e")"; cls="${c%%:*}"; [ "$c" != "$cls" ] && why="${c#*:}"; }
   [ "$cls" = 15 ] && capped="${capped:-$why}"
+  lim="$(run_limit "$cls" "$e")"
   turns_work="$(jq -s '[.[]|select(.type=="result")|.num_turns]|add // 0' "$RAW" 2>/dev/null || echo 0)"   # the work's turns, counted before the final report adds a call of its own
   [ "$capped" = turn_cap ] && [ -n "$maxt" ] && [ "${turns_work:-0}" -gt "$maxt" ] && turns_work=$maxt   # at its cap the CLI counts the turn it refused to start (num_turns 4 for --max-turns 3, seen on 2.1.311)
   last="$(jq -rs '[.[]|select(.type=="result")]|last|.result // empty' "$RAW" 2>/dev/null)"
   [ -n "$capped" ] && [ -z "$last" ] && last="Stopped at the ${capped}. No final report could be written. Last event: $(last_statement)"
   printf '%s\n' "$last" > "/outbox/turn-$(date +%s).txt"
   stop="${capped:-end_turn}"; [ "$cls" != 0 ] && [ -z "$capped" ] && model_unknown && stop=model_not_found   # the engine stops the card on it: a retry meets the same answer
+  [ "$cls" = 13 ] && [ -z "$capped" ] && [ "$stop" = end_turn ] && model_error "$e" && stop=model_error   # the engine lets a handed-in result count
   report_json "$stop" "${last:0:500}" "$model" "$SESSION_NOTE" "${turns_work:-0}" > /outbox/result.json 2>/dev/null
+  report_limit "$lim"
   [ -n "$capped" ] && echo "{\"stop_reason\":\"$capped\"}" > /outbox/capped.json
   do_export /outbox/export
   redact_run_files

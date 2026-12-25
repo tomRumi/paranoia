@@ -84,6 +84,12 @@ func runImageMissing(sp contract.WakeSpec) *ready.ProblemError {
 		p.Fix = &ready.Fix{Href: "/projects/" + sp.Project + "/environment/image", Label: "Open the image"}
 		p.Text = "The image " + sp.Image + " of this run's environment is not on this machine. Build it or pin another on the project's Environment page, under Image, then Re-run."
 	}
+	if sp.Project == "" && sp.CardKey == "" { // a chat or a check: there is no card to Re-run and may be no project page
+		p.Text = strings.Replace(p.Text, "then Re-run.", "then try again.", 1)
+		if sp.Project == "" && !boximages.Has(sp.Image) {
+			p.Fix = nil
+		}
+	}
 	return &ready.ProblemError{Problem: p}
 }
 

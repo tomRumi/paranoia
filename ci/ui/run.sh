@@ -25,8 +25,14 @@ up() {
   sql -c "CREATE DATABASE $DB" >/dev/null; sql -c "GRANT CREATE ON DATABASE $DB TO ao_owner" >/dev/null
   export AO_DSN; AO_DSN=$(dsn)
   { "$UI_DIR/bin/ao" migrate && "$UI_DIR/bin/ao" seed --seed-dir "$PWD/seed" --projects-dir "$PWD/ci/fixtures/projects" --harness-dir "$PWD/harness/fake" --contract-ok; } >"$UI_DIR/seed.log" 2>&1 || die "the example database was not made" seed
+  export AO_SKILLS_DIR=$UI_DIR/skills AO_SKILLS_SCRIPT=$PWD/ops/skills/skills.sh
+  "$UI_DIR/bin/ao" skills seed --seed-dir "$PWD/seed" >>"$UI_DIR/seed.log" 2>&1 || die "the example skills were not made" seed
   psql "$AO_DSN" -qAt -v ON_ERROR_STOP=1 -f ci/ui/example.sql >"$UI_DIR/example.log" 2>&1 || die "ci/ui/example.sql does not fit the schema" example
+  psql "$AO_DSN" -qAt -v ON_ERROR_STOP=1 -c "INSERT INTO ao.harness_versions(name,version,path,tree_sha256,manifest,is_current,contract_ok_at) VALUES ('claude','stand-in','$PWD/harness','sha','{\"name\":\"claude\",\"auth\":[\"anthropic_oauth\",\"anthropic_key\"]}',true,now())" >>"$UI_DIR/seed.log" 2>&1 || die "no harness for the sign-in" seed
   for f in broker-role-id broker-secret-id writer-role-id writer-secret-id; do echo stand-in >"$UI_DIR/bao/$f"; done
+  # the connectors of this tree (the provider pages), and a stand-in podman that only knows the sign-in containers
+  export PODMAN=$PWD/ci/fake/podman-signin.sh FAKE_PODMAN_DIR=$UI_DIR/podman AO_LISTS=$UI_DIR/lists AO_CONNECTOR_DIR=$PWD/connectors AO_CONNECTOR_WORK=$UI_DIR/connector-work AO_CONNECTOR_UID; AO_CONNECTOR_UID=$(id -u)
+  rm -rf "$FAKE_PODMAN_DIR"; mkdir -p "$AO_LISTS" "$AO_CONNECTOR_WORK"
   FAKE_VAULT_WRITABLE=1 bg vault python3 ci/fake/vault.py "$VPORT"
   AO_ADMIN_SOCK=$UI_DIR/admin.sock AO_BAO_ADDR=http://127.0.0.1:$VPORT AO_BAO_DIR=$UI_DIR/bao bg broker "$UI_DIR/bin/ao-broker"
   for _ in $(seq 40); do [ -S "$UI_DIR/admin.sock" ] && break; sleep 0.5; done; [ -S "$UI_DIR/admin.sock" ] || die "the broker did not start" broker

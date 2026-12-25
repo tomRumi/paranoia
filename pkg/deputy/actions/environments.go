@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"agent_orchestrator/pkg/contract"
 	denv "agent_orchestrator/pkg/domain/environment"
@@ -17,7 +18,8 @@ func inputOf(c denv.Current, servers []integrations.ToolServer) envsvc.Input {
 		name[x.ID] = x.Name
 	}
 	in := envsvc.Input{Base: c.Version, Limits: c.Limits, Browser: c.Browser, Dangerous: c.Dangerous, Note: c.Note, Egress: denv.EgressText(c.Egress),
-		Files: c.Files, Extra: c.Extra, Slots: map[string]string{}, Skills: c.Skills, Image: c.Image.Ref}
+		Files: c.Files, Extra: c.Extra, Slots: map[string]string{}, Skills: c.Skills, Image: c.Image.Ref,
+		CacheFolders: strings.Join(c.CacheFolders, "\n"), CacheCommand: c.CacheCommand}
 	for slot, a := range c.Slots {
 		switch {
 		case a.None:
@@ -58,8 +60,8 @@ func environmentActions(s Services) []Action {
 					}{cur.Name, cur.Version, inputOf(cur, all)}}, err
 				}
 			}),
-		act(c+"_save", c, "environments.Save", "Save an environment (a project's own, or one by its name) as its next version. The input replaces the whole version: what it leaves out is cleared (egress, files, tool-server slots, extra servers, skills, note). Read it first with environments_get and send that back edited; Base is the version the input was read at. The system project's environment and the environment templates are refused.",
-			`{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string"},"input":{"type":"object","description":"field names as written here","properties":{"Base":{"type":"integer"},"Limits":{"type":"object","properties":{"Memory":{"type":"string"},"CPUs":{"type":"number"},"Pids":{"type":"integer"},"StateMB":{"type":"integer"}}},"Browser":{"type":"boolean"},"Dangerous":{"type":"boolean"},"Note":{"type":"string"},"Egress":{"type":"string","description":"one 'host mode' per line"},"Files":{"type":"array","items":{"type":"object"}},"Extra":{"type":"array","items":{"type":"integer"}},"Slots":{"type":"object"},"Skills":{"type":"array","items":{"type":"string"}},"Image":{"type":"string"}}}},"required":["input"]}`,
+		act(c+"_save", c, "environments.Save", "Save an environment (a project's own, or one by its name) as its next version. The input replaces the whole version: what it leaves out is cleared (egress, files, tool-server slots, extra servers, skills, note, build caches). Read it first with environments_get and send that back edited; Base is the version the input was read at. The system project's environment and the environment templates are refused.",
+			`{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string"},"input":{"type":"object","description":"field names as written here","properties":{"Base":{"type":"integer"},"Limits":{"type":"object","properties":{"Memory":{"type":"string"},"CPUs":{"type":"number"},"Pids":{"type":"integer"},"StateMB":{"type":"integer"}}},"Browser":{"type":"boolean"},"Dangerous":{"type":"boolean"},"Note":{"type":"string"},"Egress":{"type":"string","description":"one 'host mode' per line"},"Files":{"type":"array","items":{"type":"object"}},"Extra":{"type":"array","items":{"type":"integer"}},"Slots":{"type":"object"},"Skills":{"type":"array","items":{"type":"string"}},"Image":{"type":"string"},"CacheFolders":{"type":"string","description":"build cache folders below /state, one per line"},"CacheCommand":{"type":"string","description":"the command that fills the shared build cache"}}}},"required":["input"]}`,
 			func(in struct {
 				Project, Name string
 				Input         envsvc.Input

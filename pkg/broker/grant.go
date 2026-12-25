@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,12 @@ type ServerGrant struct {
 	// that target is ro, whatever its mode (the agents may not change the target): the server is granted with the read-only credential.
 	Target   bool `json:"target,omitempty"`
 	ReadOnly bool `json:"read_only,omitempty"`
+	// ID is the server's row and Access says this run is a turn of a session about a project, where no call goes to it without the owner's Allow (session.go).
+	ID     int64 `json:"id,omitempty"`
+	Access bool  `json:"access,omitempty"`
+	// Chat is the session (Access only), Logins the ones typed for it that the grant holds.
+	Chat   int64        `json:"chat,omitempty"`
+	Logins []*SecretRef `json:"logins,omitempty"`
 }
 
 // EffectiveMode is the mode the run has on this server: its own, or ro on a target the agents may only read. The gateway lists and serves the tools by it, and the credential is chosen by it.
@@ -69,7 +76,7 @@ func (s ServerGrant) EffectiveMode(runMode string) string {
 // Whatever redacts or hides "the credential" asks here, so a part cannot be left out by one site.
 func (s ServerGrant) secrets() []*SecretRef {
 	var refs []*SecretRef
-	for _, r := range []*SecretRef{s.Cred, s.User} {
+	for _, r := range append([]*SecretRef{s.Cred, s.User}, s.Logins...) {
 		if r != nil {
 			refs = append(refs, r)
 		}
@@ -108,6 +115,9 @@ type Grant struct {
 	FactoryTools []string       `json:"factory_tools"` // derived from Perms.Tools() when the grant is built, for the run page and the ready text; never read back as a source
 	Provider     ProviderGrant  `json:"provider"`
 	Files        []FileGrant    `json:"files,omitempty"` // tool credentials of the env, as files under /run/secrets (design 7: "Tool credential")
+	// SessionChat is the chat session about a project this run is a turn of, 0 for every other run; LeftOut are the project's servers that could not be granted to it, each with why.
+	SessionChat int64    `json:"session_chat,omitempty"`
+	LeftOut     []string `json:"left_out,omitempty"`
 	// Plan is what the grant was built from (environment.Compose on the run's own row): the opener records it on the run (runs.plan) with the grant, and the render and the run
 	// page read it there. It is not part of the grant's JSON.
 	Plan environment.RunPlan `json:"-"`
@@ -224,13 +234,33 @@ func BuildGrant(ctx context.Context, q Querier, runKey string) (Grant, error) {
 		return g, err
 	}
 	g.Plan = plan
-	if g.Servers, err = serverGrants(ctx, q, plan, g.Mode, g.Project, g.Agent); err != nil {
+	if err := q.QueryRow(ctx, `SELECT coalesce((SELECT ch.id FROM ao.runs r JOIN ao.chats ch ON ch.id=r.chat_id WHERE r.id=$1 AND r.kind='chat' AND ch.project_id=r.project_id), 0)`, g.RunID).Scan(&g.SessionChat); err != nil {
 		return g, err
+	}
+	if g.Servers, g.LeftOut, err = serverGrants(ctx, q, plan, g.Mode, g.Project, g.Agent); err != nil {
+		return g, err
+	}
+	if g.SessionChat != 0 && !noTools {
+		if err := addSessionLogins(ctx, q, &g); err != nil {
+			return g, err
+		}
+		g.FactoryTools = append(g.FactoryTools, requestAccessTool)
 	}
 	if g.Files, err = fileGrants(ctx, q, plan, g.Project); err != nil {
 		return g, err
 	}
-	return g, nil
+	return g, narrowWoken(ctx, q, &g)
+}
+
+// narrowWoken: a run the deputy-owner was woken for (its chat is bound to one project) reaches its own tools only, which hold it to that project: no other server, no credential file, no factory tool.
+func narrowWoken(ctx context.Context, q Querier, g *Grant) error {
+	var woken bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id WHERE r.id=$1 AND c.runs_project_id IS NOT NULL)`, g.RunID).Scan(&woken); err != nil || !woken {
+		return err
+	}
+	g.Servers = slices.DeleteFunc(g.Servers, func(s ServerGrant) bool { return s.Name != deputyToolsServer })
+	g.Files, g.Perms, g.FactoryTools = nil, contract.Perms{}, nil
+	return nil
 }
 
 func providerGrant(ctx context.Context, q Querier, id int64, model, project string) (ProviderGrant, error) {
@@ -257,12 +287,11 @@ func providerGrant(ctx context.Context, q Querier, id int64, model, project stri
 //
 // A server whose credential is a template (cred_path, cred_field: memory, one token per project and agent) is given the secret_refs row the template names for this run; a run the template
 // does not fit (it needs a project, the run has none) gets no such server, and a run whose row is missing is refused in words, not given a server it cannot use.
-func serverGrants(ctx context.Context, q Querier, plan environment.RunPlan, mode, project, agent string) ([]ServerGrant, error) {
+func serverGrants(ctx context.Context, q Querier, plan environment.RunPlan, mode, project, agent string) (out []ServerGrant, leftOut []string, err error) {
 	access := map[int64]string{}
 	for _, tg := range plan.Targets {
 		access[tg.ID] = tg.Access
 	}
-	var out []ServerGrant
 	for _, t := range plan.Tools {
 		if t.Kind != environment.KindHTTP {
 			continue
@@ -273,15 +302,20 @@ func serverGrants(ctx context.Context, q Querier, plan environment.RunPlan, mode
 			m = "ro"
 		}
 		s, ok, err := serverGrant(ctx, q, t.ID, plan.AllowDangerous, m, project, agent)
+		if err != nil && t.Access && errors.Is(err, errRefused) { // one broken server of the project does not stop the session
+			leftOut = append(leftOut, t.Name+": "+strings.TrimPrefix(err.Error(), "not allowed: "))
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if ok {
 			s.Target, s.ReadOnly = isTarget, isTarget && m == "ro" && mode != "ro"
+			s.ID, s.Access = t.ID, t.Access
 			out = append(out, s)
 		}
 	}
-	return out, nil
+	return out, leftOut, nil
 }
 
 // serverGrant is one server of serverGrants: the row of an HTTP server with the credential for the mode. ok is false for a row that is not an HTTP server and for a templated credential that
@@ -308,7 +342,7 @@ func serverGrant(ctx context.Context, q Querier, id int64, allowDanger bool, mod
 			return s, false, nil
 		}
 		if ref == nil {
-			return s, false, fmt.Errorf("%s has no token for the agent %s in project %q: provision the project again (Retry on its page, or ao memory seed)", s.Name, agent, project)
+			return s, false, &ready.ProblemError{Problem: ready.MemoryProblem(s.Name, *credPath, project, agent)}
 		}
 		rw = ref
 	}
@@ -377,11 +411,12 @@ func lookupRef(ctx context.Context, q Querier, col string, key any, project stri
 	var sr SecretRef
 	var p string
 	var connectorOnly bool
+	var session int64
 	live := ""
 	if col == "name" { // a name may be used again by a new row: the removed one is a tombstone, never the credential a run is given
 		live = " AND removed_at IS NULL"
 	}
-	if err := q.QueryRow(ctx, `SELECT name, bao_path, bao_field, connector_only, kind FROM ao.secret_refs WHERE `+col+`=$1`+live, key).Scan(&sr.Name, &p, &sr.Field, &connectorOnly, &sr.Kind); err != nil {
+	if err := q.QueryRow(ctx, `SELECT name, bao_path, bao_field, connector_only, kind, coalesce(session_chat,0) FROM ao.secret_refs WHERE `+col+`=$1`+live, key).Scan(&sr.Name, &p, &sr.Field, &connectorOnly, &sr.Kind, &session); err != nil {
 		return nil, err
 	}
 	var err error
@@ -389,7 +424,7 @@ func lookupRef(ctx context.Context, q Querier, col string, key any, project stri
 		return nil, err
 	}
 	// the one rule (pkg/domain/integrations CredentialAllowed): the Credentials page's pickers and every save call it too
-	c := integrations.Credential{Name: sr.Name, ConnectorOnly: connectorOnly, Vault: integrations.VaultRef{Mount: sr.Mount, Path: sr.Path, Field: sr.Field}}
+	c := integrations.Credential{Name: sr.Name, ConnectorOnly: connectorOnly, SessionChat: session, Vault: integrations.VaultRef{Mount: sr.Mount, Path: sr.Path, Field: sr.Field}}
 	if err := integrations.CredentialAllowed(c, project, forConnector); err != nil {
 		return nil, fmt.Errorf("%w: %v", errRefused, err)
 	}

@@ -40,7 +40,7 @@ func (r *rig) gateway() *gate {
 
 func (g *gate) act(action string, in map[string]any) error {
 	raw, _ := json.Marshal(in)
-	_, err := g.g.Do(g.r.ctx, g.do, action, raw)
+	_, err := g.g.Do(contract.WithOwnerAsked(g.r.ctx), g.do, action, raw) // these tests are the owner asking; what it may do by itself is pkg/engine's
 	return err
 }
 

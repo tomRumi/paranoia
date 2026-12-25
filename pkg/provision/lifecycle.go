@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"agent_orchestrator/pkg/chat"
 	"agent_orchestrator/pkg/memory"
 	"agent_orchestrator/pkg/store"
 )
@@ -34,7 +35,10 @@ type Purged struct {
 // busySQL counts what of project $1 is under way: a run starting or running, or a card the engine has claimed (a transition in flight may start a run). Archive and delete
 // wait for both.
 const busySQL = `SELECT (SELECT count(*) FROM ao.runs WHERE project_id=$1 AND status IN ('starting','running')),
-	(SELECT count(*) FROM ao.cards WHERE project_id=$1 AND coalesce(claimed_until,'-infinity') > now())`
+	(SELECT count(*) FROM ao.cards WHERE project_id=$1 AND coalesce(claimed_until,'-infinity') > now()),
+	(SELECT count(*) FROM ao.runs rr JOIN ao.runs c ON rr.run_key LIKE 'research:' || c.id || ':%' JOIN ao.chats ch ON ch.id=c.chat_id WHERE ch.project_id=$1 AND rr.status IN ('starting','running')),
+	(SELECT count(*) FROM ao.card_research q JOIN ao.cards k ON k.id=q.card_id WHERE k.project_id=$1 AND q.state IN ('asked','running'))
+	+ (SELECT count(*) FROM ao.runs rr JOIN ao.runs c ON rr.run_key LIKE 'research:' || c.id || ':c%' WHERE c.project_id=$1 AND rr.status IN ('starting','running'))`
 
 type projRow struct {
 	id       int64
@@ -57,12 +61,18 @@ func lockProject(ctx context.Context, tx pgx.Tx, slug string) (projRow, error) {
 }
 
 func notBusy(ctx context.Context, tx pgx.Tx, p projRow, slug, what string) error {
-	var runs, claimed int
-	if err := tx.QueryRow(ctx, busySQL, p.id).Scan(&runs, &claimed); err != nil {
+	var runs, claimed, research, cardResearch int
+	if err := tx.QueryRow(ctx, busySQL, p.id).Scan(&runs, &claimed, &research, &cardResearch); err != nil {
 		return err
 	}
 	if runs > 0 {
 		return store.ErrInput(fmt.Sprintf("%d run(s) of %s are live. Stop them on their cards, or wait until they end, then %s again.", runs, slug, what))
+	}
+	if research > 0 { // a research run belongs to no project, only to the session that asked
+		return store.ErrInput(fmt.Sprintf("Research of a session about %s is running. Press End research in that session, or wait until it ends, then %s again.", slug, what))
+	}
+	if cardResearch > 0 { // nothing on a card ends a research; it ends by itself
+		return store.ErrInput(fmt.Sprintf("Research of a card of %s is under way. Wait until it ends, then %s again.", slug, what))
 	}
 	if claimed > 0 {
 		return store.ErrInput(fmt.Sprintf("The engine is moving %d card(s) of %s right now. Wait a few seconds, then %s again.", claimed, slug, what))
@@ -103,6 +113,9 @@ func setArchived(ctx context.Context, db *pgxpool.Pool, slug string, by int64, o
 			return err
 		}
 		action, summary = "project.archived", "project "+slug+" archived: no new runs, nothing deleted"
+		if err := endSessions(ctx, tx, p.id, by); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ao.projects SET archived_at=CASE WHEN $2 THEN now() END WHERE id=$1`, p.id, on); err != nil {
 		return store.Words(err)
@@ -116,6 +129,56 @@ func setArchived(ctx context.Context, db *pgxpool.Pool, slug string, by int64, o
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// endSessions ends the chat sessions about the project (PAR-110): their access stops in this transaction, and the chats' timer calls the named end function, which destroys the logins typed for them.
+func endSessions(ctx context.Context, tx pgx.Tx, pid, by int64) error {
+	for _, q := range []string{
+		`UPDATE ao.proposals SET status='dropped', result='the project of the session was archived', decided_by=$2, decided_at=now() WHERE status='pending' AND chat_id IN (SELECT id FROM ao.chats WHERE project_id=$1 AND ended_at IS NULL)`,
+		`UPDATE ao.session_access SET state='ended', closed_at=now(), decided_by=coalesce(decided_by,$2) WHERE state IN ('requested','allowed') AND chat_id IN (SELECT id FROM ao.chats WHERE project_id=$1)`,
+		`UPDATE ao.chats SET ended_at=now(), ended_why='project', ended_by=$2, ending=ARRAY['session access'] WHERE project_id=$1 AND ended_at IS NULL`,
+	} {
+		if _, err := tx.Exec(ctx, q, pid, by); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `SELECT pg_notify('ao_broker','')`)
+	return err
+}
+
+// deleteRows deletes the project's row and all that hangs on it. What was said in its sessions and its cards' research goes first: the cascade leaves
+// the sessions' pictures and every research run behind.
+func deleteRows(ctx context.Context, tx pgx.Tx, pid int64) error {
+	if err := chat.ForgetCardResearch(ctx, tx, pid); err != nil {
+		return err
+	}
+	if err := forgetSessions(ctx, tx, pid); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM ao.projects WHERE id=$1`, pid); err != nil {
+		return store.Words(err)
+	}
+	return nil
+}
+
+// forgetSessions forgets and deletes the project's sessions.
+func forgetSessions(ctx context.Context, tx pgx.Tx, pid int64) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM ao.chats WHERE project_id=$1 ORDER BY id FOR UPDATE`, pid)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := chat.Forget(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	// now, while what the forgotten runs point at is still there: unsetting their chat_id later in the cascade rechecks every key of a row this transaction changed
+	_, err = tx.Exec(ctx, `DELETE FROM ao.chats WHERE project_id=$1`, pid)
+	return err
 }
 
 // closeAlerts closes the open alerts of the project and of its cards (alerts.project_id), so the phone is not tried for them again, with one history line that says how many.
@@ -206,8 +269,8 @@ func Delete(ctx context.Context, db *pgxpool.Pool, purge Purger, slug, confirm s
 	if err := closeAlerts(ctx, tx, p.id, slug, "deleted", by); err != nil { // what an earlier version's archive left open
 		return out, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM ao.projects WHERE id=$1`, p.id); err != nil {
-		return out, store.Words(err)
+	if err := deleteRows(ctx, tx, p.id); err != nil {
+		return out, err
 	}
 	summary := "project " + slug + " deleted: its cards, runs, workflow copy, environment and secret declarations; repository: " + orNone(out.Repo) +
 		"; memory: " + orNone(out.Memory) + "; vault: " + orNone(out.Vault)
@@ -247,6 +310,9 @@ func archiveForDelete(ctx context.Context, db *pgxpool.Pool, slug string, by int
 	}
 	if p.archived {
 		return p.id, nil
+	}
+	if err := endSessions(ctx, tx, p.id, by); err != nil {
+		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ao.projects SET archived_at=now() WHERE id=$1`, p.id); err != nil {
 		return 0, store.Words(err)

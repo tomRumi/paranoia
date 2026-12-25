@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,10 +24,10 @@ func (e environmentRepo) Get(ctx context.Context, name string) (environment.Curr
 	var c environment.Current
 	var tools, egress, secrets, slots []byte
 	err := e.q.QueryRow(ctx, `SELECT e.name, e.kind, coalesce(p.slug,''), coalesce(p.kind,''), ev.version, ev.image_ref, coalesce(ev.image_digest,''), coalesce(ev.tools,'[]'::jsonb),
-		ev.memory, ev.cpus::float8, ev.pids, ev.state_max_mb, ev.browser, ev.allow_dangerous, ev.note, ev.egress, ev.secrets, ev.mcp_server_ids, ev.slots, ev.skills
+		ev.memory, ev.cpus::float8, ev.pids, ev.state_max_mb, ev.browser, ev.allow_dangerous, ev.note, ev.egress, ev.secrets, ev.mcp_server_ids, ev.slots, ev.skills, ev.cache_folders, ev.cache_command
 		FROM ao.envs e JOIN ao.env_versions ev ON ev.id=e.current_version_id LEFT JOIN ao.projects p ON p.id=e.project_id WHERE e.name=$1`, name).
 		Scan(&c.Name, &c.Kind, &c.Project, &c.ProjectKind, &c.Version, &c.Image.Ref, &c.Image.Digest, &tools, &c.Limits.Memory, &c.Limits.CPUs, &c.Limits.Pids, &c.Limits.StateMB,
-			&c.Browser, &c.Dangerous, &c.Note, &egress, &secrets, &c.Extra, &slots, &c.Skills)
+			&c.Browser, &c.Dangerous, &c.Note, &egress, &secrets, &c.Extra, &slots, &c.Skills, &c.CacheFolders, &c.CacheCommand)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, contract.Refuse(404, "There is no environment %q with a saved version.", name)
 	}
@@ -43,7 +44,28 @@ func (e environmentRepo) Get(ctx context.Context, name string) (environment.Curr
 	if c.Slots, err = environment.ParseSlots(slots); err != nil {
 		return c, fmt.Errorf("environment %s v%d: %w", name, c.Version, err)
 	}
+	if len(c.CacheFolders) > 0 && c.Project != "" {
+		if c.Cache, err = e.cacheState(ctx, c.Project); err != nil {
+			return c, err
+		}
+	}
 	return c, nil
+}
+
+func (e environmentRepo) cacheState(ctx context.Context, project string) (s environment.CacheState, err error) {
+	var built *time.Time
+	err = e.q.QueryRow(ctx, `SELECT coalesce(r.commit_sha,''), r.ended_at, coalesce(r.bytes,0), coalesce(k.layers_bytes,0), coalesce(k.note,''), coalesce(CASE WHEN l.state='failed' THEN l.reason END,'')
+		FROM ao.projects p LEFT JOIN ao.build_cache k ON k.project_id=p.id
+		LEFT JOIN LATERAL (SELECT commit_sha, ended_at, bytes FROM ao.build_bases WHERE project_id=p.id AND state='ready' AND removed_at IS NULL ORDER BY id DESC LIMIT 1) r ON true
+		LEFT JOIN LATERAL (SELECT state, reason FROM ao.build_bases WHERE project_id=p.id AND state<>'filling' ORDER BY id DESC LIMIT 1) l ON true
+		WHERE p.slug=$1 AND p.archived_at IS NULL`, project).Scan(&s.Commit, &built, &s.Bytes, &s.LayersBytes, &s.Note, &s.Failed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s, nil
+	}
+	if built != nil {
+		s.BuiltAt = *built
+	}
+	return s, err
 }
 
 func (e environmentRepo) OfProject(ctx context.Context, slug string) (string, error) {
@@ -150,7 +172,8 @@ func envChangeOf(ch environment.Change) EnvChange {
 	}
 	browser := ch.Browser
 	out := EnvChange{Egress: egress, Secrets: files, MCP: nonNil(ch.Extra), Skills: nonNil(ch.Skills), Slots: slots, ReplaceSlots: true, Memory: &ch.Limits.Memory,
-		CPUs: &ch.Limits.CPUs, Pids: &ch.Limits.Pids, StateMB: &ch.Limits.StateMB, Dangerous: &ch.Dangerous, Note: ch.Note}
+		CPUs: &ch.Limits.CPUs, Pids: &ch.Limits.Pids, StateMB: &ch.Limits.StateMB, Dangerous: &ch.Dangerous, Note: ch.Note,
+		CacheFolders: nonNil(ch.CacheFolders), CacheCommand: &ch.CacheCommand}
 	if p := ch.Pin; p != nil {
 		out.Image, out.Digest = &p.Ref, &p.Digest
 		if len(p.Tools) > 0 {

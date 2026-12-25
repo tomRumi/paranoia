@@ -14,6 +14,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/graph"
+	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/progress"
 	"agent_orchestrator/pkg/ready"
@@ -90,17 +91,7 @@ func (e *eng) startRun(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *g
 		e.wait(tx, c, "waiting_infra", "Paused: no new agent starts until the switch is turned off", 30*time.Second)
 		return nil
 	}
-	// slots: counted under an advisory lock, read at each try (design 4.7)
-	if !naive.On("slotlock") { // A10: the slot count is read without the lock that serialises it
-		tx.X(`SELECT pg_advisory_xact_lock(727002)`)
-	}
-	var global, proj int
-	tx.Q1(`SELECT count(*) FILTER (WHERE slot_pool='agents'), count(*) FILTER (WHERE slot_pool='agents' AND project_id=$1) FROM ao.runs WHERE status IN ('starting','running')`, []any{c.Project}, &global, &proj)
-	e.hook(ctx, tx, "slots_counted", c)
-	maxG := setting(tx, "max_agents_global", 3)
-	ahead, own := aheadForSlot(tx, c)
-	if global+ahead >= maxG || proj+own >= c.MaxAgents {
-		e.wait(tx, c, "waiting_slot", slotWords(global, maxG, proj, c.MaxAgents), 30*time.Second)
+	if !e.slotFree(ctx, tx, c, pl.agent) {
 		return nil
 	}
 	// provenance: the current versions, resolved now, written once. What is missing blocks the card with words.
@@ -146,6 +137,9 @@ func (e *eng) startRun(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *g
 	if e.d.Ready != nil {
 		phase = "ready" // proven ready first, in a launch of its own (launchTick)
 	}
+	if err := hold.Probe(tx.ctx, tx, providerID, hold.Backoff(tx.ctx, tx), time.Now()); err != nil {
+		panic(err)
+	}
 	tx.X(`INSERT INTO ao.runs(run_key, kind, project_id, card_id, agent_id, node_id, stage_key, attempt, phase, status, mode,
 			agent_version_id, common_version_id, project_instr_ver_id, goals_version_id, workflow_version_id, env_version_id, image_digest, harness_version_id,
 			provider_id, model, effort, container_name, slot_pool)
@@ -160,6 +154,27 @@ func (e *eng) startRun(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *g
 	tx.X(`UPDATE ao.cards SET state='starting', state_detail=$2, waiting_since=NULL, due_at=now() WHERE id=$1`, c.ID, chip("Starting", pl.kind, pl.agent, n.Cfg.Name))
 	c.State = "starting"
 	return nil
+}
+
+// slotFree says whether a run of this agent may start now; else the card waits, for its provider or for a slot (design 4.7).
+func (e *eng) slotFree(ctx context.Context, tx Tx, c *card, agent string) bool {
+	// slots: counted under an advisory lock, read at each try (design 4.7)
+	if !naive.On("slotlock") { // A10: the slot count is read without the lock that serialises it
+		tx.X(`SELECT pg_advisory_xact_lock(727002)`)
+	}
+	if e.heldBack(tx, c, agent) { // under the same lock: of the cards waiting for a hold without a time, one goes first
+		return false
+	}
+	var global, proj int
+	tx.Q1(`SELECT count(*) FILTER (WHERE slot_pool='agents'), count(*) FILTER (WHERE slot_pool='agents' AND project_id=$1) FROM ao.runs WHERE status IN ('starting','running')`, []any{c.Project}, &global, &proj)
+	e.hook(ctx, tx, "slots_counted", c)
+	maxG := setting(tx, "max_agents_global", 3)
+	ahead, own := aheadForSlot(tx, c)
+	if global+ahead >= maxG || proj+own >= c.MaxAgents {
+		e.wait(tx, c, "waiting_slot", slotWords(global, maxG, proj, c.MaxAgents), 30*time.Second)
+		return false
+	}
+	return true
 }
 
 type liveRun struct {
@@ -258,7 +273,7 @@ type look struct {
 // applyOutcome does what classify decided, in the card's transaction: the run's ending through endRun, the block through block, the retry rule (design 4.5) once. at is the time of the look.
 func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liveRun, l look, asked error) error {
 	st := l.st
-	o := classify(seen{run: r, st: st, asked: asked, now: l.at, grace: e.cfg.StartGrace, node: n.Cfg.Name, question: e.hasOpenQuestion(tx, r, st, asked), tookBack: l.tookBack, hung: l.hung, hungTag: l.hungTag, refusal: e.configRefusal(tx, r, st, asked), slug: c.Slug})
+	o := classify(seen{run: r, st: st, asked: asked, now: l.at, grace: e.cfg.StartGrace, node: n.Cfg.Name, question: e.hasOpenQuestion(tx, r, st, asked), research: e.hasResearch(tx, r, st, asked), tookBack: l.tookBack, hung: l.hung, hungTag: l.hungTag, refusal: e.configRefusal(tx, r, st, asked), slug: c.Slug})
 	if o.end != nil {
 		var exited *contract.ContainerState
 		if o.exit {
@@ -275,6 +290,7 @@ func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liv
 			}
 		}
 	}
+	o.hold = e.holdAfter(tx, r, st, o, asked)
 	return e.follow(tx, c, g, n, r, o, asked)
 }
 
@@ -305,10 +321,17 @@ func (e *eng) follow(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liveRun, 
 		}
 		e.block(tx, c, o.tag, strings.Replace(o.why, "(no verdict).", "(no verdict), though it was asked once to submit one.", 1))
 	case thenWait:
+		if o.hold != nil {
+			now := time.Now()
+			e.wait(tx, c, "waiting_provider", o.hold.Words(now), holdLook(*o.hold, now))
+			return nil
+		}
 		back := time.Duration(setting(tx, "backoff_minutes", 5)) * time.Minute
 		e.wait(tx, c, "waiting_provider", strings.TrimSpace(fmt.Sprintf("Provider waiting: %s, retry at %s. %s", r.Provider, time.Now().Add(back).Format("15:04"), o.why)), back)
 	case thenPark:
 		e.park(tx, c, r)
+	case thenResearch:
+		e.parkResearch(tx, c, r)
 	case thenAdvance:
 		e.hist(tx, 0, "run", "run.finished", c, r.ID, fmt.Sprintf("%s finished: %s", r.Agent, o.verdict))
 		if r.Kind == "gate_review" {
@@ -351,10 +374,10 @@ func (e *eng) configRefusal(tx Tx, r *liveRun, st contract.ContainerState, asked
 	return &p
 }
 
-// hasOpenQuestion: a run that exited 0 may have ended its turn by asking the owner. The question is the Inbox row the broker wrote for this run (ask_owner writes that and nothing
+// hasOpenQuestion: a run that exited 0 (or whose result stands, mayHaveAsked) may have ended its turn by asking the owner. The question is the Inbox row the broker wrote for this run (ask_owner writes that and nothing
 // else); it is looked for only when the run ended well, which is the only time it matters.
 func (e *eng) hasOpenQuestion(tx Tx, r *liveRun, st contract.ContainerState, asked error) bool {
-	if asked != nil || !st.Exists || st.Status != "exited" || st.ExitCode != 0 {
+	if asked != nil || !st.Exists || st.Status != "exited" || !mayHaveAsked(st.ExitCode, st.Report) {
 		return false
 	}
 	var open bool

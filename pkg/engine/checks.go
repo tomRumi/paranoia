@@ -53,6 +53,8 @@ const (
 	lookRed       = "red"
 	lookConflict  = "conflict"
 	lookDiverged  = "diverged" // the branch moved both on the host and here
+	lookUnseen    = "unseen"   // the publish only: the head holds commits no review or test saw
+	lookEmpty     = "empty"    // the publish only: there is nothing to merge
 )
 
 type ciLook struct {
@@ -66,7 +68,9 @@ type ciLook struct {
 		URL   string `json:"url"`
 		Log   string `json:"log"`
 	}
-	files []string
+	files  []string
+	steps  []judgeStep
+	unseen []contract.Commit
 }
 
 // updateBranch is Branches.Update with its failures sorted: a nil look means it worked.
@@ -90,7 +94,8 @@ func silent(why string) *ciLook {
 }
 
 // lookCI is one look, outside any transaction. head is the one already pushed at this visit ("": bring the branch up to date first), so a moving main does not restart a running CI.
-func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string) (out ciLook) {
+// steps (the publish only) are what has judged the branch: a commit none of them saw ends the look before the merge request and its CI.
+func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string, steps []judgeStep) (out ciLook) {
 	var base string
 	defer func() { out.base = base }()
 	var st ciState
@@ -112,7 +117,7 @@ func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string) (ou
 			return *bad
 		}
 		if h == "" {
-			return ciLook{kind: lookOn}
+			return ciLook{kind: lookOn, ci: st}
 		}
 		head = h
 	}
@@ -120,6 +125,16 @@ func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string) (ou
 		l := silent(why)
 		l.head = head
 		return *l
+	}
+	if len(steps) > 0 {
+		unseen, err := e.unseenBy(ctx, slug, head, steps)
+		if err != nil {
+			l := silent("the branch's commits could not be read: " + err.Error()) // no head is kept: unjudged
+			return *l
+		}
+		if len(unseen) > 0 {
+			return ciLook{kind: lookUnseen, head: head, unseen: unseen, steps: steps}
+		}
 	}
 	if err := e.callConnector(ctx, slug, "mr_open", map[string]any{"card": cardKey, "title": cardKey + ": " + title}, nil); err != nil {
 		return fail("mr_open: " + err.Error())
@@ -129,7 +144,11 @@ func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string) (ou
 		return fail("ci_status: " + err.Error())
 	}
 	if st.SHA != head { // the request shows another commit: an older CI says nothing about this one
-		return ciLook{kind: lookWait, ci: st, words: fmt.Sprintf("Waiting for the checks of %.12s: the merge request %s does not show that commit yet", head, st.URL)}
+		l := ciLook{kind: lookWait, head: head, ci: st, words: fmt.Sprintf("Waiting for the checks of %.12s: the merge request %s does not show that commit yet", head, st.URL)}
+		if now, err := e.d.Branches.Head(ctx, slug, cardKey); err == nil && now != head {
+			l.head = "" // the branch moved on: the next look reads and judges it again
+		}
+		return l
 	}
 	l := ciLook{head: head, ci: st}
 	switch st.State {
@@ -189,7 +208,7 @@ func (e *eng) checksTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 			if !code {
 				return ciLook{kind: lookOn}, nil
 			}
-			return e.lookCI(ctx, slug, cardKey, title, head), nil
+			return e.lookCI(ctx, slug, cardKey, title, head, nil), nil
 		},
 		apply: func(x Tx, c *card, res any, err error) error {
 			if err != nil {
@@ -255,7 +274,7 @@ func (e *eng) ciEvidence(x Tx, c *card, title, body, url string, once bool) {
 func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string, l ciLook) error {
 	e.broughtUp(x, c, l.head, l.base)
 	keep := func() {
-		x.X(`UPDATE ao.effects SET output=coalesce(output,'{}')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": l.head}))
+		x.X(`UPDATE ao.effects SET output=(coalesce(output,'{}')-'unseen')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": l.head}))
 	}
 	var why, words string
 	switch l.kind {
@@ -279,6 +298,13 @@ func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string
 	case lookDiverged:
 		e.block(x, c, "INFRA", sentence(l.words)+". Settle it, then Re-run.")
 		e.wakeQueue(x, c)
+		return nil
+	case lookUnseen:
+		return e.sendBackUnseen(x, c, g, n, key, l)
+	case lookEmpty:
+		x.X(`UPDATE ao.effects SET status='failed', ended_at=now() WHERE key=$1`, key)
+		e.wakeQueue(x, c)
+		e.block(x, c, "INFRA", "The card's branch holds nothing beyond main, so there is nothing to publish. Nothing was merged. Move the card back if work is still missing.")
 		return nil
 	case lookConflict:
 		files := strings.Join(l.files, ", ")
@@ -315,17 +341,28 @@ func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string
 	return e.applyEdge(x, c, g, back, why)
 }
 
+// emptyLook is a publish that found nothing beyond main: a request that still shows a commit is looked at again, else there is nothing to publish.
+func emptyLook(l ciLook) ciLook {
+	if l.ci.SHA == "" {
+		return ciLook{kind: lookEmpty, base: l.base}
+	}
+	return ciLook{kind: lookWait, base: l.base, words: fmt.Sprintf("Waiting: the card's branch holds nothing beyond main, but the merge request %s still shows %.12s. Nothing was merged.", l.ci.URL, l.ci.SHA)}
+}
+
 // codePublish is one look of a code project's publish: the same update and CI as the checks node, then the merge, which the connector does only when the CI of the head is green. The
 // request merged already is asked first and merged without an update: the merge deletes the branch, and a push would make it again.
-func (e *eng) codePublish(ctx context.Context, slug, cardKey, title, head string) any {
-	l := e.lookCI(ctx, slug, cardKey, title, head)
+func (e *eng) codePublish(ctx context.Context, slug, cardKey, title, head string, steps []judgeStep) any {
+	l := e.lookCI(ctx, slug, cardKey, title, head, steps)
 	var m merging
 	var err error
 	switch l.kind {
 	case lookMerged:
 		err = e.callConnector(ctx, slug, "merge", map[string]any{"card": cardKey}, &m.Merge)
 	case lookOn, lookGreen:
-		m, err = e.mergeRequest(ctx, slug, cardKey, title)
+		if l.head == "" { // without a judged commit there is no merge
+			return emptyLook(l)
+		}
+		m, err = e.mergeRequest(ctx, slug, cardKey, title, l.head)
 	default:
 		return l
 	}
@@ -345,6 +382,6 @@ func (e *eng) codePublish(ctx context.Context, slug, cardKey, title, head string
 	case m.Merge.Result == "ci_not_green" && ci != nil && ci.State == "cancelled":
 		return ciLook{kind: lookCancelled, head: l.head, base: l.base, ci: *ci}
 	}
-	m.head, m.base = l.head, l.base
+	m.head, m.base, m.steps = l.head, l.base, steps
 	return m
 }

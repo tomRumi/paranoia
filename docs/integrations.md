@@ -15,6 +15,9 @@ Order for a new box: Credentials can come first or be made from each form ("New 
 
 1. Under **Installed modules you can add**, press **Add** on a module (Claude, OpenRouter, or `fake-provider` on a test install).
 2. Pick one of its ways to sign in, paste the key or token, and press **Save and check**. The value goes to the vault and is never shown again.
+   For the Claude subscription there is **Sign in with Claude** instead: a page with a link to Claude and a field for the code Claude shows you. Paranoia gets the token,
+   asks Claude one short question with it and saves it only when Claude answered. **Change the key** has the same button. Pasting a token made with `claude setup-token`
+   stays possible; that way only the form of the token is checked.
 3. On the provider's page, **Check now** asks the provider again; **Read the list from the provider** and **Add the ticked models** fill its models, or **Add model** adds one
    by its id. **Switch off** keeps the row and stops new runs from using it; **Remove** is refused while an agent uses it.
 

@@ -17,12 +17,29 @@ func cardActions(s Services) []Action {
 	const c = "cards"
 	const where = " Only a card waiting in a Backlog (not in a stage, not running, not blocked) and not in the system project; the card keys are the ones list_cards shows."
 	return []Action{
-		act(c+"_edit", c, "cards.EditBacklog", "Edit a Backlog card's title and its notes (the body). Both are replaced: send the notes you want kept (read them with get_card). The scope is not changed; the criteria have their own actions."+where,
-			`{"type":"object","properties":{"card":{"type":"string","description":"the card key, like PARA-3"},"title":{"type":"string","maxLength":200},"body":{"type":"string","description":"the card's notes, markdown"}},"required":["card","title","body"]}`,
-			func(in struct{ Card, Title, Body string }) (Target, runFn) {
+		act(c+"_edit", c, "cards.EditBacklog", "Edit a Backlog card's title, its notes (the body) and its tags. Send only what changes: a field left out stays as it is. What is sent replaces the old: send the notes you want kept (read them with get_card), and every tag the card is to have (an empty list takes all off). The scope is not changed; the criteria have their own actions."+where,
+			`{"type":"object","properties":{"card":{"type":"string","description":"the card key, like PARA-3"},"title":{"type":"string","maxLength":200},"body":{"type":"string","description":"the card's notes, markdown"},"tags":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":40},"description":"tag names, like UI or DB; a name the project does not have yet is made"}},"required":["card"]}`,
+			func(in struct {
+				Card        string
+				Title, Body *string
+				Tags        *[]string
+			}) (Target, runFn) {
 				return Target{Kind: KindCard, Name: in.Card}, func(ctx context.Context, by contract.ActorID) (Done, error) {
-					err := s.Cards.EditBacklog(ctx, in.Card, in.Title, in.Body, by)
-					return Done{Summary: "edited the title and notes of " + in.Card, Path: "/cards/" + in.Card}, err
+					var what []string
+					if in.Title != nil {
+						what = append(what, "title")
+					}
+					if in.Body != nil {
+						what = append(what, "notes")
+					}
+					if in.Tags != nil {
+						what = append(what, "tags")
+					}
+					if what == nil {
+						return Done{}, contract.Refuse(400, "nothing to edit: send title, body or tags")
+					}
+					err := s.Cards.EditBacklog(ctx, in.Card, in.Title, in.Body, in.Tags, by)
+					return Done{Summary: "edited the " + strings.Join(what, " and ") + " of " + in.Card, Path: "/cards/" + in.Card}, err
 				}
 			}),
 		act(c+"_add_criteria", c, "cards.AddBacklogCriteria", "Give a Backlog card acceptance criteria, in order, all or none. Each is one property that pass or fail can decide. A card with none cannot be started."+where,

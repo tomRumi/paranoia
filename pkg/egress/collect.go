@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"agent_orchestrator/pkg/cut"
 	"context"
 	"fmt"
 	"strings"
@@ -317,7 +318,7 @@ func maxT(a, b time.Time) time.Time {
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	if len(s) > 200 {
-		s = s[:200]
+		s = cut.At(s, 200)
 	}
 	return s
 }

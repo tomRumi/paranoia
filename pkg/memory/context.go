@@ -28,11 +28,8 @@ func RecallQuery(title, body string) string {
 // carries no angle-bracket tag: a provider answers 403 to them), and the marker of this block, opening or closing, is turned into words.
 var plain = strings.NewReplacer("<", "‹", ">", "›", "[/memory-context", "(/memory-context", "[memory-context", "(memory-context").Replace
 
-// keptLines are the real hits of an answer, cut to the budget, made plain and quoted one by one ("| "): no line of a note can be the block's own closing line or look like the brief's text.
+// keptLines are the real hits of an answer, all of them (Fit shortens the brief), made plain and quoted one by one ("| "): no line of a note can be the block's own closing line or look like the brief's text.
 func keptLines(answer string) []string {
-	if r := []rune(answer); len(r) > ContextBudget {
-		answer = string(r[:ContextBudget]) + "…"
-	}
 	var keep []string
 	for _, l := range strings.Split(answer, "\n") {
 		if strings.TrimSpace(l) != "" && !noiseLine.MatchString(l) {
@@ -52,6 +49,36 @@ func briefBlock(answer string) string {
 		return ""
 	}
 	return "[" + blockHead + "]\n" + strings.Join(keep, "\n") + "\n[/memory-context]"
+}
+
+// Fit shortens every block of a text Brief made to ContextBudget characters. A block that loses anything says so inside it, unquoted so no note can pretend to, and names where the whole is.
+func Fit(text, whole string) (string, bool) {
+	var out []string
+	used, in, cut, marked := 0, false, false, false
+	for _, l := range strings.Split(text, "\n") {
+		switch {
+		case l == "["+blockHead+"]":
+			used, in, marked = 0, true, false
+		case l == "[/memory-context]":
+			in = false
+		case in && used > ContextBudget:
+			if !marked { // the budget ended with the line before: what follows is left out, and says so
+				out = append(out, "(cut; whole text: "+whole+")")
+				cut, marked = true, true
+			}
+			continue
+		case in:
+			r := []rune(l)
+			room := ContextBudget - used + 2 // the quote mark "| " is not counted
+			used += len(r) - 1               // the line and its newline
+			if len(r) > room {
+				l = string(r[:max(room, 2)]) + "…\n(cut; whole text: " + whole + ")"
+				used, cut, marked = ContextBudget+1, true, true
+			}
+		}
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n"), cut
 }
 
 // Recalled is what one memory server answered at the start of a run: its text, or the reason it did not.

@@ -53,6 +53,12 @@
  <div class="form-check"><input class="form-check-input" type="checkbox" name="browser" id="browser"{{if $f.Env.Browser}} checked{{end}}{{if $ro}} disabled{{end}}><label class="form-check-label" for="browser">Browser environment (browser seccomp profile; readiness starts the browser)</label></div>
  <div class="form-check"><input class="form-check-input" type="checkbox" name="allow_dangerous" id="allow_dangerous"{{if $f.Env.Dangerous}} checked{{end}}{{if $ro}} disabled{{end}}><label class="form-check-label" for="allow_dangerous">Allow dangerous tools in read-write runs</label></div></div></div>{{end}}
 
+{{define "ebuildcache"}}{{$f := .F}}{{$ro := not .CanEdit}}<div class="card mb-3" id="env-build-cache"><div class="card-header">Build caches</div><div class="card-body d-flex flex-column gap-3">
+ <p class="small text-body-secondary m-0">One base per project that every run reads, so an agent does not build the whole project again. What a run writes stays in its own layer; no agent can change what another reads.</p>
+ <div><label class="form-label" for="cache_folders">Folders</label> {{template "ehelp" "One folder per line, below /state. Empty: no cache."}}<textarea class="form-control font-monospace" id="cache_folders" name="cache_folders" rows="2"{{if $ro}} readonly{{end}}>{{lines $f.Env.CacheFolders}}</textarea></div>
+ <div><label class="form-label" for="cache_command">Fill command</label> {{template "ehelp" "Paranoia runs it with main at /work and no secret, and keeps what it wrote into the folders."}}<textarea class="form-control font-monospace" id="cache_command" name="cache_command" rows="3"{{if $ro}} readonly{{end}}>{{$f.Env.CacheCommand}}</textarea></div>
+ {{if and $f.Env.Project $f.Env.CacheFolders}}<div id="env-cache-state">{{range cacheLines $f.Env.Cache}}<p class="small text-body-secondary text-break m-0">{{.}}</p>{{end}}</div>{{end}}</div></div>{{end}}
+
 {{define "esave"}}{{$f := .F}}<div class="mb-3"><label class="form-label" for="note">Note of this version</label><input class="form-control" id="note" name="note" type="text" value="{{$f.Env.Note}}"{{if not .CanEdit}} readonly{{end}}></div>
  {{if .CanEdit}}<div class="mb-3"><button class="btn btn-primary" id="save" name="action" value="save">Save as a new version</button></div>{{end}}{{end}}
 
@@ -65,7 +71,7 @@
 {{if eq .Tab.Name "container"}}{{template "ewords" .}}{{else}}<p class="text-body-secondary mb-3">{{.Tab.Intro}}</p>{{end}}
 {{if eq .Tab.Name "container"}}{{template "esummary" .}}{{end}}
 <form method="post" action="/projects/{{.F.Env.Project}}/{{.Tab.Name}}" id="env-form"><input type="hidden" name="base_version" value="{{.F.Env.Version}}">
-{{if eq .Tab.Name "container"}}{{template "eimage" .}}{{template "elimits" .}}{{template "etools" .}}{{template "eskills" .}}{{template "eharness" .}}
+{{if eq .Tab.Name "container"}}{{template "eimage" .}}{{template "elimits" .}}{{template "ebuildcache" .}}{{template "etools" .}}{{template "eskills" .}}{{template "eharness" .}}
 {{else if eq .Tab.Name "websites"}}{{template "ewebsites" .}}
 {{else}}{{template "esecrets" .}}{{end}}
 {{template "esave" .}}</form>
@@ -77,7 +83,7 @@
 {{template "ewords" .}}
 {{template "esummary" .}}
 <form method="post" action="{{.F.Home}}" id="env-form"><input type="hidden" name="base_version" value="{{.F.Env.Version}}">
-{{template "eimage" .}}{{template "ewebsites" .}}{{template "etools" .}}{{template "eskills" .}}{{template "esecrets" .}}{{template "elimits" .}}
+{{template "eimage" .}}{{template "ewebsites" .}}{{template "etools" .}}{{template "eskills" .}}{{template "esecrets" .}}{{template "elimits" .}}{{template "ebuildcache" .}}
 {{template "esave" .}}</form>
 {{template "eversions" .}}</div>{{end}}
 {{define "missing"}}<div data-page="env-missing"><div class="card"><div class="card-body"><p class="m-0" id="env-missing">{{.Message}}</p></div></div></div>{{end}}

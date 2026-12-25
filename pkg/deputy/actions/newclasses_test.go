@@ -35,7 +35,8 @@ func (f cd) BacklogProject(_ context.Context, key string) (string, error) {
 	}
 	return "", errors.New("No such card.")
 }
-func (f cd) EditBacklog(_ context.Context, _, _, _ string, by contract.ActorID) error {
+func (f cd) EditBacklog(_ context.Context, _ string, title, body *string, tags *[]string, by contract.ActorID) error {
+	f.r.edit = []any{title, body, tags}
 	return f.r.hit("cards.EditBacklog", int64(by))
 }
 func (f cd) SetPriorityBacklog(_ context.Context, _, _ string, by contract.ActorID) error {

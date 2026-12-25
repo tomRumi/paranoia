@@ -97,26 +97,7 @@ func (c *Chats) remove(ctx context.Context, chatID, by, expired int64) error {
 	if work {
 		return ErrBusy
 	}
-	// before the session's row (and with it the runs' chat_id) goes
-	rows, err := tx.Query(ctx, `SELECT id FROM (`+sessionRuns+`) s`, chatID)
-	if err != nil {
-		return err
-	}
-	runs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return err
-	}
-	// the mark first: the log collector reads it under this row lock, so no line is collected after the lines are deleted
-	if _, err := tx.Exec(ctx, `UPDATE ao.runs SET log_deleted_at=now(), result=NULL, recall_md=NULL, plan=NULL, received=NULL, grant_json=NULL, stop_reason=NULL,
-		reason=CASE WHEN status='ok' THEN NULL ELSE 'what it said was deleted with its session' END WHERE id=ANY($1)`, runs); err != nil {
-		return err
-	}
-	for _, q := range []string{`DELETE FROM ao.log_lines WHERE run_id=ANY($1)`, `DELETE FROM ao.tool_calls WHERE run_id=ANY($1)`} {
-		if _, err := tx.Exec(ctx, q, runs); err != nil {
-			return err
-		}
-	}
-	if err := dropPictures(ctx, tx, chatID); err != nil {
+	if err := Forget(ctx, tx, chatID); err != nil {
 		return err
 	}
 	if err := history(ctx, tx, chatID, by, "chat.deleted", "deleted with what was said in it"); err != nil {
@@ -129,6 +110,51 @@ func (c *Chats) remove(ctx context.Context, chatID, by, expired int64) error {
 		return err
 	}
 	return c.trashFiles(context.WithoutCancel(ctx))
+}
+
+// Forget removes what was said in a session, before its row goes: its runs' words, log and tool calls, its messages and pictures. A project's delete calls it too.
+func Forget(ctx context.Context, tx pgx.Tx, chatID int64) error {
+	// before the session's row (and with it the runs' chat_id) goes
+	rows, err := tx.Query(ctx, `SELECT id FROM (`+sessionRuns+`) s`, chatID)
+	if err != nil {
+		return err
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	if err := clearRuns(ctx, tx, runs, "what it said was deleted with its session"); err != nil {
+		return err
+	}
+	return dropPictures(ctx, tx, chatID)
+}
+
+// ForgetCardResearch removes what the research of a project's cards said, before the project's rows go: those runs are no run of the project, so its cascade leaves them.
+func ForgetCardResearch(ctx context.Context, tx pgx.Tx, projectID int64) error {
+	rows, err := tx.Query(ctx, `SELECT rr.id FROM ao.runs rr JOIN ao.runs c ON rr.run_key LIKE 'research:' || c.id || ':c%' WHERE c.project_id=$1`, projectID)
+	if err != nil {
+		return err
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	return clearRuns(ctx, tx, runs, "what it said was deleted with its project")
+}
+
+// clearRuns removes the words, log and tool calls of the runs; why becomes the reason of one that did not end ok.
+func clearRuns(ctx context.Context, tx pgx.Tx, runs []int64, why string) error {
+	// the mark first: the log collector reads it under this row lock, so no line is collected after the lines are deleted
+	if _, err := tx.Exec(ctx, `UPDATE ao.runs SET log_deleted_at=now(), result=NULL, recall_md=NULL, plan=NULL, received=NULL, grant_json=NULL, stop_reason=NULL,
+		reason=CASE WHEN status='ok' THEN NULL ELSE $2 END WHERE id=ANY($1)`, runs, why); err != nil {
+		return err
+	}
+	for _, q := range []string{`DELETE FROM ao.log_lines WHERE run_id=ANY($1)`, `DELETE FROM ao.tool_calls WHERE run_id=ANY($1)`} {
+		if _, err := tx.Exec(ctx, q, runs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dropPictures deletes the session's messages and then the stored pictures nothing else uses, and queues their files for the trash.

@@ -38,7 +38,7 @@ Paranoia came out of running agent teams with existing tools: Paperclip, Multica
 ### Gates in the engine, evidence in the database
 
 - **Problem:** agents that move their own cards and skip the reviewer.
-- **Chosen:** no agent has a tool that moves a card. The engine checks recorded evidence with a query before anybody decides.
+- **Chosen:** no agent at work on a card has a tool that moves it. The deputy-owner can move and re-run cards where the owner ticked it on the workflow (Who may move what), never past a gate that is not passed. The engine checks recorded evidence with a query before anybody decides.
 - **Considered:** rules in the prompt; a model that judges whether the evidence is good enough.
 - **Why:** a rule in a prompt holds until the agent forgets it, and a model as a judge can be talked round.
 - **Cost:** the check sees that evidence exists and where it comes from, not whether it is good. That stays with the reviewer and the owner.

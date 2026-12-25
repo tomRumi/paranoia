@@ -18,7 +18,7 @@ func forgejoMerged(t *testing.T, f *fakeForgejo, card string) map[string]any {
 			t.Fatalf("%s: %v", v.verb, err)
 		}
 	}
-	return map[string]any{"card": card}
+	return map[string]any{"card": card, "sha": f.branches["card/"+card]}
 }
 
 func TestForgejoMergeDeletesTheMergedBranch(t *testing.T) {
@@ -85,7 +85,7 @@ func githubMerged(t *testing.T, f *fakeGitHub, card string) map[string]any {
 			t.Fatalf("%s: %v", v.verb, err)
 		}
 	}
-	return map[string]any{"card": card}
+	return map[string]any{"card": card, "sha": f.branches["card/"+card]}
 }
 
 func TestGitHubMergeDeletesTheMergedBranch(t *testing.T) {
