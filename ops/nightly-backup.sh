@@ -33,7 +33,7 @@ exec 9>"$BASE/lock"; flock -n 9 || { echo "nightly-backup: another run holds $BA
 step=retention
 pg() { sudo -u postgres psql -p "$PG_PORT" -d "$1" -XAtqc "$2"; }
 keep() { # setting default
-  local v; v=$(pg "$DB" "SELECT value #>> '{}' FROM ao.settings WHERE key='$1'") || die "cannot read $1 from ao.settings"
+  local v; v=$(apg -X -c "SELECT value #>> '{}' FROM ao.settings WHERE key='$1'") || die "cannot read $1 from ao.settings"
   v=${v:-$2}; case $v in ''|*[!0-9]*|0) die "$1 must be a whole number of at least 1, got '$v'. Nothing was backed up or removed.";; esac
   echo "$v"
 }

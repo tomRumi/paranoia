@@ -11,6 +11,7 @@ type fakeCheck struct {
 	context, state string
 	run            int    // the Actions run the status links (the run number in its address)
 	creator        string // "": the Actions runner; else the account that posted it
+	description    string
 }
 
 // check records the status the runner posts for a run of the workflow: the run's own state is the status.
@@ -31,7 +32,7 @@ func (f *fakeForgejo) post(sha string, c fakeCheck) {
 func (f *fakeForgejo) combinedStatus(sha string) map[string]any {
 	out := []any{}
 	for _, c := range f.checks[sha] {
-		m := map[string]any{"context": c.context, "status": c.state, "creator": nil, "target_url": ""}
+		m := map[string]any{"context": c.context, "status": c.state, "creator": nil, "target_url": "", "description": c.description}
 		if c.run > 0 {
 			m["target_url"] = fmt.Sprintf("/o/r/actions/runs/%d/jobs/0", c.run)
 		}

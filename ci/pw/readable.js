@@ -1,5 +1,6 @@
 // ci/pw/readable.js : can the text of a page be read? One measure for every GUI check, as ci/pw/t_overflow.js is for width.
-// measure(rules) runs in the page and returns [{el, kind, text}], one entry per kind of element and fault:
+// look(page) judges a page once its fades are over (a button half way between two colours is not too faint) and is what every check calls; fades still running after WAIT ms are
+// said, and no colour is judged. measure(rules) runs in the page and returns [{el, kind, text}], one entry per kind of element and fault:
 //   size      text smaller than rules.min px (0.8125rem of a 16 px root)
 //   contrast  text whose colour is too close to what is behind it: WCAG 2.2 AA, 4.5 to 1, or 3 to 1 for large text (24 px, or bold from 18.66 px)
 // Not judged: text that is not shown, that is switched off (a disabled control), or that lies on a picture or a gradient (its background cannot be told from the styles).
@@ -29,5 +30,25 @@ const measure = rules => {
   }
   return out;
 };
+// runs in the page: true once no animation or transition that has an end is running, false after ms
+const WAIT = 5000;
+const faded = ms => new Promise(done => {
+  let late = false;
+  const timer = setTimeout(() => { late = true; done(false); }, ms);
+  const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  (async () => {
+    while (!late) {
+      await frames(); // a change just made has its transition only after a style pass
+      const going = document.getAnimations().filter(a => (a.playState === 'running' || a.pending) && a.effect && a.effect.getComputedTiming().endTime !== Infinity);
+      if (!going.length) { clearTimeout(timer); return done(true); }
+      await Promise.allSettled(going.map(a => a.finished));
+    }
+  })();
+});
+const look = async (page, rules = RULES, wait = WAIT) => {
+  const ended = await page.evaluate(faded, wait), found = await page.evaluate(measure, rules);
+  if (ended) return found;
+  return [{ el: 'page', kind: `the fades did not end within ${wait / 1000} s, colours not judged (a busy server can cause this)`, text: '' }, ...found.filter(f => !f.kind.startsWith('contrast'))];
+};
 const fmt = f => `${f.el}: ${f.kind} ("${f.text}")`;
-module.exports = { measure, fmt, RULES };
+module.exports = { measure, look, faded, fmt, RULES, WAIT };

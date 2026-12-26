@@ -38,6 +38,8 @@ type RunSpec struct {
 	Proxy                  string // http://egress:3128; empty = no proxy variables
 	Limits                 Limits
 	SeccompProfile         string       // only for a browser env (S8)
+	LookDir                string       // a run with no card: this host folder is /work, read-only whatever Mode says, in place of WorkDir's work
+	SelfDir                string       // Paranoia's own release, mounted read-only at /paranoia
 	SocketDir              string       // host directory of the run's broker socket, mounted at /run/factory
 	SecretsDir             string       // a tmpfs directory of tool credentials, mounted read-only at /run/secrets
 	Skills                 []SkillMount // the run's skills, one read-only mount each at /skills/<name> (design v3 M4 §6.1): exactly the plan's, nothing else of a source
@@ -60,7 +62,8 @@ var (
 )
 
 // PodmanArgs builds the argv (without the leading "podman") for `podman <sub> ...`, sub being "run -d" or "create". The flags are design 6.2's, from fl/envs.py:106-133 via
-// S3's podman_args.py. ro and rw differ in the mode variable and the /work flag only (S3 test 2).
+// S3's podman_args.py. ro and rw differ in the mode variable and the /work flag only (S3 test 2); both say
+// how /work is mounted (workMode), which is ro in any mode for a run with a LookDir.
 func PodmanArgs(sub []string, s RunSpec) ([]string, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -123,6 +126,11 @@ func (s RunSpec) validate() error {
 	}
 	if err := s.validateSkills(); err != nil {
 		return err
+	}
+	for _, p := range []string{s.LookDir, s.SelfDir} {
+		if p != "" && (!filepath.IsAbs(p) || strings.ContainsAny(p, ":,")) {
+			return fmt.Errorf("the source folder %q is not an absolute path a mount can carry", p)
+		}
 	}
 	return s.validateNetwork()
 }
@@ -191,6 +199,14 @@ func (s RunSpec) limitFlags() []string {
 	return a
 }
 
+// workMode is the run's mode as far as /work goes, the one value both FACTORY_MODE (which the harness's ready check holds the mount to) and the mount flag are made from.
+func (s RunSpec) workMode() string {
+	if s.LookDir != "" && s.Mode == "rw" {
+		return "ro"
+	}
+	return s.Mode
+}
+
 // envFlags: the proxy variables, the run's coordinates, fixed values, and the NAMES of secret variables (their values travel in the podman client's environment).
 func (s RunSpec) envFlags() []string {
 	var a []string
@@ -200,7 +216,7 @@ func (s RunSpec) envFlags() []string {
 		}
 		a = append(a, "-e", "NO_PROXY=127.0.0.1,localhost") // loopback: only sockfwd, inside this container
 	}
-	a = append(a, "-e", "FACTORY_PROJECT="+s.Project, "-e", "FACTORY_CARD="+s.Card, "-e", "FACTORY_AGENT="+s.Agent, "-e", "FACTORY_MODE="+s.Mode)
+	a = append(a, "-e", "FACTORY_PROJECT="+s.Project, "-e", "FACTORY_CARD="+s.Card, "-e", "FACTORY_AGENT="+s.Agent, "-e", "FACTORY_MODE="+s.workMode())
 	for _, kv := range s.Env {
 		a = append(a, "-e", kv)
 	}
@@ -210,28 +226,34 @@ func (s RunSpec) envFlags() []string {
 	return a
 }
 
-// mountFlags: /work is the only mount that differs between ro and rw; state and outbox are writable in both (design 6.4), everything else is read-only.
+// mountFlags: /work is the only mount that differs between ro and rw, and is read-only in either when it shows a project's code (LookDir); state and outbox are writable in both (design 6.4), everything else is read-only.
 func (s RunSpec) mountFlags() []string {
 	d := strings.TrimRight(s.Dir, "/")
 	w := strings.TrimRight(s.WorkDir, "/")
 	if w == "" {
 		w = d
 	}
-	workMode := "rw"
-	if (s.Mode == "ro" || s.Mode == "brainstorm") && !naive.On("romode") { // M2.1 rail: ro mounts /work writable
-		workMode = "ro"
+	work, flag := filepath.Join(w, "work"), "rw"
+	if s.LookDir != "" {
+		work = s.LookDir
+	}
+	if s.workMode() != "rw" && !naive.On("romode") { // M2.1 rail: ro mounts /work writable
+		flag = "ro"
 	}
 	state := filepath.Join(w, "state")
 	if s.ScratchVolume != "" { // a named volume, not a host path: nothing of the host's disk is at /state
 		state = s.ScratchVolume
 	}
 	a := []string{
-		"-v", filepath.Join(w, "work") + ":/work:" + workMode,
+		"-v", work + ":/work:" + flag,
 		"-v", state + ":/state:rw",
 		"-v", filepath.Join(d, "outbox") + ":/outbox:rw",
 		"-v", filepath.Join(d, "inbox") + ":/inbox:ro",
 		"-v", filepath.Join(d, "config") + ":/config:ro",
 		"-v", s.Harness + ":/opt/harness:ro"}
+	if s.SelfDir != "" {
+		a = append(a, "-v", s.SelfDir+":/paranoia:ro")
+	}
 	for _, m := range s.Skills {
 		a = append(a, "-v", m.HostDir+":/skills/"+m.Name+":ro")
 	}

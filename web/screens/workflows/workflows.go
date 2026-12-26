@@ -158,6 +158,7 @@ func (w *W) page(rw http.ResponseWriter, r *http.Request, u *core.User, status i
 		data[k] = v
 	}
 	data["CanEdit"], data["Saved"] = u.CanDecide(), r.URL.Query().Get("saved")
+	data["Unmarked"] = tab == "canvas" && x.Kind == "project" && x.G != nil && len(x.G.PerCardSteps()) == 0
 	crumbs := []core.Crumb{{Label: "Workflows", Href: "/workflows"}, {Label: x.Name}}
 	if x.Kind == "project" { // a project's own workflow belongs to its project page
 		crumbs = []core.Crumb{{Label: "Projects", Href: "/projects"}, {Label: x.Owner, Href: "/projects/" + x.Owner}, {Label: "Workflow"}}

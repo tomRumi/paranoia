@@ -15,7 +15,6 @@ ops/deploy.sh                         the deploy itself
 ops/install-console.sh                what the install prints (one URL), not a part of the box
 ops/install-keys.sh                   shows the vault keys once, at the install that made them
 ops/openbao/bootstrap.sh              makes a vault and never changes one (its header); the policies follow each release through the vault layout step, which deploy.sh runs
-ops/forgejo/bot.sh                    makes the code-host bot account and its token once; nothing in it changes with a release
 ops/forgejo/acceptance-fixture.sh     a test install only: the acceptance fixture repositories, made once on a fresh VM
 ci/acceptance/fixtures/skill-source   a test install only: the source of the acceptance skill repository (above)
 ci/fake/testmcp.py                    a test install only: production, the one box ops/autodeploy.sh deploys, never has test modules; a test install upgrades by install.sh

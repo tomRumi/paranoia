@@ -6,13 +6,11 @@ import (
 	"html/template"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"agent_orchestrator/pkg/blockfix"
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/evidence"
@@ -96,6 +94,7 @@ type fileVM struct {
 }
 
 type actVM struct {
+	rowLimit
 	ID                    int64
 	Kind, Who, Text, When string
 	Icon                  string
@@ -129,16 +128,17 @@ func (a *actVM) foldText() {
 }
 
 // activitySQL selects a card's history rows ($1 = the card) for the page and the live push alike; the caller adds the order (and a lower bound on h.id).
-const activitySQL = `SELECT h.id, h.kind, a.name, h.summary, h.at, h.action, coalesce(h.before->>'scope_md',''), a.kind='system' FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id WHERE h.card_id=$1 AND h.action NOT IN ('card.enter','run.reattach')`
+const activitySQL = `SELECT h.id, h.kind, a.name, h.summary, h.at, h.action, coalesce(h.before->>'scope_md',''), a.kind='system', coalesce(r.limit_hit::text,'') FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id LEFT JOIN ao.runs r ON r.id=h.run_id AND h.action='run.retry' WHERE h.card_id=$1 AND h.action NOT IN ('card.enter','run.reattach')`
 
 func scanActivity(rows pgx.Rows) (a actVM, at time.Time, action, prev string) {
-	rows.Scan(&a.ID, &a.Kind, &a.Who, &a.Text, &at, &action, &prev, &a.System)
+	rows.Scan(&a.ID, &a.Kind, &a.Who, &a.Text, &at, &action, &prev, &a.System, &a.limit)
 	return
 }
 
 // activityRow finishes a scanned history row: the one place the page and the live push give a row its times, its folded head and its scope text.
 func (w *W) activityRow(a actVM, at time.Time, action, prev string) actVM {
 	a.at, a.Last = at, w.clock(at)
+	a.readLimit()
 	a.foldText()
 	a.When, a.Icon = a.Last, actIcon(action)
 	a.Scope, a.PrevLines = scopeRow(action, prev)
@@ -147,7 +147,7 @@ func (w *W) activityRow(a actVM, at time.Time, action, prev string) actVM {
 
 // repeats tells whether b is the same system row as a: same writer, same words, neither written by a person.
 func (a actVM) repeats(b actVM) bool {
-	return a.System && b.System && a.Who == b.Who && a.Text == b.Text && a.Kind == b.Kind
+	return a.System && b.System && a.Who == b.Who && a.Text == b.Text && a.Kind == b.Kind && a.limit == b.limit
 }
 
 // collapseRepeats merges runs of identical system rows (same writer, same words) into the first row of the run, which then says how many it stands for and when the last one was. Nothing is
@@ -201,37 +201,40 @@ type cardPage struct {
 	Key, Title, Body, Scope, Slug, Workflow, Agent, StateDetail, Cmd, StageIcon, BlockedText string
 	StepHTML                                                                                 template.HTML // StepLine with the pull request address in it as a link (linkPull)
 	ImageNote                                                                                string        // a block on a missing program: the warning that a Re-run on the same image meets the same gap; "" once the image changed
-	FailHref, FixHref, FixText                                                               string        // the open failure item of a Blocked card; the page that fixes the block, when its finding named one
-	Criteria                                                                                 []critVM
-	Deleted                                                                                  []verVM // criteria deleted from the table, each by its last version
-	Placement, Attempts                                                                      int
-	Running, Blocked, Editing, CanRestore, RestoreOpen                                       bool
-	Unseen                                                                                   *unseenVM
-	Restore                                                                                  []restoreVM
-	StageOptions, Prios                                                                      []opt
-	Gates                                                                                    []gateVM
-	StepLine                                                                                 string
-	Waits                                                                                    []waitVM
-	Stepper                                                                                  []stepVM
-	Runs                                                                                     []runVM
-	OKRuns, BadRuns                                                                          int
-	Env                                                                                      *envVM
-	Research                                                                                 []researchVM
-	Files                                                                                    []fileVM
-	From                                                                                     *linkVM
-	Links                                                                                    []linkVM
-	Activity                                                                                 []actVM
-	LastHist                                                                                 int64
-	Refusal, Okmsg                                                                           string
-	AskReason                                                                                bool
-	Side, Main                                                                               template.HTML // other screens' sections (core.SlotCardSide, core.SlotCardMain)
-	InStage, Flow                                                                            string        // time in the current stage, and placed → Done (stagetime.go)
-	Stays                                                                                    []stayVM      // time in each stage the card went through, in the order it first got there
-	state, stage, node                                                                       string
-	cardID                                                                                   int64
+	blockLimit
+	FailHref, FixHref, FixText                         string // the open failure item of a Blocked card; the page that fixes the block, when its finding named one
+	Criteria                                           []critVM
+	Deleted                                            []verVM // criteria deleted from the table, each by its last version
+	Placement, Attempts                                int
+	Running, Blocked, Editing, CanRestore, RestoreOpen bool
+	Unseen                                             *unseenVM
+	Restore                                            []restoreVM
+	StageOptions, Prios                                []opt
+	Who                                                *whoVM // nil when the workflow decides no step per card
+	Gates                                              []gateVM
+	StepLine                                           string
+	Waits                                              []waitVM
+	Stepper                                            []stepVM
+	Runs                                               []runVM
+	OKRuns, BadRuns                                    int
+	Env                                                *envVM
+	Research                                           []researchVM
+	Files                                              []fileVM
+	From                                               *linkVM
+	Links                                              []linkVM
+	Activity                                           []actVM
+	LastHist                                           int64
+	Refusal, Okmsg                                     string
+	AskReason                                          bool
+	Side, Main                                         template.HTML // other screens' sections (core.SlotCardSide, core.SlotCardMain)
+	InStage, Flow                                      string        // time in the current stage, and placed → Done (stagetime.go)
+	Stays                                              []stayVM      // time in each stage the card went through, in the order it first got there
+	state, stage, node                                 string
+	cardID                                             int64
 	// Start (journey 4): a card in the Backlog that its viewer may move has a Start button, which moves it to StartTo (named StartName), the first working stage
-	CanStart           bool
-	StartTo, StartName string
+	CanStart                  bool
+	StartTo, StartName, After string // After: "after PAR-N", which holds the deputy-owner's own start (PAR-225)
+	closeVM
 	cardTagsVM
 }
 
@@ -304,10 +307,10 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	var blockedFrom *string
 	var gateSeq int
 	var cardID int64
-	var projectKind string // the evidence kind the project declares: which entries its gates ask (evidence.Asked)
-	err := w.DB.QueryRow(ctx, `SELECT c.id, c.title, c.body_md, coalesce(c.scope_md,''), p.slug, wf.name, c.state, c.state_detail, c.stage_key, coalesce(c.engine_node,''), c.priority, c.placement_seq, c.attempts, c.rounds, coalesce(c.workflow_version_id,0), coalesce(wf.current_version_id,0), c.wip_held, c.blocked_from_stage, c.gate_seq, coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(p.evidence->>'kind','')
+	var projectKind, list, choice string // the evidence kind the project declares: which entries its gates ask (evidence.Asked)
+	err := w.DB.QueryRow(ctx, `SELECT c.id, c.title, c.body_md, coalesce(c.scope_md,''), p.slug, wf.name, c.state, c.state_detail, c.stage_key, coalesce(c.engine_node,''), c.priority, c.placement_seq, c.attempts, c.rounds, coalesce(c.workflow_version_id,0), coalesce(wf.current_version_id,0), c.wip_held, c.blocked_from_stage, c.gate_seq, coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(p.evidence->>'kind',''), c.backlog_list, coalesce(c.step_choice::text,'')
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id JOIN ao.workflows wf ON wf.id=p.workflow_id WHERE p.prefix=$1 AND c.no=$2::int`, key[:strings.LastIndexByte(key, '-')], key[strings.LastIndexByte(key, '-')+1:]).
-		Scan(&cardID, &cp.Title, &cp.Body, &cp.Scope, &cp.Slug, &cp.Workflow, &state, &cp.StateDetail, &stage, &node, &prio, &cp.Placement, &cp.Attempts, &rounds, &wfv, &curWFV, &wipHeld, &blockedFrom, &gateSeq, &cp.FixHref, &cp.FixText, &projectKind) // FixHref: the page that fixes a block, when its finding named one (0736)
+		Scan(&cardID, &cp.Title, &cp.Body, &cp.Scope, &cp.Slug, &cp.Workflow, &state, &cp.StateDetail, &stage, &node, &prio, &cp.Placement, &cp.Attempts, &rounds, &wfv, &curWFV, &wipHeld, &blockedFrom, &gateSeq, &cp.FixHref, &cp.FixText, &projectKind, &list, &choice) // FixHref: the page that fixes a block, when its finding named one (0736)
 	if err != nil {
 		return nil, err
 	}
@@ -359,6 +362,9 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	if err != nil {
 		return nil, err
 	}
+	if g, err = w.cardWho(ctx, cp, u, vid, g, []byte(choice), state, list); err != nil {
+		return nil, err
+	}
 	total := 0
 	for _, v := range parseRounds(rounds) {
 		total += v
@@ -383,15 +389,16 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 			tag, _ := store.BlockedTag(ctx, w.DB, cardID)
 			cp.FixHref, cp.FixText = defaultFix(tag, cp.Slug, cp.StateDetail)
 		}
-		if blockfix.IsImageRecipe(cp.FixHref) {
-			cp.ImageNote = blockfix.SameImageNote(store.ImageChangedSinceCardRun(ctx, w.DB, cardID))
-		}
+		w.blockNotes(ctx, cp, cardID)
 	}
 	if u.CanDecide() && state != "starting" && state != "running" && state != "waiting_children" { // Restore is the owner's alone (design 13.4) and not while an agent works on the target
 		cp.Restore = w.restorePoints(r, cardID)
 		cp.CanRestore = len(cp.Restore) > 0
 	}
 	cp.stageViews(g, state, stage, blockedFrom, u.MoveRole() != "") // the stage select, the stepper and Start (card_stages.go)
+	if err := w.closeViews(r.Context(), u, cp, state, stage, list); err != nil {
+		return nil, err
+	}
 	cp.Unseen, cp.Prios = w.unseen(r, u, cardID), []opt{{"normal", "Normal", prio == "normal"}, {"high", "High", prio == "high"}, {"low", "Low", prio == "low"}}
 	// gates
 	for _, n := range g.Nodes {
@@ -482,15 +489,19 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	} else if err != pgx.ErrNoRows {
 		return nil, err
 	}
-	lrows, err := w.DB.Query(ctx, `SELECT p.prefix||'-'||l.no, l.title, l.stage_key, l.parent_card_id IS NOT NULL FROM ao.cards l JOIN ao.projects p ON p.id=l.project_id WHERE l.linked_from_card_id=$1 ORDER BY l.id`, cardID)
+	lrows, err := w.DB.Query(ctx, `SELECT p.prefix||'-'||l.no, l.title, l.stage_key, l.parent_card_id IS NOT NULL, l.backlog_list='closed' FROM ao.cards l JOIN ao.projects p ON p.id=l.project_id WHERE l.linked_from_card_id=$1 ORDER BY l.id`, cardID)
 	if err != nil {
 		return nil, err
 	}
 	for lrows.Next() {
 		var l linkVM
-		lrows.Scan(&l.Key, &l.Title, &l.Stage, &l.Subtask)
+		var closed bool
+		lrows.Scan(&l.Key, &l.Title, &l.Stage, &l.Subtask, &closed)
 		if si, ok := g.StageByKey(l.Stage); ok { // the linked card's stage by its name in this card's workflow (a linked card is in the same project)
 			l.Stage = si.Name
+		}
+		if closed {
+			l.Stage = "Closed"
 		}
 		cp.Links = append(cp.Links, l)
 	}
@@ -551,6 +562,7 @@ func (w *W) showCard(wr http.ResponseWriter, r *http.Request, u *core.User, cp *
 	q := r.URL.Query()
 	cp.RestoreOpen = cp.CanRestore && q.Get("restore") == "1"
 	cp.Editing = q.Get("edit") == "1"
+	cp.CloseOpen = cp.CanClose && q.Get("close") == "1"
 	cp.Main = w.Core.Sections(r.Context(), core.SlotCardMain, u, cp.Key)
 	crumbs := []core.Crumb{{Label: cp.Slug, Href: "/board/" + cp.Slug}, {Label: cp.Key + " " + cp.Title}}
 	if status == 0 {
@@ -731,43 +743,6 @@ func (w *W) cardPriority(wr http.ResponseWriter, r *http.Request, u *core.User) 
 	var err error = contract.Refuse(403, "you may not change cards")
 	if u.MoveRole() != "" {
 		err = w.Cards.SetPriority(r.Context(), key, r.PostForm.Get("priority"), contract.ActorID(u.ID))
-	}
-	w.afterAction(wr, r, u, key, err, "")
-}
-
-// cardCriteria is the owner's criteria table: one POST, the op field says which edit (add, edit, up, down, delete) or grade (pass, fail, clear).
-func (w *W) cardCriteria(wr http.ResponseWriter, r *http.Request, u *core.User) {
-	key := r.PathValue("key")
-	r.ParseForm()
-	var err error = contract.Refuse(403, "you may not change cards")
-	if u.MoveRole() != "" {
-		f, by, ctx := r.PostForm, contract.ActorID(u.ID), r.Context()
-		switch op := f.Get("op"); op {
-		case "add":
-			err = w.Cards.AddCriterion(ctx, key, f.Get("text"), by)
-		case "edit":
-			err = w.Cards.EditCriterion(ctx, key, f.Get("id"), f.Get("text"), by)
-		case "up", "down":
-			err = w.Cards.MoveCriterion(ctx, key, f.Get("id"), op, by)
-		case "delete":
-			err = w.Cards.DeleteCriterion(ctx, key, f.Get("id"), by)
-		case "restore":
-			v, perr := strconv.ParseInt(f.Get("version"), 10, 64)
-			if perr != nil {
-				err = store.ErrInput("Choose a version to restore.")
-			} else {
-				err = w.Cards.RestoreCriterion(ctx, key, v, by)
-			}
-		case "pass", "fail", "clear":
-			err = w.Cards.GradeCriterion(ctx, key, f.Get("id"), op, by)
-		default:
-			err = store.ErrInput("Choose add, edit, move, delete or a grade.")
-		}
-		if id, _, ok := w.cardRef(r, key); err == nil && ok && u.CanDecide() {
-			if node, place, hold := w.doneHold(r, id); hold { // the card waits for these grades in front of Done (fn-must M2): it looks again now, and is Done when every one has passed
-				_, err = w.apply(r, u, contract.Command{Kind: "approve", Card: id, Node: node, Placement: place, Round: -1}, "")
-			}
-		}
 	}
 	w.afterAction(wr, r, u, key, err, "")
 }

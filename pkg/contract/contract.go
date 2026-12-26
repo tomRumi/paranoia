@@ -128,7 +128,18 @@ type WakeSpec struct {
 	// ScratchVolume names the podman volume that is this run's /state in place of the host's workspace directory (slice 10: the researcher's scratch, one per deputy-owner chat). "": the host's.
 	ScratchVolume string
 	Notice        string // set by the launcher's Prepare: what the run must know of its /work; it is in Message already, and a chat shows it as its own line
+	Look          *Look  // the read-only source mounts, set by the launcher's Prepare; nil: none
 	Nudge         bool   // Message is the engine's own request for a result (the run ended its turn with none), not the owner's answer: it is told as it is, never as an answer
+}
+
+// Look is the read-only source a run is given. A card's run has at most Paranoia: its /work is its own clone and Work is "".
+type Look struct {
+	Work           string // host folder mounted read-only at /work
+	Project        string // the project whose code is in it; "" when it is empty
+	Words          string // what /work holds, or why it is empty, as the run is told it
+	Paranoia       string // host folder mounted read-only at /paranoia; "" none
+	ParanoiaCommit string
+	Changed        bool // Words or ParanoiaCommit differ from the turn before in this workspace
 }
 
 // Commit is one commit of a card's branch, as it is named to a person. Author and Subject are the commit's own words: data, never trusted.
@@ -161,6 +172,15 @@ type ContainerState struct {
 	Report    json.RawMessage // the harness's own result.json of an exited run: its stats and, for a stop at a cap, stop_reason and its final statement. Never a verdict: the verdict is Result. nil when it left none
 	Received  json.RawMessage // the harness's own /outbox/received.json of an exited run: what it was given, names only (design v3 M4 §6.3). nil when it left none
 	Result    json.RawMessage // the typed result of an exited run (its verdict and summary), nil when it has none. ONE place per launcher: the broker's record of submit_result (walled launcher), result.json (the slice-1 runner, which has no broker)
+	Limits    *LimitCounts    // the container's own limit counters as the harness wrote them when it ended (PAR-231); nil when it left none or nothing readable
+	LastCall  string          // the last tool call that had started, from the run's event log, read only for a run that ended badly; the agent's own text
+}
+
+// LimitCounts is /outbox/limits.json: processes refused at the limit (pids.events max), and memory.events oom and oom_kill. A counter that could not be read is nil.
+type LimitCounts struct {
+	PidsMax *int64 `json:"pids_max"`
+	OOM     *int64 `json:"oom"`
+	OOMKill *int64 `json:"oom_kill"`
 }
 
 // ContainerInfo is one entry of the launcher's inventory.

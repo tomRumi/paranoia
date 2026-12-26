@@ -20,6 +20,7 @@ import (
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/deputy/actions"
 	deputymoves "agent_orchestrator/pkg/deputy/moves"
+	"agent_orchestrator/pkg/deputy/notes"
 	deputyruns "agent_orchestrator/pkg/deputy/runs"
 	"agent_orchestrator/pkg/deputy/tools"
 	"agent_orchestrator/pkg/engine"
@@ -29,6 +30,7 @@ import (
 	"agent_orchestrator/pkg/ops"
 	"agent_orchestrator/pkg/provision"
 	"agent_orchestrator/pkg/redact"
+	"agent_orchestrator/pkg/runcheck"
 	"agent_orchestrator/pkg/schedule"
 	"agent_orchestrator/pkg/seed"
 	schsvc "agent_orchestrator/pkg/service/schedules"
@@ -61,7 +63,7 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 	ci := inst + "-chat"
 	w := newWalls(env.DB, env.RunDir, ci)
 	rd := newReadiness(env.DB, w, env.RunDir)
-	r := &pkgchat.Runner{DB: env.DB, L: w, RunDir: env.RunDir, Instance: ci, Redact: env.Redact, Ready: func(ctx context.Context, sp contract.WakeSpec) error {
+	r := &pkgchat.Runner{DB: env.DB, L: w, RunDir: env.RunDir, Instance: ci, Redact: env.Redact, Mask: tools.RedactPatterns, Ready: func(ctx context.Context, sp contract.WakeSpec) error {
 		rep, err := rd.Ready(ctx, sp)
 		if err != nil {
 			return err
@@ -76,11 +78,7 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 		return nil
 	}}
 	sctx, cancel := context.WithTimeout(appCtx, 2*time.Minute)
-	if n, err := r.Sweep(sctx); err != nil {
-		fmt.Fprintln(os.Stderr, "serve: chat sweep:", err)
-	} else if n > 0 {
-		fmt.Printf("serve: chat sweep: %d container(s) or run(s) of %s cleared\n", n, ci)
-	}
+	unswept := sweepNow(sctx, r.Sweep, ci)
 	w.SweepNetworks(sctx, 0, false)
 	if _, err := w.SweepSecrets(sctx, time.Minute, false); err != nil { // a minute, not 0: SecretsRoot is this user's for every instance, and another process's start writes its directory just before its container exists
 		fmt.Fprintln(os.Stderr, "serve: secrets sweep:", err)
@@ -96,6 +94,7 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 		fmt.Fprintln(os.Stderr, "serve: chat recover:", err)
 	}
 	startCardResearch(appCtx, sctx, research)
+	startRunChecks(appCtx, sctx, env)
 	sq := store.ScheduleQueue{DB: env.DB} // the deputy-owner's scheduled tasks (pkg/schedule): a run the last process left going is ended as interrupted before the loop starts
 	if n, err := sq.Recover(sctx); err != nil {
 		fmt.Fprintln(os.Stderr, "serve: schedules recover:", err)
@@ -121,13 +120,17 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 		return srv.Execute(ctx, p)
 	}
 	serveTools(appCtx, srv)
+	if unswept != nil { // no run is marked lost while its container may live: the sweep is finished when podman answers
+		go sweepLater(appCtx, time.Minute, r.Sweep, checks.Recover)
+	}
 	go checks.Watch(appCtx, 30*time.Second)
 	go func() { <-appCtx.Done(); checks.Stop() }()                                         // the follows of check runs in flight end with the app; Recover records them at the next start
 	go watchRuns(appCtx, env, alerts, checks, chats)                                       // the next card of the owner's order, the woken runs and the stops
 	loop := &schedule.Loop{Q: sq, F: chats, Alerts: alerts, Unattended: checks.Unattended} // a scheduled run is unattended: the same rule as a check
 	go loop.Watch(appCtx, 30*time.Second)
 	go func() { <-appCtx.Done(); loop.Wait() }() // a scheduled run in flight ends with the app; Recover at the next start marks it interrupted
-	go chats.Watch(appCtx, 10*time.Minute)       // the sessions' timer: idle ones end, old ended ones are deleted; after Recover, which ends what the last app left open
+	startMemoryNotes(appCtx, env, adm, checks, chats)
+	go chats.Watch(appCtx, 10*time.Minute) // the sessions' timer: idle ones end, old ended ones are deleted; after Recover, which ends what the last app left open
 	chat.Register(env, chat.Deps{Chats: chats, Checks: checks, Schedules: scheds, Proposals: props, Research: research})
 }
 
@@ -141,13 +144,38 @@ func watchRuns(ctx context.Context, env core.Env, alerts ops.Store, checks *depu
 	runner.Watch(ctx, 30*time.Second)
 }
 
-// projectNotes reads the verified notes of a project's memory, through the broker: the app holds no token.
-func projectNotes(adm broker.AdminClient) func(ctx context.Context, slug string) ([]memory.Note, error) {
-	return func(ctx context.Context, slug string) ([]memory.Note, error) {
-		ns, err := memory.ProjectNS(slug)
-		if err != nil {
-			return nil, err
-		}
+// startMemoryNotes decides the memory notes of held runs (pkg/deputy/notes): clef, then a run of the deputy-owner of their own; the clean-up of what the last process left comes first.
+func startMemoryNotes(appCtx context.Context, env core.Env, adm broker.AdminClient, checks *deputy.Checks, chats *pkgchat.Chats) {
+	l := memoryNotesLoop(env, adm, checks, chats)
+	ctx, cancel := context.WithTimeout(appCtx, 30*time.Second)
+	defer cancel()
+	if err := l.Recover(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "serve: memory notes recover:", err)
+	}
+	go l.Watch(appCtx, 10*time.Second)
+}
+
+func memoryNotesLoop(env core.Env, adm broker.AdminClient, checks *deputy.Checks, chats *pkgchat.Chats) *notes.Loop {
+	return &notes.Loop{DB: env.DB, Screen: adm.Screen, Notes: allNotes(adm), Send: adm.RunProposal, Unattended: checks.Unattended, Pause: 5 * time.Minute,
+		Fire: func(ctx context.Context, chat, by int64, key, text string) error {
+			_, err := chats.Fire(ctx, chat, by, key, text)
+			return err
+		}}
+}
+
+// allNotes lists every note of a memory namespace, of every status and all pages, through the broker.
+func allNotes(adm broker.AdminClient) func(ctx context.Context, ns string) ([]memory.Note, error) {
+	return func(ctx context.Context, ns string) ([]memory.Note, error) {
+		l, err := memory.ListAll(func(tool string, args map[string]any) (string, error) {
+			return adm.MemoryCall(ctx, ns, memory.Admin, tool, args)
+		}, ns, "")
+		return l.Notes, err
+	}
+}
+
+// activeNotes lists the active notes of a memory namespace, through the broker: the app holds no token.
+func activeNotes(adm broker.AdminClient) func(ctx context.Context, ns string) ([]memory.Note, error) {
+	return func(ctx context.Context, ns string) ([]memory.Note, error) {
 		out, err := adm.MemoryCall(ctx, ns, memory.Admin, "list_memory", map[string]any{"project": ns, "status": "active", "limit": memory.ListMax})
 		if err != nil {
 			return nil, err
@@ -158,12 +186,68 @@ func projectNotes(adm broker.AdminClient) func(ctx context.Context, slug string)
 	}
 }
 
+// projectNotes reads the verified notes of a project's memory.
+func projectNotes(adm broker.AdminClient) func(ctx context.Context, slug string) ([]memory.Note, error) {
+	list := activeNotes(adm)
+	return func(ctx context.Context, slug string) ([]memory.Note, error) {
+		ns, err := memory.ProjectNS(slug)
+		if err != nil {
+			return nil, err
+		}
+		return list(ctx, ns)
+	}
+}
+
 // startCardResearch closes the cards' research the last process left open, then watches for what a card's agent asks.
 func startCardResearch(appCtx, sctx context.Context, research *pkgchat.Research) {
 	if err := research.RecoverCards(sctx); err != nil {
 		fmt.Fprintln(os.Stderr, "serve: card research recover:", err)
 	}
 	go research.WatchCards(appCtx, 5*time.Second)
+}
+
+// startRunChecks closes the commands of run_check the last process left open, then runs what the cards' runs ask for (pkg/runcheck).
+func startRunChecks(appCtx, sctx context.Context, env core.Env) {
+	opener := &broker.Opener{Pool: env.DB, Admin: envOr("AO_ADMIN_SOCK", "/srv/ao_app/run/admin/broker.sock")}
+	r := &runcheck.Runner{DB: env.DB, Podman: os.Getenv("PODMAN"), Redact: opener.Redact}
+	if err := r.Recover(sctx); err != nil {
+		fmt.Fprintln(os.Stderr, "serve: run checks recover:", err)
+	}
+	go r.Watch(appCtx, 5*time.Second)
+}
+
+// sweepNow clears what the last process left, and says so.
+func sweepNow(ctx context.Context, sweep func(context.Context) (int, error), instance string) error {
+	n, err := sweep(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "serve: chat sweep, tried again every minute:", err)
+	} else if n > 0 {
+		fmt.Printf("serve: chat sweep: %d container(s) or run(s) of %s cleared\n", n, instance)
+	}
+	return err
+}
+
+// sweepLater calls sweep every interval until it succeeds or ctx ends; then recover finishes the checks whose runs it ended.
+func sweepLater(ctx context.Context, interval time.Duration, sweep, recoverChecks func(context.Context) (int, error)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+		c, done := context.WithTimeout(ctx, 2*time.Minute)
+		n, err := sweep(c)
+		if err == nil {
+			fmt.Printf("serve: chat sweep finished: %d run(s) cleared\n", n)
+			if _, err = recoverChecks(c); err != nil {
+				fmt.Fprintln(os.Stderr, "serve: deputy checks recover:", err)
+			}
+			done()
+			return
+		}
+		done()
+		fmt.Fprintln(os.Stderr, "serve: chat sweep:", err)
+	}
 }
 
 // deputyGateway is the deputy-owner's one gateway onto the owner's services (pkg/deputy/actions): the registry over svcs, the class switches read from ao.settings at every call through

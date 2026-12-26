@@ -43,6 +43,14 @@ Paranoia came out of running agent teams with existing tools: Paperclip, Multica
 - **Why:** a rule in a prompt holds until the agent forgets it, and a model as a judge can be talked round.
 - **Cost:** the check sees that evidence exists and where it comes from, not whether it is good. That stays with the reviewer and the owner.
 
+### Paranoia runs the check itself
+
+- **Problem:** the proof that a reviewer had looked was read from the run log, which the run's own container writes: two lines added by hand passed a gate.
+- **Chosen:** a factory tool, `run_check`. The app runs the named command in the run's container and keeps the exit code.
+- **Considered:** a separate user for the harness (the vendor's tool starts the agent's shell as its own user); a fresh container per check (costs a start and a copy each time); reading the log more strictly (still the agent's file).
+- **Why:** an exit code read outside the container cannot be written from inside it.
+- **Cost:** a check is one more tool call. It shows that a command ran and how it ended, not that the command was a good one.
+
 ## Technology
 
 ### Go

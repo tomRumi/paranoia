@@ -6,17 +6,16 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,8 +155,8 @@ type def struct {
 var defs = map[string]def{
 	"site_status": {"Say how a site or host is connected: connected, not connected, connected to another project, on the never list, or failing its check, with the pages to open. Use it before asking the owner to connect or allow something. Never returns a login.",
 		`{"type":"object","properties":{"host":{"type":"string","maxLength":260}},"required":["host"]}`, (*Server).siteStatus},
-	"list_cards": {"List the cards of the board: key, title, tags, stage, state and why, and the deputy-owner check of a Done card. Filter by project slug, by stage key, or both.",
-		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"stage":{"type":"string","maxLength":60}}}`, (*Server).listCards},
+	"list_cards": {"List the cards of the board: key, title, tags, stage, state and why, and the deputy-owner check of a Done card. Filter by project slug, by stage key, or both. Closed cards are left out; closed true lists only them.",
+		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"stage":{"type":"string","maxLength":60},"closed":{"type":"boolean"}}}`, (*Server).listCards},
 	"get_card": {"Read one card: its body, scope and tags, stage and state, its evidence (what the product and the agents recorded), its runs, its history, and its deputy-owner check.",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40}},"required":["card"]}`, (*Server).getCard},
 	"get_change": {"Read one part of a card's published change (the whole diff, when get_card shows it cut). get_card's ChangeNote says how many parts there are; a done check's pass needs every part read.",
@@ -219,7 +218,7 @@ func (s *Server) Call(ctx context.Context, runID int64, name string, args string
 		}
 	}
 	by, err := who(ctx, runID)
-	if err != nil {
+	if err = cmp.Or(err, onlyDecides(by, name)); err != nil {
 		return "", err
 	}
 	if by.Project != 0 {
@@ -325,42 +324,6 @@ func (s *Server) readJournal(ctx context.Context, by deputy.Caller, args json.Ra
 	return string(out), nil
 }
 
-// JournalPatterns are the secret shapes read_journal masks besides the values pkg/redact knows: a journal holds secrets of no run (a vault token, a key in an error), so their values are
-// unknown and only their shape can be matched. They hold every shape of ci/canary-patterns.txt (TestJournalPatternsCoverTheCanaries), bearer and basic credentials, and key=value pairs.
-//
-//go:embed journal-patterns.canary
-var journalPatterns string
-
-// The shapes are in journal-patterns.canary, one per line: a secret's shape is what ci/gates/canary.sh looks for, and *.canary is the file kind it leaves out on purpose.
-var JournalPatterns = func() (out []string) {
-	for _, l := range strings.Split(journalPatterns, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			out = append(out, l)
-		}
-	}
-	return
-}()
-
-var journalRes = func() []*regexp.Regexp {
-	var out []*regexp.Regexp
-	for _, p := range JournalPatterns {
-		out = append(out, regexp.MustCompile(p))
-	}
-	return out
-}()
-
-// RedactPatterns masks every JournalPatterns match; a key=value pair keeps its key.
-func RedactPatterns(b []byte) []byte {
-	for i, re := range journalRes {
-		if i == len(journalRes)-1 {
-			b = re.ReplaceAll(b, []byte("${1}${2}"+redact.Mask))
-			continue
-		}
-		b = re.ReplaceAll(b, []byte(redact.Mask))
-	}
-	return b
-}
-
 func (s *Server) actor(ctx context.Context) (contract.ActorID, error) {
 	if s.ActorID != nil {
 		return s.ActorID(ctx)
@@ -373,14 +336,17 @@ func (s *Server) actor(ctx context.Context) (contract.ActorID, error) {
 }
 
 func (s *Server) listCards(ctx context.Context, by deputy.Caller, args json.RawMessage) (string, error) {
-	var in struct{ Project, Stage string }
+	var in struct {
+		Project, Stage string
+		Closed         bool
+	}
 	if err := decode(args, &in); err != nil {
 		return "", err
 	}
 	rows, err := s.DB.Query(ctx, `SELECT p.prefix||'-'||c.no, p.slug, c.title, c.stage_key, c.state, c.state_detail, coalesce(d.verdict, CASE WHEN d.claim IS NOT NULL THEN 'pending' WHEN d.id IS NOT NULL THEN 'checking' END, ''),
 		ARRAY(SELECT t.name FROM ao.card_tags ct JOIN ao.tags t ON t.id=ct.tag_id WHERE ct.card_id=c.id ORDER BY lower(t.name))
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id LEFT JOIN ao.deputy_check_latest d ON d.card_id=c.id AND d.placement=c.placement_seq
-		WHERE p.archived_at IS NULL AND ($1='' OR p.slug=$1) AND ($2='' OR c.stage_key=$2) ORDER BY p.slug, c.no DESC LIMIT 200`, in.Project, in.Stage)
+		WHERE p.archived_at IS NULL AND ($1='' OR p.slug=$1) AND ($2='' OR c.stage_key=$2) AND (c.backlog_list='closed')=$3 ORDER BY p.slug, c.no DESC LIMIT 200`, in.Project, in.Stage, in.Closed)
 	if err != nil {
 		return "", err
 	}
@@ -418,9 +384,11 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 	var c struct {
 		Key, Project, Title, Body, Scope, Stage, State, Why string
 		Placement                                           int
+		Closed                                              string `json:",omitempty"` // a closed card: why, by whom
 		Tags                                                []string
-		Change                                              string `json:",omitempty"` // the product's record of the card's changed files, as published (evidence.PublishedChange); empty with ChangeNote when none landed
-		ChangeNote                                          string `json:",omitempty"` // why Change is empty or cut
+		After                                               []string `json:",omitempty"` // the cards it comes after that are not Done (PAR-225)
+		Change                                              string   `json:",omitempty"` // the product's record of the card's changed files, as published (evidence.PublishedChange); empty with ChangeNote when none landed
+		ChangeNote                                          string   `json:",omitempty"` // why Change is empty or cut
 		Criteria                                            []criterion
 		Evidence                                            []ev
 		Runs                                                []run
@@ -435,7 +403,12 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 	} else if err != nil {
 		return "", err
 	}
-	if c.Criteria, err = s.criteriaOf(ctx, id); err != nil {
+	waits, err := store.Waits(ctx, s.DB, 0, id)
+	if err != nil {
+		return "", err
+	}
+	c.After = waits[id]
+	if c.Criteria, c.Closed, err = s.criteriaAndClosed(ctx, id, c.Key); err != nil {
 		return "", err
 	}
 	rows, err := s.DB.Query(ctx, `SELECT e.kind, e.title, CASE WHEN length(coalesce(e.body,''))>4000 THEN left(coalesce(e.body,''),4000)||' ... (cut; '||length(coalesce(e.body,''))||' characters in all)' ELSE coalesce(e.body,'') END, coalesce(e.url,''), a.name, to_char(e.created_at,'YYYY-MM-DD HH24:MI') FROM ao.evidence e JOIN ao.actors a ON a.id=e.created_by
@@ -473,15 +446,7 @@ func (s *Server) getCard(ctx context.Context, by deputy.Caller, args json.RawMes
 		c.History = append(c.History, h)
 	}
 	rows.Close()
-	var verdict, claim *string
-	var summary, evidence string
-	var runID *int64
-	var attempt int
-	var fromChat bool
-	if s.DB.QueryRow(ctx, `SELECT verdict, claim, summary, evidence, run_id, attempt, from_chat FROM ao.deputy_check_latest WHERE card_id=$1 AND placement=$2`, id, c.Placement).
-		Scan(&verdict, &claim, &summary, &evidence, &runID, &attempt, &fromChat) == nil {
-		c.Check = map[string]any{"verdict": verdict, "claim": claim, "summary": summary, "evidence": evidence, "run": runID, "attempt": attempt, "from_chat": fromChat}
-	}
+	c.Check = s.checkOf(ctx, id, c.Placement)
 	return asJSON(c)
 }
 

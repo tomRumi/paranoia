@@ -419,12 +419,14 @@ func (w *World) Advance(d time.Duration) {
 	w.Clock += d
 }
 
-// Settle drains, and while a short timer is pending (a retry pause, a lease of a failed attempt, up to 15 s away) lets that time pass and drains again.
+// Settle drains, and while a short timer is pending (a retry pause up to 15 s away, or the hold of an attempt that failed or died: at most that of an outside call, two bounds and a pause) lets
+// that time pass and drains again.
 func (w *World) Settle() {
 	w.T.Helper()
 	for i := 0; i < 40; i++ {
 		w.Drain()
-		pending := w.Int(`SELECT count(*) FROM ao.cards WHERE (state='ready' AND due_at > now() AND due_at < now() + interval '15 seconds') OR (claimed_until > now() AND claimed_until < now() + interval '15 seconds')`)
+		pending := w.Int(`SELECT count(*) FROM ao.cards WHERE (state='ready' AND due_at > now() AND due_at < now() + interval '15 seconds') OR (claimed_until > now() AND claimed_until < now() + $1 * interval '1 second')`,
+			int((2*w.Cfg.TxTimeout+15*time.Second)/time.Second))
 		if pending == 0 {
 			if w.CheckEvery {
 				w.RequireHealthy("after settle")
@@ -503,8 +505,7 @@ const (
 	EvReport     = "report"
 	EvScreenshot = "screenshot"
 	EvDiff       = "diff"
-	EvArtifact   = "artifact" // an artifact the reviewer produced (the 'ran the checks itself' evidence of the build gate)
-	EvStep       = "step"     // an own look of the run (a command that ended ok, or a read under /work that ended ok: evidence.OwnLook): the reviewer's look at a project that has no tool server
+	EvStep       = "step" // a command Paranoia ran for the run that ended with exit code 0 (evidence.Looked): the build gate's "ran the checks itself", and the look at a project with no tool server
 )
 
 // GiveEvidence writes the rows of one evidence item for the card, as the broker and the importer do: every row belongs to the run that produced it, which here is the card's
@@ -535,14 +536,8 @@ func (w *World) GiveEvidence(card int64, item string) {
 	case EvToolCall:
 		w.X(`INSERT INTO ao.tool_calls(run_id,server,tool,class,allowed,status) VALUES ($1,'target','read_page','read',true,'ok')`, run)
 	case EvStep:
-		// what a real reviewer's run records: a command that ended ok (the harness writes the call, then its result)
-		w.X(`INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,$2,'tool','Bash {"command":"git diff origin/main"}'), ($1,$3,'tool','result ok')`, run, w.seq*2, w.seq*2+1)
-	case EvArtifact:
-		var aid int64
-		if err := w.Pool.QueryRow(w.Ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES ($1,'check.txt','text/plain',4) RETURNING id`, fmt.Sprintf("%064d", w.seq)).Scan(&aid); err != nil {
-			w.T.Fatal(err)
-		}
-		w.X(`INSERT INTO ao.evidence(card_id,run_id,kind,title,artifact_id,created_by) VALUES ($1,$2,'reviewer_check','checks',$3,$4)`, card, run, aid, w.Owner)
+		// what run_check records when the command ends
+		w.X(`INSERT INTO ao.run_checks(run_id,card_id,command,state,exit_code,closed_at) VALUES ($1,$2,'git diff origin/main','done',0,now())`, run, card)
 	}
 }
 

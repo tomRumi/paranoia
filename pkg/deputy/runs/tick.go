@@ -98,12 +98,11 @@ func (r *Runs) project(ctx context.Context, id int64) error {
 				return err
 			}
 		}
-		_, held := s.Held()
-		if !s.Running() || s.Paused || s.Stopped != "" || held || s.Free <= 0 || started >= len(s.Order) {
+		if !s.Running() || s.Paused || s.Stopped != "" || s.Free <= 0 || started >= len(s.Order) {
 			return nil
 		}
 		next, ok := s.Next()
-		if !ok || next.Asking {
+		if !ok {
 			return nil
 		}
 		if ok, err := r.start(ctx, s, next); err != nil || !ok {
@@ -155,7 +154,7 @@ func (r *Runs) stop(ctx context.Context, project int64, why string) error {
 	return err
 }
 
-// alerts holds the phone to what stands: one key per stop that needs Resume and one per thing that waits for the owner. A key that no longer stands is resolved.
+// alerts holds the phone to what stands: one key per stop that needs Resume, one per thing that waits for the owner and one per wait that cannot end. A key that no longer stands is resolved.
 func (r *Runs) alerts(ctx context.Context, s State) error {
 	want := map[string]string{}
 	if s.Running() {
@@ -167,7 +166,12 @@ func (r *Runs) alerts(ctx context.Context, s State) error {
 				want[alertKey(s.Project, a.Ref)] = fmt.Sprintf("The deputy-owner left %s to you in %s: it is still blocked after your answer. Move or re-run it on the card page.", a.Card, s.Slug)
 				continue
 			}
-			want[alertKey(s.Project, a.Ref)] = fmt.Sprintf("The deputy-owner waits for you in %s: %s. Answer it in the Inbox.", s.Slug, a.Says())
+			want[alertKey(s.Project, a.Ref)] = fmt.Sprintf("The deputy-owner needs your answer in %s: %s. Answer it in the Inbox.", s.Slug, a.Says())
+		}
+	}
+	if s.Live {
+		if err := r.endless(ctx, s, want); err != nil {
+			return err
 		}
 	}
 	rows, err := r.DB.Query(ctx, `SELECT key FROM ao.alerts WHERE resolved_at IS NULL AND cause=$1 AND starts_with(key, $2)`, Cause, alertKey(s.Project, ""))
@@ -211,7 +215,7 @@ func (r *Runs) start(ctx context.Context, s State, c Card) (bool, error) {
 		return false, rerr
 	}
 	next, ok := now.Next()
-	if !ok || next.ID != c.ID || next.Asking || now.Free <= 0 || now.Paused || !now.Running() {
+	if !ok || next.ID != c.ID || now.Free <= 0 || now.Paused || !now.Running() {
 		return false, nil
 	}
 	why := c.Key + " could not be started: " + strings.TrimSuffix(ref.Error(), ".")

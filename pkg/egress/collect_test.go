@@ -297,3 +297,22 @@ func TestARecreatedProxyLeavesAGap(t *testing.T) {
 		t.Fatalf("the cursor names container %q after the gap", id)
 	}
 }
+
+// A run whose session was deleted keeps its counts, and no refused address is written for it again.
+func TestNoRefusalIsKeptForADeletedRun(t *testing.T) {
+	ctx, pool := db(t)
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
+	a, _ := twoRunsOnOneOctet(t, ctx, pool, t0)
+	if _, err := pool.Exec(ctx, `UPDATE ao.runs SET log_deleted_at=now() WHERE id=$1`, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := egress.Ingest(ctx, pool, "sq", "10.90", logged(t0, 20, "10.90.7.5 CONNECT private.example:443 TCP_DENIED/403")); err != nil {
+		t.Fatal(err)
+	}
+	var kept, counted int
+	pool.QueryRow(ctx, `SELECT count(*) FROM ao.egress_refusals`).Scan(&kept)
+	pool.QueryRow(ctx, `SELECT sum(refused) FROM ao.egress_hosts WHERE run_id=$1`, a).Scan(&counted)
+	if kept != 0 || counted != 1 {
+		t.Errorf("kept %d counted %d, want 0 and 1", kept, counted)
+	}
+}

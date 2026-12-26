@@ -1,0 +1,12 @@
+# Runs before the app and the broker whenever they start (their units Require it): an update that stopped without a last word (a killed process, a power cut) left its mark, and
+# this puts the previous version back before anything runs a half-switched one (ops/settle.sh). Without a mark, and while an update runs, it does nothing. Installed by ops/deploy.sh.
+[Unit]
+Description=Paranoia: put back the previous version after an interrupted update
+Wants=@PG_UNIT@
+After=@PG_UNIT@
+Before=@U_APP@.service @U_BRK@.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash @LIVE@/settle.sh
+TimeoutStartSec=30min

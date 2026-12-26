@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"regexp"
@@ -304,4 +305,31 @@ func plantedSecret(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// Every command Paranoia ran stays on the card: the older ones are folded, never dropped, and the count is all of them.
+func TestTheCardHidesNoCommandParanoiaRan(t *testing.T) {
+	ctx, pool := seededDB(t)
+	run, card, _ := dbtest.InsertRun(ctx, pool, "card-1", "ro", "", 972)
+	if _, err := pool.Exec(ctx, `INSERT INTO ao.run_checks(run_id,card_id,command,state,exit_code,closed_at) SELECT $1,$2,'check-'||n,'done',0,now() FROM generate_series(1,15) n`, run, card); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	pool.QueryRow(ctx, `SELECT p.prefix||'-'||c.no FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.id=$1`, card).Scan(&key)
+	h := Register(core.Env{Core: core.New(pool, 1), DB: pool, Redact: &cleaner{}, Squid: "ao-squid"})
+	cs, err := h.cardSection(ctx, nil, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(cs)
+	for n := 1; n <= 15; n++ {
+		if !strings.Contains(s, fmt.Sprintf(">check-%d<", n)) {
+			t.Errorf("check-%d is not on the card", n)
+		}
+	}
+	for _, want := range []string{`num">15</span>`, "Older commands (3)"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the card section lacks %q", want)
+		}
+	}
 }

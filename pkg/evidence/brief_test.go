@@ -36,7 +36,7 @@ func TestBriefWordsOnlyTheRequiredEntriesARunCanSupply(t *testing.T) {
 	}
 	for _, node := range []string{"g", "c"} {
 		got := evidence.Brief([]*graph.Node{gate}, node, "web")
-		for _, want := range []string{"call a read tool of an MCP server other than notes", "[read-other:notes]", "run a command with your tools", "[own-check]"} {
+		for _, want := range []string{"call a read tool of an MCP server other than notes", "[read-other:notes]", "call the factory tool run_check", "[own-check]"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("Brief for the approver %s lacks %q:\n%s", node, want, got)
 			}
@@ -77,14 +77,14 @@ func TestBriefGoldenForTheHarnessContract(t *testing.T) {
 	}
 }
 
-// The own look of a files project is worded by one rule (ownLookFor, lookOf): the gate's page says a read of the repository or a command, a web project keeps the workflow's label.
+// The own look of a files project is worded by one rule (ownLookFor, lookOf): the gate's page says a command Paranoia ran or a read of a tool server, a web project keeps the workflow's label.
 func TestOwnLookLabelFollowsTheProjectKind(t *testing.T) {
 	ev := graph.Evidence{Kind: "reviewer_check", Label: "Reviewer read the target", Required: true, Check: json.RawMessage(`{"server_not":"notes","class":"read"}`)}
-	if l := evidence.LabelFor(ev, "files"); !strings.Contains(l, "repository or ran a command") || evidence.LabelFor(ev, "web") != ev.Label {
+	if l := evidence.LabelFor(ev, "files"); !strings.Contains(l, "had Paranoia run a check") || evidence.LabelFor(ev, "web") != ev.Label {
 		t.Fatalf("%q", l)
 	}
 	art := graph.Evidence{Kind: "reviewer_check", Label: "x", Check: json.RawMessage(`{"artifact_or_step":true}`)}
-	if l := evidence.LabelFor(art, "files"); !strings.Contains(l, "command or attached a file") {
+	if l := evidence.LabelFor(art, "files"); !strings.Contains(l, "had Paranoia run a check (run_check)") {
 		t.Fatalf("%q", l)
 	}
 }

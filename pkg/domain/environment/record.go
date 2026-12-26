@@ -30,4 +30,5 @@ type Recorded struct {
 	EnvVersion int
 	Project    string
 	Ended      bool // the run has ended: a harness half still missing is then "did not report", never "not yet"
+	LogDeleted bool // what the run said and got was deleted with its session: the run page shows no "What this run got"
 }

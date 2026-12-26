@@ -1,10 +1,10 @@
-// Package configexport writes the current state of AO's configuration as files (the vps_config repository, LLD 2.3): one JSON file per entity, sorted keys, two-space indent,
+// Package configexport writes the current state of AO's configuration as files (the config repository, LLD 2.3): one JSON file per entity, sorted keys, two-space indent,
 // a final newline, so the same state always gives the same bytes. Entities refer to each other by name or slug; no row id, time, version number or author is written (git holds
 // those). A secret is written as its name and vault path, never a value: a file that holds a credential (an address with a password or a token in it, a setting it does not know)
 // stops the export, named, and the value is never printed. Card, run, user, session and evidence tables are not configuration and are never read. pkg/seed Import reads the files back.
 // The export reads in one READ ONLY transaction, so it cannot write even when pointed at the live database.
 // The owner's Settings page (web/screens/setup configio.go) offers the same files as one download (Pack) and, with a config repository set, commits them there (Commit).
-// Next (not built yet): store.ConfigSaved, the hook every GUI save calls, runs Export after commit and commits the files to vps_config.
+// Next (not built yet): store.ConfigSaved, the hook every GUI save calls, runs Export after commit and commits the files to owner-config.
 package configexport
 
 import (
@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -32,6 +33,9 @@ type DB interface {
 // Runtime are the settings that are state of this box, not configuration: deputy_checks_since is when the checks were installed (pkg/deputy Since); a new box sets its own.
 // config_repo is the path of this box's working copy of the config repository (the Settings page's export commits there): another box has its own.
 var Runtime = []string{"deputy_checks_since", "config_repo"}
+
+// Retired are settings no build reads any more. A box may still hold their rows and an older export their values: both are left out, neither is refused.
+var Retired = []string{"source_project"}
 
 // Install are the product's own MCP servers, which the installer writes on each box with that box's addresses: seed/system.json's (playwright, deputy_tools) and the memory servers
 // (pkg/provision Mounts, at AO_MEMORY_URL). They are install state, not configuration, so two boxes export the same files (R29 a); the import links to the new box's own. Held to
@@ -141,7 +145,7 @@ func Export(ctx context.Context, db DB) (map[string][]byte, error) {
 		for _, q := range queries {
 			var args []any
 			if strings.Contains(q, "$1") {
-				args = append(args, Runtime)
+				args = append(args, slices.Concat(Runtime, Retired))
 			}
 			rows, err := tx.Query(ctx, q, args...)
 			if err != nil {
@@ -236,7 +240,7 @@ var KnownSettings = []string{"allow_unattended_oauth", "backoff_minutes", "backu
 	"deputy_may_updates", "deputy_may_workflows", "disk_stop_pct", "egress_never_hosts", "expected_keys", "forgejo_url", "gate_reminder_minutes", "image_build_cpus", "image_build_disk_gib",
 	"image_build_memory", "image_build_minutes", "image_build_pids", "max_agents_global", "never_alone", "new_project_env_slots", "no_progress_minutes", "notify_muted_causes", "ntfy_url", "paused",
 	"research_idle_hours", "research_scratch_mb", "research_wait_minutes", "restore_point_max_age_minutes", "run_horizon_hours", "screen_backend", "screen_provider", "screen_threshold",
-	"session_delete_days", "session_hours", "session_idle_hours", "skills_repo", "source_project", "ssh_output_kib", "ssh_timeout_seconds"}
+	"session_delete_days", "session_hours", "session_idle_hours", "skills_repo", "ssh_output_kib", "ssh_timeout_seconds"}
 
 // The parameters of an address that carry a credential (?api_key=..., ?token=...): by name, or a name that holds one of the words.
 var (
@@ -255,7 +259,7 @@ func check(file string, doc []byte) error {
 	}
 	if m, ok := v.(map[string]any); ok && file == "settings.json" {
 		for _, k := range sortedKeys(m) {
-			if !contains(KnownSettings, k) {
+			if !contains(KnownSettings, k) && !contains(Retired, k) {
 				return fmt.Errorf("REFUSED: settings.json: the setting %q is not one the export knows (configexport.KnownSettings), and its value may be a credential. Nothing was exported: "+
 					"add the key to KnownSettings when it is configuration, or to Runtime when it is this box's state", k)
 			}

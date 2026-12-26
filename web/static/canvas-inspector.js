@@ -8,7 +8,7 @@ window.aoInspector = function (C) {
   // the new kind does not have: hidden in the inspector, they would still be saved and checked.
   var GATE_FIELDS = {
     none: [],
-    owner: ['evidence'],
+    owner: ['evidence', 'goes_with_step'],
     agent: ['evidence', 'approver', 'consumes', 'mcp']
   };
   function field(label, input, help) {
@@ -27,13 +27,13 @@ window.aoInspector = function (C) {
     el.value = v === undefined || v === null ? '' : v;
     return field(label, el, opt.help);
   }
-  function sel(n, k, label, options, help) {
+  function sel(n, k, label, options, help, names) {
     var cur = n.cfg[k] || '', s = h('select', { 'class': 'sel', 'data-k': k, 'data-t': 'str', disabled: !canEdit });
     var seen = {};
     [''].concat(options).forEach(function (o) {
       if (seen[o]) return;
       seen[o] = 1;
-      var op = h('option', { value: o }, [o || '(none)']);
+      var op = h('option', { value: o }, [(names || {})[o] || o || '(none)']);
       if (o === cur) op.selected = true;
       s.appendChild(op);
     });
@@ -58,6 +58,18 @@ window.aoInspector = function (C) {
       return h('label', { 'class': 'row sm' }, [c, o]);
     })));
   }
+  function agentSteps() { return C.graph().nodes.filter(function (x) { return x.type === 'agent'; }); }
+  function perCard() { return agentSteps().some(function (x) { return x.cfg.runs === 'per_card'; }); }
+  function madeBy(ev, i) {
+    var s = h('select', { 'class': 'sel', 'data-ev': i, 'data-f': 'made_by', 'aria-label': 'Made by', disabled: !canEdit });
+    var steps = agentSteps(), known = !ev.made_by || steps.some(function (x) { return x.id === ev.made_by; });
+    [{ id: '', cfg: { name: 'Made by any step' } }].concat(steps, known ? [] : [{ id: ev.made_by, cfg: { name: ev.made_by + ' (not known)' } }]).forEach(function (x) {
+      var op = h('option', { value: x.id }, [x.id ? 'Made by ' + (x.cfg.name || x.id) : x.cfg.name]);
+      if (x.id === (ev.made_by || '')) op.selected = true;
+      s.appendChild(op);
+    });
+    return s;
+  }
   function evidenceEditor(n) {
     var list = n.cfg.evidence || [], box = h('div', { 'class': 'col gap4' }), kinds = M.evidenceKinds || [];
     if (!Array.isArray(list)) list = [];
@@ -74,6 +86,7 @@ window.aoInspector = function (C) {
       r.checked = !!ev.required;
       box.appendChild(h('div', { 'class': 'workflows-ev' }, [
         k, l, h('label', { 'class': 'row xs' }, [r, 'required']),
+        perCard() || ev.made_by ? madeBy(ev, i) : null,
         ev.check ? h('span', { 'class': 'xs mu', title: JSON.stringify(ev.check) }, ['has a check']) : null,
         canEdit ? h('button', {
           type: 'button', 'class': 'ic', 'data-w': 'evdel', 'data-i': i, 'aria-label': 'Remove evidence'
@@ -95,6 +108,12 @@ window.aoInspector = function (C) {
         many(n, 'mcp', 'Own run: MCP server slots', servers));
     }
     if (n.cfg.gate !== 'none') b.push(evidenceEditor(n));
+    var afterPerCard = C.graph().edges.some(function (e) {
+      return e.to === n.id && e.kind === 'next' && ((node(e.from) || {}).cfg || {}).runs === 'per_card';
+    });
+    if (n.cfg.gate === 'owner' && (afterPerCard || n.cfg.goes_with_step)) {
+      b.push(chk(n, 'goes_with_step', 'Goes with its step (not asked when the step before it is left out)'));
+    }
     b.push(chk(n, 'publish', 'Publish gate (leads to the connector)'));
     var bk = C.graph().edges.filter(function (e) { return e.from === n.id && e.kind === 'back'; })[0];
     var back = bk ? ((node(bk.to) || {}).cfg || {}).name || bk.to : 'Not connected: drag from the bottom port';
@@ -112,6 +131,10 @@ window.aoInspector = function (C) {
         chk(n, 'wip', 'WIP stage (only the gate\'s approver moves on)'), chk(n, 'waits_children', 'Waits for its subtasks')];
       case 'agent': return [
         inp(n, 'name', 'Step name'), sel(n, 'agent', 'Agent', agents),
+        sel(n, 'runs', 'Runs', ['per_card'], perCard() ? 'Per card: you choose it on the card while it is in the Backlog.' :
+          'No step is decided per card: every card runs every step.', { '': 'Always', per_card: 'Decided per card' }),
+        n.cfg.runs === 'per_card' ? inp(n, 'needed_when', 'Needed when', { area: true,
+          help: 'Leaving the step out asks for an answer to this.' }) : null,
         sel(n, 'mode', 'Mode', ['ro', 'rw']), many(n, 'mcp', 'MCP server slots', servers),
         inp(n, 'retries', 'Retries', { num: true }),
         chk(n, 'restore_point', 'Take a restore point first'),
@@ -151,7 +174,7 @@ window.aoInspector = function (C) {
         type: 'button', 'class': 'ic', 'data-w': 'delnode', 'aria-label': 'Delete node', title: 'Delete node'
       }, [icon('trash')]) : null
     ]));
-    fs.concat(fieldsOf(n)).forEach(function (x) { insp.appendChild(x); });
+    fs.concat(fieldsOf(n)).forEach(function (x) { if (x) insp.appendChild(x); });
     var plan = planLink(n);
     if (plan) insp.appendChild(plan);
   }
@@ -206,7 +229,14 @@ window.aoInspector = function (C) {
     if (v === '' || v === false || (t === 'num' && !v) || (t === 'list' && !v.length)) delete n.cfg[k]; else n.cfg[k] = v;
     if (n.type === 'gate' && k === 'gate') { // a field the new kind does not have goes: hidden, it would still be saved
       var keep = GATE_FIELDS[n.cfg.gate] || [];
-      GATE_FIELDS.agent.forEach(function (f) { if (keep.indexOf(f) < 0) delete n.cfg[f]; });
+      GATE_FIELDS.agent.concat(GATE_FIELDS.owner).forEach(function (f) { if (keep.indexOf(f) < 0) delete n.cfg[f]; });
+    }
+    if (n.type === 'agent' && k === 'runs' && !v) { // the mark takes its words with it, and the gate that went with the step
+      delete n.cfg.needed_when;
+      C.graph().edges.forEach(function (e) {
+        var to = e.from === n.id && e.kind === 'next' && node(e.to);
+        if (to && to.cfg) delete to.cfg.goes_with_step;
+      });
     }
   }
   insp.addEventListener('change', function (ev) {
@@ -224,6 +254,7 @@ window.aoInspector = function (C) {
       return change(function () {
         var x = n.cfg.evidence[+el.getAttribute('data-ev')], f = el.getAttribute('data-f');
         x[f] = f === 'required' ? el.checked : el.value;
+        if (f === 'made_by' && !el.value) delete x.made_by;
       });
     }
     if (el.hasAttribute('data-k')) {

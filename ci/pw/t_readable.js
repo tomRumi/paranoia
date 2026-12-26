@@ -42,13 +42,13 @@ const targets = () => {
 (async () => {
   const b = await L.launch(), c = await b.newContext({ viewport: { width: 1440, height: 900 } }), p = await c.newPage();
   await L.login(p); await L.left(p);
-  const go = async (q, path) => { const r = await q.goto(L.B + path, { waitUntil: 'load' }); L.ok(`${path} answers`, r.status() === 200, r.status()); await q.waitForTimeout(150); };
+  const go = async (q, path) => { const r = await q.goto(L.B + path, { waitUntil: 'load' }); L.ok(`${path} answers`, r.status() === 200, r.status()); await q.evaluate(readable.faded, readable.WAIT); };
 
   for (const path of PAGES) {
     await go(p, path);
     const s = await p.evaluate(sizes), off = s.out.filter(x => Math.abs(x.px - 16) > 0.1);
     L.ok(`A1 ${path}: body, cells, fields, warnings are 16px`, !off.length, off.slice(0, 5).map(x => `${x.tag}.${x.cls} ${x.px}`).join('; '));
-    const small = (await p.evaluate(readable.measure, readable.RULES)).map(readable.fmt);
+    const small = (await readable.look(p)).map(readable.fmt);
     L.ok(`A1 ${path}: nothing under 13px, nothing too faint`, !small.length, small.slice(0, 4).join('; '));
   }
 
@@ -65,7 +65,7 @@ const targets = () => {
   for (const path of PAGES) {
     await go(p, path);
     await p.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
-    await p.waitForTimeout(150);
+    await p.evaluate(readable.faded, readable.WAIT);
     const s = await p.evaluate(sizes), off = s.out.filter(x => Math.abs(x.px - 20) > 0.1), lab = s.label.filter(x => Math.abs(x - 17.5) > 0.1);
     L.ok(`A3 ${path}: at a 20px root, body and fields are 20px, labels 17.5px`, !off.length && !lab.length, off.slice(0, 5).map(x => `${x.tag}.${x.cls} ${x.px}`).concat(lab.map(x => `label ${x}`)).join('; '));
     const f = (await p.evaluate(over.measure)).map(over.fmt);

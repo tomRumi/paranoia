@@ -187,18 +187,26 @@ type cardTagsVM struct {
 	CanTag   bool
 }
 
-// criteriaAndTags reads the card's criteria, and its tags into the page.
+// criteriaAndTags reads the card's criteria, and its tags and waits into the page.
 func (w *W) criteriaAndTags(r *http.Request, u *core.User, cp *cardPage) ([]store.Criterion, error) {
 	if err := w.cardTagData(r, u, cp); err != nil {
 		return nil, err
 	}
+	waits, err := store.Waits(r.Context(), w.DB, 0, cp.cardID)
+	if err != nil {
+		return nil, err
+	}
+	cp.After = after(waits[cp.cardID])
 	return store.Criteria(r.Context(), w.DB, cp.cardID)
 }
 
 // The tags' part of the live fingerprints: the board's ($1 is the project) and the card panel's (c is the card).
 const (
 	boardTagsPrint = `(SELECT coalesce(string_agg(ct.card_id||':'||t.id||':'||t.name, ',' ORDER BY ct.card_id, t.id),'') FROM ao.card_tags ct JOIN ao.tags t ON t.id=ct.tag_id WHERE t.project_id=$1)`
-	cardTagsPrint  = `(SELECT coalesce(string_agg(t.id||':'||t.name||':'||(EXISTS (SELECT 1 FROM ao.card_tags ct WHERE ct.card_id=c.id AND ct.tag_id=t.id))::text, ',' ORDER BY t.id),'') FROM ao.tags t WHERE t.project_id=c.project_id)`
+	// the waits' part (PAR-225): a wait set or removed, and its named card getting Done or coming back
+	boardWaitsPrint = `(SELECT coalesce(string_agg(w.card_id||':'||w.after_id||':'||a.state, ',' ORDER BY w.card_id, w.after_id),'') FROM ao.card_waits w JOIN ao.cards a ON a.id=w.after_id WHERE w.project_id=$1)`
+	cardWaitsPrint  = `(SELECT coalesce(string_agg(w.after_id||':'||a.state, ',' ORDER BY w.after_id),'') FROM ao.card_waits w JOIN ao.cards a ON a.id=w.after_id WHERE w.card_id=c.id)`
+	cardTagsPrint   = `(SELECT coalesce(string_agg(t.id||':'||t.name||':'||(EXISTS (SELECT 1 FROM ao.card_tags ct WHERE ct.card_id=c.id AND ct.tag_id=t.id))::text, ',' ORDER BY t.id),'') FROM ao.tags t WHERE t.project_id=c.project_id)`
 )
 
 // cardTagData reads the card's tags and the names it could still take.

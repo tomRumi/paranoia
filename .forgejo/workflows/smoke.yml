@@ -14,6 +14,7 @@ jobs:
       GOFLAGS: -mod=vendor
       GOPROXY: "off"
       GOTOOLCHAIN: local
+      CARD: ${{ startsWith(forgejo.ref, 'refs/heads/card/') }}
     steps:
       - name: checkout
         env:
@@ -30,12 +31,24 @@ jobs:
           test "$(go env GOVERSION)" = "go$(sed -n 's/^GO_VERSION=//p' ops/pins.txt)"
       - name: vet
         run: |
-          go vet ./...
+          set -o pipefail
+          go vet ./... 2>&1 | tee /tmp/card-check.log
           echo "vet ok, $(go list ./... | wc -l) packages"
       - name: build
         run: |
-          go build -o /tmp/ao ./cmd/ao
+          set -o pipefail
+          go build -o /tmp/ao ./cmd/ao 2>&1 | tee -a /tmp/card-check.log
           ls -l /tmp/ao
+      - name: the end of a red log goes on the merge request
+        if: failure() && env.CARD == 'true'
+        env:
+          TOKEN: ${{ forgejo.token }}
+          FJ_URL: ${{ forgejo.server_url }}
+          REPO: ${{ forgejo.repository }}
+          BRANCH: ${{ forgejo.ref_name }}
+          SHA: ${{ forgejo.sha }}
+          JOB: vet-build
+        run: go run -buildvcs=false ./ci/cardlog /tmp/card-check.log
   # A card's one quick check: what Paranoia waits for before the reviewer (ci/card-check.sh). The `if` is on each step, not on the job: a skipped job on next or main would read as not green.
   quick:
     runs-on: docker

@@ -107,6 +107,6 @@ func TestTheLimitCoversConnectingToTheServer(t *testing.T) {
 	}
 	// go-sdk tidies up a failed connect with steps of 5 s each against the silent server; the harness waits 60 s beyond the limit
 	if took := time.Since(t0); took > 17*time.Second {
-		t.Errorf("answered after %s, with a limit of 2s", took)
+		t.Errorf("answered after %s, with a limit of 2s (a busy server can cause this)", took)
 	}
 }

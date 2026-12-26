@@ -127,15 +127,14 @@ func (e *Env) evidence(ctx context.Context, run, card int64, node string) {
 		give("report")
 	case "n7": // the reviewer's own read, in its own run
 		e.toolcall(ctx, run)
-	case "n10": // the reviewer's check run: screenshots and diff, and the artifact it produced itself
+	case "n10": // the reviewer's check run: screenshots and diff, and the command Paranoia ran for it
 		var shot int64 // a screenshot is a stored image (evidence.Typed): the gate reads the stored file
 		if err := e.Pool.QueryRow(ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES ($1,'s.png','image/png',1) RETURNING id`, randID()+randID()+randID()+randID()+randID()+randID()+randID()+randID()+randID()).Scan(&shot); err == nil {
 			e.Pool.Exec(ctx, `INSERT INTO ao.evidence(card_id,run_id,kind,title,artifact_id,created_by) VALUES ($1,$2,'screenshot','screenshot',$3,(SELECT id FROM ao.actors WHERE name='system'))`, card, run, shot)
 		}
 		give("diff")
-		var aid int64
-		if err := e.Pool.QueryRow(ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES ($1,'c.txt','text/plain',1) RETURNING id`, randID()+randID()+randID()+randID()+randID()+randID()+randID()+randID()+randID()).Scan(&aid); err == nil {
-			e.Pool.Exec(ctx, `INSERT INTO ao.evidence(card_id,run_id,kind,title,artifact_id,created_by) VALUES ($1,$2,'reviewer_check','checks',$3,(SELECT id FROM ao.actors WHERE name='system'))`, card, run, aid)
+		if _, err := e.Pool.Exec(ctx, `INSERT INTO ao.run_checks(run_id,card_id,command,state,exit_code,closed_at) VALUES ($1,$2,'git diff origin/main','done',0,now())`, run, card); err != nil && ctx.Err() == nil {
+			e.count("load: run check insert failed: "+err.Error()[:min(len(err.Error()), 60)]).add(1, 0)
 		}
 	case "n13":
 		give("report")

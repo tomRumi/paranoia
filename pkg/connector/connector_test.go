@@ -162,7 +162,7 @@ func TestAHangingConnectorIsKilledAtTheTimeout(t *testing.T) {
 		t.Fatalf("want a timeout, got %v", err)
 	}
 	if d := time.Since(t0); d > 8*time.Second {
-		t.Errorf("the call took %v for a 0.7 s timeout", d)
+		t.Errorf("the call took %v for a 0.7 s timeout (a busy server can cause this)", d)
 	}
 }
 

@@ -184,6 +184,6 @@ func TestSSHEndsACommandThatRunsTooLong(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !res.TimedOut || time.Since(t0) > 5*time.Second {
-		t.Fatalf("timedOut=%v after %v", res.TimedOut, time.Since(t0))
+		t.Fatalf("timedOut=%v after %v, want it ended at 0.7 s (over 5 s a busy server can be the cause)", res.TimedOut, time.Since(t0))
 	}
 }

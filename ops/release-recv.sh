@@ -55,6 +55,8 @@ main() {
   for m in /etc/ao_*/instance.env; do [ -f "$m" ] || continue; n=$(sed -n 's/^AO_INSTANCE_OF=//p' "$m"); case $n in ""|*[!a-z0-9]*) continue;; esac
     use+="$(sed -n 's/.* release=\([0-9a-f]*\).*/\1/p' "$m") $(head -c 40 "/srv/ao_$n/app/REVISION" 2>/dev/null || true) "; done
   use+="$(grep -rhoE "$B/[0-9a-f]{40}" /etc/systemd/system /run/systemd/transient 2>/dev/null | sed "s#^$B/##" | tr '\n' ' ' || true)"
+  # and the releases of the versions an install keeps (ops/versions.sh), the one whose settle step runs before the app too
+  use+="$(cat /usr/local/lib/paranoia-live/*/versions/*/REVISION 2>/dev/null | tr '\n' ' ' || true) $(grep -rhoE "$B/[0-9a-f]{40}" /usr/local/lib/paranoia-live/*/settle.sh 2>/dev/null | sed "s#^$B/##" | tr '\n' ' ' || true) "
   ls -1t $B/*/RELEASE | while read -r f; do d=${f%/RELEASE}; [[ $use == *" ${d##*/} "* ]] || echo "$d"; done | tail -n +$((KEEP + 1)) | while read -r d; do rm -rf "$d"; echo "release: removed the older release $d"; done
   echo "release: $B/$REV, version $VER, bin/ao sha256 $(sha256sum $B/$REV/bin/ao | cut -d' ' -f1)"
 }

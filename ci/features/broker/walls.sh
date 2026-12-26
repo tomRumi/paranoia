@@ -8,7 +8,7 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
 go build -o bin/ ./cmd/... 2>&1 | tail -n 5
 expect_ok "the wall stack comes up (squid with the external ACL helper, the stand-in outside host)" ci/stack need wall
 ci/stack need images >/dev/null 2>&1
-# the real site is named in the owner's config only (T-GENERIC, a vps_config checkout): read it from there; without one, a stand-in name
+# the real site is named in the owner's config only (T-GENERIC, a checkout of the config repository): read it from there; without one, a stand-in name
 REAL=$(real_site_host)
 [ -n "$OWNER_CFG" ] && pass "the real site host is read from the owner's config (not shown here)" || pass "the real site host is a stand-in ($REAL): $NO_OWNER_CFG"
 digest() { podman image inspect "$1" --format '{{index .RepoDigests 0}}'; }

@@ -22,6 +22,12 @@ row "11 auth"                                                   "r11 s=1 x=11"  
 row "13 harness crash, retries used up"                         "r13 s=1 x=13"             adv blocked INFRA "retries are used up" failed INFRA
 row "137 killed from outside (not OOM): retried, then blocked"  "r137 s=1 fault=partial"   adv blocked INFRA "stopped from outside .exit 137" failed INFRA
 row "137 OOM (a real cgroup kill at 128 MB)"                    "r137oom s=1 mem=128m fault=oom" adv blocked INFRA "ran out of memory" failed INFRA
+[ "$(q "select count(*) from ao.runs where card_id=$id and limit_hit->>'memory'='true'")" -ge 1 ] && pass "137 OOM: the runs name the memory limit" || fail "137 OOM: limit_hit $(q "select limit_hit from ao.runs where card_id=$id order by id desc limit 1")"
+# PAR-231: the limit is read from the counters the harness wrote inside the real container; the run keeps which limit it was
+row "13 at the process limit (pids.max 64)"                     "r13pids s=1 pids=64 fault=forks" adv blocked INFRA "retries are used up" failed INFRA
+[ "$(q "select count(*) from ao.runs where card_id=$id and limit_hit->>'pids'='true' and limit_hit->>'last_call' like 'shell %'")" -ge 1 ] && pass "13 at the process limit: the runs name the limit and the last started call" || fail "13 at the process limit: limit_hit $(q "select limit_hit from ao.runs where card_id=$id order by id desc limit 1")"
+row "13 after a memory kill of a child (128 MB)"                "r13oom s=1 mem=128m fault=oomchild" adv blocked INFRA "retries are used up|ran out of memory" failed INFRA
+[ "$(q "select count(*) from ao.runs where card_id=$id and limit_hit->>'memory'='true'")" -ge 1 ] && pass "13 after a memory kill: the runs name the memory limit" || fail "13 after a memory kill: limit_hit $(q "select limit_hit from ao.runs where card_id=$id order by id desc limit 1")"
 row "typed verdict could_not_finish: no retry"                  "rcnf s=1 v=could_not_finish" adv blocked AGENT "could not finish" failed AGENT
 row "exit 0, no result file"                                    "rnores s=1 noresult" adv blocked AGENT "without a typed result" failed AGENT
 # 12: waiting_provider, with the board chip naming the provider and the retry time

@@ -7,7 +7,7 @@
 set -euo pipefail
 main() { # stdin closed: the script itself arrives on stdin
 FJ_ADMIN=${FJ_ADMIN:-paranoia-admin} FJ_BOT=${FJ_BOT:-ao-bot}
-FJ_BOT_SCOPES=${FJ_BOT_SCOPES:-write:repository,read:organization}
+FJ_BOT_SCOPES=${FJ_BOT_SCOPES:-write:repository,read:organization,read:issue}
 fj() { runuser -u git -- /usr/local/bin/forgejo --config /etc/forgejo/app.ini --work-path /srv/forgejo "$@"; }
 domain=$(sed -n 's/^DOMAIN *= *//p' /etc/forgejo/app.ini)
 users=$(fj admin user list | awk 'NR > 1 {print $2}')

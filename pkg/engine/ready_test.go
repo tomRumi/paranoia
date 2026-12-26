@@ -260,7 +260,7 @@ func TestAPrepareProblemAtTheWorkLaunchWaitsToo(t *testing.T) {
 	r.waitState(id, "waiting_gate", 15*time.Second)
 }
 
-// An environment problem that does not come back is asked about with a growing pause, never at the same short beat forever: TV-1 on the owner's instance (2026-11-12) made a run, a network
+// An environment problem that does not come back is asked about with a growing pause, never at the same short beat forever: one card on 2026-11-12 made a run, a network
 // and a container every ~20 s with its attempts at 0 for as long as the problem lasted. The pause doubles with each run in a row that was not ready (ReadyRetry, 2x, 4x ...) up to the
 // setting backoff_minutes, and the attempts are still not spent.
 func TestAnEnvironmentProblemThatLastsIsAskedAgainWithAGrowingPause(t *testing.T) {

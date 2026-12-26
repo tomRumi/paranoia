@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/engine/fakes"
 )
 
@@ -184,6 +185,34 @@ func TestAConnectorThatNeverAnswersIsCutAtTheDerivedBound(t *testing.T) {
 		t.Fatalf("a connector that never answers must block the card at Implement: %s", v)
 	}
 	if d := time.Since(t0); d < 4*time.Second || d > 40*time.Second {
-		t.Fatalf("given up after %v, want about 4 s (3 x 1 s + 1 s)", d)
+		t.Fatalf("given up after %v, want about 4 s (3 x 1 s + 1 s); over 40 s a busy server can be the cause", d)
 	}
+}
+
+// A publish that outlasts the claim's first hold, with a second engine asking for work all the time it runs, is asked once (PAR-22).
+func TestASecondEngineDoesNotAskForARunningPublish(t *testing.T) {
+	w := slowWorldAt(t, 3*time.Second, 12*time.Second)
+	asked := 0
+	w.CN.Delay = func(verb string) time.Duration {
+		if verb != "publish" {
+			return 0
+		}
+		if asked++; asked == 1 {
+			for stop := time.Now().Add(9 * time.Second); time.Now().Before(stop); time.Sleep(200 * time.Millisecond) { // past 3 s and the pause
+				if _, err := engine.Tick(w.Ctx, w.Eng); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return 0
+	}
+	id := atTheGate(t, w, "slow publish")
+	if err := w.ApproveGate(id); err != nil {
+		t.Fatal(err)
+	}
+	w.WalkTo(id, "", "done")
+	if asked != 1 || attemptsFailed(w, id) != 0 {
+		t.Fatalf("publish asked %d times, %d failed attempts", asked, attemptsFailed(w, id))
+	}
+	requireOnePublish(t, w, id)
 }

@@ -203,7 +203,7 @@ func (e environmentRepo) CardLessPlanInputs(ctx context.Context, project, agent,
 
 func (e environmentRepo) Recorded(ctx context.Context, run int64) (environment.Recorded, error) {
 	var r environment.Recorded
-	if err := e.q.QueryRow(ctx, `SELECT coalesce(p.slug,''), r.ended_at IS NOT NULL FROM ao.runs r LEFT JOIN ao.projects p ON p.id=r.project_id WHERE r.id=$1`, run).Scan(&r.Project, &r.Ended); errors.Is(err, pgx.ErrNoRows) {
+	if err := e.q.QueryRow(ctx, `SELECT coalesce(p.slug,''), r.ended_at IS NOT NULL, r.log_deleted_at IS NOT NULL FROM ao.runs r LEFT JOIN ao.projects p ON p.id=r.project_id WHERE r.id=$1`, run).Scan(&r.Project, &r.Ended, &r.LogDeleted); errors.Is(err, pgx.ErrNoRows) {
 		return r, contract.Refuse(404, "There is no run R-%d.", run)
 	} else if err != nil {
 		return r, err

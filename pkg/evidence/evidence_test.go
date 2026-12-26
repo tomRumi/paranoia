@@ -317,47 +317,25 @@ func TestTheReviewersOwnReadFollowsTheProjectsEvidenceKind(t *testing.T) {
 			t.Errorf("a files project: a reviewer that looked at nothing is still refused: %v", m)
 		}
 	}
-	// the harnesses write one tool line for every call and result: none of these is the reviewer's own look (probes of the T1 review)
-	for name, lines := range map[string][]string{
-		"a read of the inbox":        {`Read {"file_path":"/inbox/ready.md"}`, "result ok"},
-		"a command that failed":      {`Bash {"command":"git diff"}`, "result failed"},
-		"the result call itself":     {`mcp__ao__submit_result {"verdict":"pass"}`, "result ok"},
-		"the result call, bare line": {`mcp__ao__submit_result {"verdict":"pass"}`},
-		"a command with no end":      {`Bash true`},
-		"a read that climbs out":     {`Read {"file_path":"/work/../etc/passwd"}`, "result ok"},
-		"a read of /workshop":        {`Read {"file_path":"/workshop/x"}`, "result ok"},
-	} {
-		x(`DELETE FROM ao.log_lines WHERE run_id=$1`, runID)
-		for i, l := range lines {
-			x(`INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,$2,'tool',$3)`, runID, i+1, l)
-		}
-		if m := missing("files"); len(m) != 1 {
-			t.Errorf("a files project: %s is not the reviewer's own look: %v", name, m)
-		}
-	}
-	for name, lines := range map[string][]string{
-		"a command that ended ok (claude)": {`Bash {"command":"git diff origin/main"}`, "result ok"},
-		"a command that ended ok (pi)":     {`bash {"command":"git diff origin/main"}`, "bash ok"},
-		"a read under /work":               {`Read {"file_path":"/work/main.go"}`, "result ok"},
-		"a read under /work (pi)":          {`read {"path":"/work/main.go"}`, "read ok"},
-	} {
-		x(`DELETE FROM ao.log_lines WHERE run_id=$1`, runID)
-		for i, l := range lines {
-			x(`INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,$2,'tool',$3)`, runID, i+1, l)
-		}
-		for _, kind := range []string{"files", " Files"} {
-			if m := missing(kind); len(m) != 0 {
-				t.Errorf("a files project has no tool server: %s is the reviewer's own look (project kind %q): %v", name, kind, m)
-			}
-		}
-	}
-	x(`DELETE FROM ao.log_lines WHERE run_id=$1`, runID)
+	// lines the agent can write into its own log, and commands that did not end with 0, are no look
 	x(`INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,1,'tool','Bash {"command":"git diff origin/main"}'), ($1,2,'tool','result ok')`, runID)
+	x(`INSERT INTO ao.run_checks(run_id,card_id,command,state,exit_code) VALUES ($1,$2,'false','done',1)`, runID, cardID)
+	x(`INSERT INTO ao.run_checks(run_id,card_id,command,state) VALUES ($1,$2,'sleep 999','unfinished'), ($1,$2,'git diff','running')`, runID, cardID)
+	if m := missing("files"); len(m) != 1 {
+		t.Errorf("a files project: nothing Paranoia ran ended with 0: %v", m)
+	}
+	x(`INSERT INTO ao.run_checks(run_id,card_id,command,state,exit_code) VALUES ($1,$2,'git diff origin/main','done',0)`, runID, cardID)
+	for _, kind := range []string{"files", " Files"} {
+		if m := missing(kind); len(m) != 0 {
+			t.Errorf("a files project has no tool server: a command Paranoia ran is the reviewer's own look (project kind %q): %v", kind, m)
+		}
+	}
 	for _, kind := range []string{"web", ""} {
 		if m := missing(kind); len(m) != 1 {
 			t.Errorf("a project of kind %q keeps asking for a read of a tool server: %v", kind, m)
 		}
 	}
+	x(`DELETE FROM ao.run_checks WHERE run_id=$1`, runID)
 	x(`DELETE FROM ao.log_lines WHERE run_id=$1`, runID)
 	x(`INSERT INTO ao.mcp_servers(name, transport, url, ro_strategy, require_tools, keeps) VALUES ('site','http','http://z/mcp','gateway_allowlist','{}',false) ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING`)
 	x(`INSERT INTO ao.tool_calls(run_id, server, tool, class, allowed, status) VALUES ($1,'site','read_page','read',true,'ok')`, runID)
@@ -376,9 +354,8 @@ func TestTheReviewersOwnReadFollowsTheProjectsEvidenceKind(t *testing.T) {
 	}
 }
 
-// The build gate's "Reviewer ran the checks itself" (artifact_or_step) is met by a file of the run's own or a step that did real work: the same own look as the files project's reviewer (OwnLookIn). Any tool
-// line used to count: a bare `Bash true`, a failed command, a read of /inbox, the result call itself.
-func TestTheStepHalfOfArtifactOrStepIsAnOwnLook(t *testing.T) {
+// The build gate's "Reviewer ran the checks itself" (artifact_or_step) is met by a command Paranoia ran for the run that ended with exit code 0, and by nothing the agent writes itself.
+func TestTheBuildGatesOwnCheckIsACommandParanoiaRan(t *testing.T) {
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dbtest.New(t))
 	if err != nil {
@@ -412,41 +389,67 @@ func TestTheStepHalfOfArtifactOrStepIsAnOwnLook(t *testing.T) {
 		}
 		return m
 	}
-	set := func(lines []string) {
-		x(`DELETE FROM ao.log_lines WHERE run_id=$1`, runID)
-		for i, l := range lines {
-			x(`INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,$2,'tool',$3)`, runID, i+1, l)
-		}
+	if m := missing(); len(m) != 1 {
+		t.Errorf("a reviewer that did nothing: %v", m)
 	}
-	for name, lines := range map[string][]string{
-		"no tool line":           nil,
-		"a read of the inbox":    {`Read {"file_path":"/inbox/ready.md"}`, "result ok"},
-		"a command that failed":  {`Bash {"command":"git diff"}`, "result failed"},
-		"the result call itself": {`mcp__ao__submit_result {"verdict":"pass"}`, "result ok"},
-		"a command with no end":  {`Bash true`},
-		"a read that climbs out": {`Read {"file_path":"/work/../etc/passwd"}`, "result ok"},
-	} {
-		set(lines)
-		if m := missing(); len(m) != 1 {
-			t.Errorf("%s is not a step that did real work: %v", name, m)
-		}
-	}
-	for name, lines := range map[string][]string{
-		"a command that ended ok": {`Bash {"command":"go test ./pkg/x"}`, "result ok"},
-		"a read under /work":      {`Read {"file_path":"/work/main.go"}`, "result ok"},
-	} {
-		set(lines)
-		if m := missing(); len(m) != 0 {
-			t.Errorf("%s is a step that did real work: %v", name, m)
-		}
-	}
-	set([]string{`Bash true`})
+	x(`INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,1,'tool','Bash {"command":"go test ./pkg/x"}'), ($1,2,'tool','result ok')`, runID)
 	var aid int64
 	if err := pool.QueryRow(ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES (repeat('a',64),'check.txt','text/plain',4) RETURNING id`).Scan(&aid); err != nil {
 		t.Fatal(err)
 	}
 	x(`INSERT INTO ao.evidence(card_id,run_id,kind,title,artifact_id,created_by) VALUES ($1,$2,'reviewer_check','checks',$3,(SELECT id FROM ao.actors WHERE name='system'))`, cardID, runID, aid)
+	if m := missing(); len(m) != 1 {
+		t.Errorf("hand-written lines and an attached file are no check of its own: %v", m)
+	}
+	x(`INSERT INTO ao.run_checks(run_id,card_id,command,state,exit_code) VALUES ($1,$2,'go test ./pkg/x','done',0)`, runID, cardID)
 	if m := missing(); len(m) != 0 {
-		t.Errorf("a file of the run's own is still evidence on its own: %v", m)
+		t.Errorf("a command Paranoia ran is the check: %v", m)
+	}
+}
+
+// With "made by", another step's file of the same kind does not meet the entry (PAR-56): a left-out tester cannot be stood in for.
+func TestAnEntryMadeByAStepIsNotMetByAnotherStepsFile(t *testing.T) {
+	ctx := context.Background()
+	pool, err := store.Open(ctx, dbtest.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := seed.Apply(ctx, pool, "../../seed", seed.Options{ProjectsDir: "../../ci/fixtures/projects", HarnessDir: t.TempDir(), ContractOK: true}); err != nil {
+		t.Fatal(err)
+	}
+	runID, cardID, err := dbtest.InsertRun(ctx, pool, "k-madeby", "ro", "", 903)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranAt := func(node string) {
+		if _, err := pool.Exec(ctx, `UPDATE ao.runs SET run_key=(SELECT 'card:'||uid::text||':p'||placement_seq||':'||$3::text FROM ao.cards WHERE id=$1) WHERE id=$2`, cardID, runID, node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate := &graph.Node{ID: "n15", Type: "gate"}
+	gate.Cfg.Evidence = graph.EvidenceList{{Kind: "report", Label: "QA report", Required: true, MadeBy: "n13"}}
+	missing := func() []string {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		m, err := evidence.Checker{}.Check(ctx, tx, cardID, gate, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	ranAt("n8:a1")
+	if _, err := pool.Exec(ctx, `INSERT INTO ao.evidence(card_id, run_id, kind, title, body, created_by) VALUES ($1,$2,'report','Proposal','words',(SELECT id FROM ao.actors WHERE name='system'))`, cardID, runID); err != nil {
+		t.Fatal(err)
+	}
+	if m := missing(); len(m) != 1 {
+		t.Errorf("Implement's report met the QA report: %v", m)
+	}
+	ranAt("n13:a1")
+	if m := missing(); len(m) != 0 {
+		t.Errorf("the tester's own report: %v", m)
 	}
 }

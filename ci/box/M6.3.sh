@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # M6.3 root half, as root on the box (ci/box/run.sh M6.3): the guinea pig's real connector end to end on the CI instance. Generic: the connector is the one of the owner's config
-# (AO_CONFIG_DIR, a vps_config checkout: connectors/<name>/), the project the owner's project that names it.
+# (AO_CONFIG_DIR, a checkout of the config repository: connectors/<name>/), the project the owner's project that names it.
 #   1. the connector is installed root-owned by ops/install-connectors.sh and run as ao_broker through the broker's /connector route (ci/box/connector-lib.sh, the same functions as M6.1), the
 #      secrets read by that broker from the CI vault (the AppRole of ao_broker; names from the project's connector_config.secrets and mcp.json, values never shown)
 #   2. the item's live read-only contract part (ci/features/publish/project-connectors.sh) runs with those secrets; there it prints NOT RUN no longer
@@ -18,7 +18,7 @@ cleanup() {
 }
 cleanup; trap 'cleanup; ci_copy $RO $OUT; rm -rf $RO' EXIT
 
-echo "== 0. the owner's project with a connector, its secrets' names and vault places (from the owner's config, a vps_config checkout; no value shown)"
+echo "== 0. the owner's project with a connector, its secrets' names and vault places (from the owner's config, a checkout of the config repository; no value shown)"
 [ -n "$OWNER_CFG" ] || { echo "NOT RUN  M6.3: $NO_OWNER_CFG"; finish; exit 0; }
 CN=$(cd $OWNER_CFG/connectors 2>/dev/null && for d in */; do [ -x "$d/connector" ] && { echo "${d%/}"; break; }; done)   # the folder's name is the connector's
 SLUG=$(cd $OWNER_CFG/projects && for d in */; do [ -n "$CN" ] && [ "$(jq -r '.connector // empty' "$d/settings.json" 2>/dev/null)" = "$CN" ] && { echo "${d%/}"; break; }; done)

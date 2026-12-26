@@ -414,16 +414,16 @@ func (c *Checks) slotAlerts(ctx context.Context) error {
 }
 
 // checkMessage is the check run's own brief: the facts of the card, and what its project's evidence kind (pkg/proof) says "look" means. A files project (code with no screen) has no checkout
-// and no repository host in a check run by design (the run is read-only, with deputy_tools only): its look is get_card, whose Change is the product's record of the changed files, and a
-// pass rests on that read (reading). Saying it here keeps the run from hunting for /work or a forge host and ending cannot_check on a card that can be judged.
+// of its branch and no repository host in a check run by design (the run is read-only, with deputy_tools only): its look is get_card, whose Change is the product's record of the changed files, and a
+// pass rests on that read (reading). Saying it here keeps the run from hunting for the branch or a forge host and ending cannot_check on a card that can be judged.
 func (c *Checks) checkMessage(ctx context.Context, project int64, key, title string, placement, attempt int) string {
 	var raw []byte
 	c.DB.QueryRow(ctx, `SELECT evidence FROM ao.projects WHERE id=$1`, project).Scan(&raw)
 	head := fmt.Sprintf("Done check: card %s (%q) reached Done in placement %d (attempt %d). ", key, title, placement, attempt)
 	look := "Look with your own eyes"
 	if proof.Parse(raw).Kind == "files" {
-		look = "This project's evidence is files (code, no screen), so there is no checkout and no repository host in this run, by design: /work is empty and that is not a reason for cannot_check. Your look is get_card on " + key +
+		look = "This project's evidence is files (code, no screen), so there is no checkout of the card's branch and no repository host in this run, by design (/work, when it holds anything, is the project's base branch) and that is not a reason for cannot_check. Your look is get_card on " + key +
 			": judge its acceptance criteria against its Change (the product's own record of the changed files, as published) and its evidence, then say what you read. When get_card shows the change cut, read every part of it with get_change (ChangeNote says how many): a pass needs all of them. cannot_check only if get_card shows no change or the criteria cannot be told from it"
 	}
-	return head + look + ", then give your verdict as this run's result with submit_result: verdict pass, fail or cannot_check; summary: what you looked at and saw; ruled_out: the pages opened and lines read."
+	return head + look + ", then give your verdict as this run's result with submit_result: verdict pass, fail or cannot_check; summary: what you looked at and saw; ruled_out: the pages opened and lines read. When this message starts with a line 'Working without source: ...', name that line in your summary."
 }

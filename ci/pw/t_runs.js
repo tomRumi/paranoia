@@ -32,6 +32,19 @@ const L=require('./lib.js');const B=L.B;const O=process.env.OWNER_PROJECT||'demo
  L.ok('Remove takes it out',!(await order()).includes(last));
  await p.locator('#run-add-card').selectOption(last);await press('#runs button[value="add"]');
  L.ok('Add puts it at the end',(await order()).slice(-1)[0]===last);
+ // "after PAR-N" (PAR-225): the owner sets and removes it in the box; the card page and the board tile say it.
+ const row=k=>p.locator(`#run-order [data-card="${k}"]`);const [first,second,third]=await order();
+ await p.locator('#run-wait-card').selectOption(second);await p.locator('#run-wait-after').selectOption(first);await press('#runs button[value="wait"]');
+ L.ok('Set: the row says what the card comes after',(await row(second).textContent()).includes('after '+first),await row(second).textContent());
+ L.ok('every card of the Backlog waits: the box says so and names no next card',(await p.locator('#run-why').textContent()).includes(second+' after '+first)&&await p.locator('#run-next').count()===0,await p.locator('#run-why').textContent());
+ await p.goto(B+'/card/'+second);L.ok('the card page says it',(await p.locator('#card-panel [data-after], [data-after]').first().textContent()).includes('after '+first));
+ await p.goto(B+'/board/'+D);L.ok('the board tile says it',(await p.locator(`article[data-card="${second}"] [data-after]`).textContent()).includes('after '+first));
+ await p.goto(B+'/projects/'+D);
+ await p.locator('#run-wait-card').selectOption(second);await p.locator('#run-wait-after').selectOption(second);await press('#runs button[value="wait"]');
+ L.ok('a wait that cannot be is refused with its reason',/cannot wait for itself/.test(await box.locator('.refuse').textContent()));
+ await p.goto(B+'/projects/'+D);await press(`#run-order [data-card="${second}"] button[value="unwait"]`);
+ L.ok('Remove wait takes it away',!(await row(second).textContent()).includes('after '));
+ L.ok(third+' still waits for '+second,(await row(third).textContent()).includes('after '+second));
  const phone=await (await L.phone(b)).newPage();await L.login(phone);await L.left(phone);await phone.goto(B+'/projects/'+D);
  L.ok('on a phone the page does not scroll sideways',await phone.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
  await L.done(b)})();

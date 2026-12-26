@@ -44,7 +44,7 @@ func workflowReads(s Services) []Action {
 
 func workflowSaves(s Services) []Action {
 	const c = "workflows"
-	const held = " A change that gives the deputy-owner a new move, or takes a gate from the owner, waits for the owner's Do it."
+	const held = " A change that gives the deputy-owner a new move, takes a gate from the owner, or marks which steps and gates a card may leave out, waits for the owner's Do it."
 	return []Action{
 		act(c+"_save", c, "workflows.Save", "Save a workflow's graph as its next version. The graph replaces the whole graph: what it leaves out is gone from the new version (read it first with workflows_get and edit that). base is the version id the graph was read at (0 for a new workflow); a save over a newer version is refused."+held,
 			`{"type":"object","properties":{"slug":{"type":"string"},"base":{"type":"integer"},"note":{"type":"string"},"graph":{"type":"object","description":"the workflow graph: schema, implicit, nodes, edges, moves"}},"required":["slug","graph"]}`,

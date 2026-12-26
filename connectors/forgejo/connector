@@ -2,7 +2,7 @@
 """The Forgejo connector: the code profile of the connector contract (pkg/connector code.go, LLD 4.2) for one repository on a Forgejo instance.
 
 Contract (pkg/connector): argv[1] is the verb; stdin is one JSON object (the verb's input, "config" and "budget_seconds"); stdout is one JSON object; a non-zero exit is a failure.
-The broker runs it with the project's secrets as environment variables: FORGEJO_TOKEN, the bot account's access token (scope write:repository). The token goes only into the
+The broker runs it with the project's secrets as environment variables: FORGEJO_TOKEN, the bot account's access token (scopes write:repository and read:issue). The token goes only into the
 Authorization header of requests to config.forgejo_url; it is never printed, and redirects are not followed (a redirect would carry the header to another address).
 
 config: forgejo_url (the instance's address, http(s)://host[:port], no path), repo (owner/name), base (the branch merges go to; default main).
@@ -14,8 +14,10 @@ config: forgejo_url (the instance's address, http(s)://host[:port], no path), re
   health       the repository answers with the token, the token may write to it, the base branch exists
   branch_open  card/<card> from the base branch, unless it exists
   mr_open      the open merge request (pull request) of card/<card> into base, else a new one; title and body carry the card key
-  ci_log       input sha: the failed job of that commit and the end of its log: {check, url, log}. Forgejo's API gives no job log, so it is the newest comment of the Actions user on the
-               request that begins "<!-- ci-log sha=<sha> job=<name> -->", which the failing job posts itself; without one the log is empty.
+  ci_log       input sha: the failed jobs of that commit, each with the end of its log: {check, url, log, jobs: [{name, url, log, unread, note}]}; check, url and log are the first job's.
+               The jobs are the failed statuses the Actions runner posted (ci_status's rule). Forgejo's API gives no job log, so a job's log is the newest comment of the Actions user on the
+               request that begins "<!-- ci-log sha=<sha> job=<name> -->", which the failing job posts itself; without one its log is empty. Comments that cannot be read (a token without
+               read:issue) leave the reason in "unread".
   ci_status    the CI of the request's head commit. Where the base branch's protection requires checks, those: each context "<workflow> / <job> (<event>)" is read from the commit's
                combined status (what the protection itself checks) and counts only when the status is the Actions runner's (no creator) and its link is a run of this very commit;
                a status anyone posted is no proof that CI ran (R20 b). A head counts every required context; the base branch's head only the push ones (a pull_request
@@ -31,7 +33,7 @@ config: forgejo_url (the instance's address, http(s)://host[:port], no path), re
 
 The code host verbs (design v3 M3 §5.1): the module registered as a code host, called with the host's address only (config forgejo_url, no repo) and the host's bot token.
   host_check   GET /api/v1/version (the instance answers) and GET /api/v1/user (the token: who the bot is; Forgejo refuses a token without read:user with a 403 naming the
-               scope). Forgejo does not list a token's scopes, so "scopes" are the ones the calls proved (read:user; write:repository is proven per repository, by health,
+               scope). One comment (or one issue search) is read too: a 403 naming read:issue is "lacks": ["read:issue"], and the host still works. Forgejo does not list a token's scopes, so "scopes" are the ones the calls proved (read:user; write:repository is proven per repository, by health,
                when a project picks one).
   repo_list    GET /api/v1/user/repos, every page: the repositories the bot may push to, with their default branch.
   webhook      the repository's hook to Paranoia's webhook listener (input url; the secret as WEBHOOK_SECRET, never printed): kept when one with that url exists (its secret and
@@ -46,7 +48,7 @@ import fnmatch, json, os, re, sys, time, urllib.error, urllib.parse, urllib.requ
 VERBS = ["manifest", "health", "branch_open", "mr_open", "ci_status", "ci_log", "ci_runs", "merge", "repo_delete", "host_check", "repo_list", "webhook", "repo_create"]
 HOST_CONFIG = {
     "url_key": "forgejo_url", "repo_key": "repo", "token_env": "FORGEJO_TOKEN", "title": "Forgejo", "browse_path": "/{repo}/src/branch/{branch}/{path}",
-    "token_help": "A token of the bot account with the scopes write:repository, read:user and write:user (Forgejo: the bot's Settings, Applications, Generate new token; Forgejo "
+    "token_help": "A token of the bot account with the scopes write:repository, read:issue, read:user and write:user (Forgejo: the bot's Settings, Applications, Generate new token; Forgejo "
                   "files a user making a repository of its own under write:user, so \"Create a repository\" needs it). Deleting a "
                   "project's repository with the project also needs the bot to be an admin of the repository; without it, the delete stops at the repository and says so.",
 }
@@ -55,9 +57,12 @@ CONFIG_KEYS = ["forgejo_url", "repo", "base"]
 DEFAULTS = {"base": "main"}
 GREEN, RED, CANCELLED = {"success"}, {"failure"}, {"cancelled", "skipped"}  # models/actions/status.go: unknown, waiting, running and blocked are not done
 MERGED_FIELD = "merged"
-LOG_RE = re.compile(r"<!-- ci-log sha=([0-9a-f]{40}) job=([A-Za-z0-9 ._-]{1,100}) -->\n")  # the comment a failing job posts on the request (.forgejo/workflows)
+LOG_RE = re.compile(r"<!-- ci-log sha=([0-9a-f]{40}) job=((?:(?!-->)[^\r\n]){1,100}) -->\n")  # the comment a failing job posts on the request (.forgejo/workflows)
 URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+MAX_LOGS = 10  # the engine keeps 8,000 bytes of all jobs together: more logs than this would leave each job nothing
+SCOPES = "write:repository, read:issue, read:user and write:user"
+NEW_TOKEN = "set a new one under Integrations, Code hosts, the host's card, Change the bot token"
 CARD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 DEADLINE = None
 
@@ -196,20 +201,72 @@ def spent(cfg, branch, pr):
     return bool(head) and tip != head
 
 
+JOB_LINK_RE = re.compile(r"/jobs/([0-9]+)$")
+EVENT_END_RE = re.compile(r" \([A-Za-z_]+\)$")
+
+
+def failed_jobs(cfg, sha):
+    """The failed jobs of a commit, {"workflow / job": address}, from the statuses the Actions runner posted; this needs no branch protection."""
+    st, got = api(cfg, "GET", "/commits/%s/status?limit=100" % q(sha))
+    got = need(st, got, (200,), "reading the checks of %s" % sha[:12])
+    mine, out = run_numbers(runs_of(cfg, sha), sha), {}
+    for s in got.get("statuses") or []:
+        run = posted_run(s, mine)
+        if run is None or STATUS_STATE.get(s.get("status", "")) != "failure":
+            continue
+        # Forgejo posts a cancelled job as a failed status: the run says so, or in a failed run only the status's words
+        if run.get("status", "") in CANCELLED or "cancel" in str(s.get("description", "")).lower():
+            continue
+        m = JOB_LINK_RE.search(s.get("target_url") or "")
+        out.setdefault(EVENT_END_RE.sub("", s.get("context", "")), run.get("html_url", "") + ("/jobs/" + m.group(1) if m else ""))
+    return out
+
+
+def posted_logs(cfg, pr, sha):
+    """({job name: the end of its log}, newest last; why the comments could not be read)."""
+    if pr is None:
+        return {}, ""
+    st, got = api(cfg, "GET", "/issues/%d/comments" % pr["number"], soft=True)
+    if st != 200:
+        why = "reading the comments of the merge request: Forgejo answered HTTP %d: %s" % (st, (got or {}).get("message", ""))
+        return {}, why + (". The bot token lacks read:issue: " + NEW_TOKEN if refused_issue(st, got) else "")
+    logs = {}
+    for c in got or []:  # oldest first: the newest wins
+        body = (c.get("body") or "").replace("\r", "")
+        m = LOG_RE.match(body)
+        if m and m.group(1) == sha and (c.get("user") or {}).get("login") == "forgejo-actions":
+            logs.pop(m.group(2), None)
+            logs[m.group(2)] = tail(body[m.end():])
+    return logs, ""
+
+
 def ci_log(cfg, req):
-    """The failed job of a commit and the end of its log. Forgejo's API gives no job log, so the failing job posts it as a comment on the request, with the job's own token;
-    only a comment of the Actions user is believed."""
     _, br = branch_of(req)
     sha, pr = str(req.get("sha") or ""), find_pr(cfg, br)
-    failed = [r for r in ci_of(cfg, pr)["runs"] if r["state"] == "failure"]
-    check, url, log = (failed[0]["workflow"], failed[0]["url"], "") if failed else ("CI", pr["html_url"] if pr else "", "")
-    if pr is not None:
-        st, got = api(cfg, "GET", "/issues/%d/comments" % pr["number"])
-        for c in need(st, got, (200,), "reading the comments of the merge request") or []:  # oldest first: the newest wins
-            m = LOG_RE.match((c.get("body") or "").replace("\r", ""))
-            if m and m.group(1) == sha and (c.get("user") or {}).get("login") == "forgejo-actions":
-                check, log = "%s / %s" % (check, m.group(2)), tail(c["body"].replace("\r", "")[m.end():])
-    return {"check": check, "url": url, "log": log}
+    failed = failed_jobs(cfg, sha) if sha else {}
+    logs, unread = posted_logs(cfg, pr, sha)
+    # a check is "workflow / job" and either name may hold " / " itself: its job is the longest posted name it ends with
+    job_of = {name: max((job for job in logs if name == job or name.endswith(" / " + job)), key=len, default="") for name in failed}
+    jobs, given = [], set()
+    for name, url in failed.items():
+        job = job_of[name]
+        j = {"name": name, "url": url, "log": "", "unread": unread}
+        if job in logs and job not in given and len(given) < MAX_LOGS:
+            j["log"] = logs[job]
+            given.add(job)
+            if list(job_of.values()).count(job) > 1:
+                j["name"] += " (more than one failed job is named %s: this log may be another's)" % job
+        elif job in given:
+            j["note"] = "Its job name is that of a job above, so no log can be told apart for it."
+        elif job in logs:
+            j["note"] = "Its log is left out: too many jobs failed."
+        jobs.append(j)
+    if not jobs:  # no failed status to name the job by: the failed workflow, and the newest log posted for this commit
+        runs = [r for r in ci_of(cfg, pr)["runs"] if r["state"] == "failure"]
+        check, url = (runs[0]["workflow"], runs[0]["url"]) if runs else ("CI", pr["html_url"] if pr else "")
+        job, log = next(reversed(logs.items()), ("", ""))
+        jobs = [{"name": "%s / %s" % (check, job) if job else check, "url": url, "log": log, "unread": unread}]
+    return {"check": jobs[0]["name"], "url": jobs[0]["url"], "log": jobs[0]["log"], "jobs": jobs}
 
 
 def drop_branch(cfg, branch, number, head):
@@ -273,15 +330,8 @@ def ci_of(cfg, pr, base=False):
     """ci_status of a merge request's head commit (base: the base branch's own head): the base branch's required checks where it has any, else the Actions runs."""
     if pr is None:
         return {"state": "none", "sha": "", "url": "", "runs": [], "detail": "the card has no open merge request"}
-    sha, runs, page = pr["head"]["sha"], [], 1
-    while True:
-        st, got = api(cfg, "GET", "/actions/runs?head_sha=%s&limit=50&page=%d" % (sha, page))
-        got = need(st, got, (200,), "listing the CI runs of %s" % sha[:12])
-        batch = got.get("workflow_runs") or []
-        runs += batch
-        if len(batch) < 50 or len(runs) >= int(got.get("total_count") or 0):
-            break
-        page += 1
+    sha = pr["head"]["sha"]
+    runs = runs_of(cfg, sha)
     newest = {}  # (workflow, event) -> the newest run: a re-run of a run keeps its id, a second event (push, pull_request) is its own run
     for r in runs:
         if r.get("commit_sha") != sha:
@@ -317,6 +367,34 @@ def ci_of(cfg, pr, base=False):
     return {"state": state, "sha": sha, "url": pr["html_url"], "runs": out, "detail": detail}
 
 
+def runs_of(cfg, sha):
+    runs, page = [], 1
+    while True:
+        st, got = api(cfg, "GET", "/actions/runs?head_sha=%s&limit=50&page=%d" % (q(sha), page))
+        got = need(st, got, (200,), "listing the CI runs of %s" % sha[:12])
+        batch = got.get("workflow_runs") or []
+        runs += batch
+        if len(batch) < 50 or len(runs) >= int(got.get("total_count") or 0):
+            return runs
+        page += 1
+
+
+def run_numbers(runs, sha):
+    """The run number in a run's address -> the run, for this commit."""
+    out = {}
+    for r in runs:
+        m = RUN_LINK_RE.search(r.get("html_url", ""))
+        if m and r.get("commit_sha") == sha:
+            out[m.group(1)] = r
+    return out
+
+
+def posted_run(s, mine):
+    """The run a commit status is of, if the Actions runner posted it (no creator) and its link is a run of this commit; else None."""
+    m = RUN_LINK_RE.search(s.get("target_url") or "")
+    return mine.get(m.group(1)) if m and not s.get("creator") else None
+
+
 CTX_RE = re.compile(r"^.* \(([A-Za-z_]+)\)$")
 RUN_LINK_RE = re.compile(r"/actions/runs/([0-9]+)(/|$)")
 STATUS_STATE = {"success": "success", "failure": "failure", "error": "failure", "warning": "failure"}  # anything else (pending, absent) is not done
@@ -327,11 +405,7 @@ def protected_ci(cfg, pr, sha, checks, runs, base):
     (no creator) and its link is a run of this commit: one an account with write access posted is no proof that CI ran (R20 b)."""
     st, got = api(cfg, "GET", "/commits/%s/status?limit=100" % sha)
     got = need(st, got, (200,), "reading the checks of %s" % sha[:12])
-    mine = {}  # the run number in a run's address -> the run, for this commit
-    for r in runs:
-        m = RUN_LINK_RE.search(r.get("html_url", ""))
-        if m and r.get("commit_sha") == sha:
-            mine[m.group(1)] = r
+    mine = run_numbers(runs, sha)
     posted = [s for s in got.get("statuses") or []]
     out, problems = [], []
     for c in checks:
@@ -344,8 +418,7 @@ def protected_ci(cfg, pr, sha, checks, runs, base):
             problems.append("%s has not run yet" % c)
         for s in found:
             ctx = s.get("context", "")
-            m = RUN_LINK_RE.search(s.get("target_url") or "")
-            run = mine.get(m.group(1)) if m and not s.get("creator") else None
+            run = posted_run(s, mine)
             if run is None:
                 out.append({"workflow": ctx, "state": "pending", "url": "", "event": ev})
                 problems.append("%s has a status that is not from a CI run of this commit" % ctx)
@@ -540,7 +613,7 @@ def host_check(cfg):
         cls = cls or "auth"
     elif st == 403:
         msg = (u or {}).get("message", "")
-        problems.append("Forgejo refused to say who the token belongs to (403): %s. Make the bot's token with the scopes write:repository, read:user and write:user" % msg
+        problems.append("Forgejo refused to say who the token belongs to (403): %s. Make the bot's token with the scopes %s" % (msg, SCOPES)
                         if "scope" in msg else "Forgejo refused the token (403): %s" % msg)
         cls = cls or "forbidden"
     else:
@@ -548,7 +621,27 @@ def host_check(cfg):
         cls = cls or status_class(st)
     ok = not problems and bool(login)
     text = ("Forgejo %s answers; the token is the bot %s. Write access is checked when a project picks a repository." % (version, login)) if ok else "; ".join(problems)
-    return {"ok": ok, "api_version": version, "bot_login": login, "scopes": scopes, "problems": problems, "text": text, "class": "" if ok else (cls or "other")}
+    out = {"ok": ok, "api_version": version, "bot_login": login, "scopes": scopes, "problems": problems, "text": text, "class": "" if ok else (cls or "other")}
+    may = may_read_comments(cfg) if ok else None
+    if may is not None:
+        out["lacks"] = [] if may else ["read:issue"]
+        if not may:
+            out["text"] = "%s The bot token lacks read:issue: %s." % (text, NEW_TOKEN)
+    return out
+
+
+def refused_issue(st, got):
+    return st == 403 and "read:issue" in (got or {}).get("message", "")
+
+
+def may_read_comments(cfg):
+    """Whether the token may read comments (ci_log needs it): True, False for a 403 naming read:issue, None when it cannot be told."""
+    st, got = api(cfg, "GET", "/repos/search?limit=1", at_host=True, soft=True)
+    repos = got.get("data") if st == 200 and isinstance(got, dict) else None
+    full = str(repos[0].get("full_name", "")) if repos else ""
+    path = "/repos/%s/issues/comments?limit=1" % full if REPO_RE.match(full) else "/repos/issues/search?limit=1"
+    st, got = api(cfg, "GET", path, at_host=True, soft=True)
+    return True if st == 200 else False if refused_issue(st, got) else None
 
 
 def repo_list(cfg):
@@ -578,7 +671,7 @@ def repo_create(cfg, req):
         msg = (got or {}).get("message", "")
         why = "A repository with that name already exists: pick it from the list below, or give another name." if st == 409 else "Forgejo refused to make %s (HTTP %d): %s" % (name, st, msg)
         if st == 403 and "scope" in msg:  # Forgejo files POST /user/repos under write:user (the live answer of 15.0.11: "required scope(s): [write:user]")
-            why += ". Make the bot's token with the scopes write:repository, read:user and write:user (Integrations, Code hosts, the host's card, Change the bot token)"
+            why += ". Make the bot's token with the scopes %s (Integrations, Code hosts, the host's card, Change the bot token)" % SCOPES
         return {"ok": False, "repo": "", "created": False, "default_branch": "", "detail": why}
     need(st, got, (201,), "making the repository %s" % name)
 

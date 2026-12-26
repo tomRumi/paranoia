@@ -20,9 +20,10 @@ for n in ao-$S.dump ao-app-bin-$S ao-broker-bin-$S REVISION-$S; do
   [ "$(cat $D/$n)" = ORIGINAL ] && [ "$(ls $D | wc -l | tr -d ' ')" = 1 ] && pass "$n unchanged, nothing else written" || fail "$n was changed or other files were written: $(ls $D)"
 done
 echo "== 3. ops/deploy.sh runs the backup first and stops where it refuses (a copy of it in a tree with no build and a stand-in release check that says main, so a deploy that went on could not change anything)"
-mkdir -p $T/rel/ops; cp ops/deploy.sh ops/backup.sh ops/pins.txt ops/instance.sh $T/rel/ops/; printf 'main_release_or_refuse() { return 0; }\n' > $T/rel/ops/main-only.sh
+mkdir -p $T/rel/ops; cp ops/deploy.sh ops/outcome.sh ops/backup.sh ops/pins.txt ops/instance.sh ops/versions.sh ops/settle.sh $T/rel/ops/; printf 'main_release_or_refuse() { return 0; }\n' > $T/rel/ops/main-only.sh
 out=$(AO_DEPLOY_TEST_LOCKDIR=$T/lock bash $T/rel/ops/deploy.sh 2>&1); rc=$?
-[ $rc != 0 ] && echo "$out" | grep -q "$D/REVISION-$S exists, refusing" && ! grep -q '^deploy:' < <(echo "$out") && pass "deploy.sh stopped at the refusal: exit $rc, no deploy: line" || fail "deploy.sh went past the refused backup: exit $rc, output: $out"
+# the one deploy: line is how it ended (ops/outcome.sh): no step of the deploy said anything
+[ $rc = 3 ] && echo "$out" | grep -q "$D/REVISION-$S exists, refusing" && [ "$(grep -c '^deploy:' <<<"$out")" = 1 ] && grep -q '^deploy: .*: nothing was deployed; the backup refused or failed:' <<<"$out" && pass "deploy.sh stopped at the refusal: exit $rc, its one deploy: line says nothing was deployed" || fail "deploy.sh went past the refused backup: exit $rc, output: $out"
 [ "$(cat $D/REVISION-$S)" = ORIGINAL ] && [ "$(ls $D | wc -l | tr -d ' ')" = 1 ] && pass "and the backup is unchanged" || fail "the backup changed: $(ls $D)"
 echo "== 3b. ops/deploy.sh from a tree that is not a release of main (this one) refuses before the backup: nothing is written"
 out=$(bash ops/deploy.sh 2>&1); rc=$?

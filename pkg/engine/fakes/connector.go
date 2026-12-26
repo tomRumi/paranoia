@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,7 +58,10 @@ type CodeHost struct {
 	FenceCard    string   // only this card's request changes a fence path
 	Silent       bool     // the host answers nothing: every verb but manifest fails, and Update too
 	Log          string   // ci_log's log
-	NoWork       bool     // the branch holds nothing beyond main
+	LogFails     int      // the next ci_log calls fail with LogError, this many
+	LogError     string
+	Jobs         []map[string]any // ci_log's failed jobs; nil: the one job ci.yml / quick with Log
+	NoWork       bool             // the branch holds nothing beyond main
 	updates      int
 	Fence        bool   // the requests change a fence path: merge answers needs_owner until OwnerMerged
 	OwnerMerged  bool   // the owner has merged the fence requests in the host
@@ -167,7 +171,14 @@ func (h *CodeHost) code(verb, card, sha string) ([]byte, error) {
 		}
 		out["merged"] = h.merged[card] || (h.Fence || h.FenceCard == card) && h.OwnerMerged
 	case "ci_log":
+		if h.LogFails > 0 {
+			h.LogFails--
+			return nil, errors.New(h.LogError)
+		}
 		out = map[string]any{"check": "ci.yml / quick", "url": "http://fake/runs/" + card, "log": h.Log}
+		if h.Jobs != nil {
+			out["jobs"] = h.Jobs
+		}
 	case "branch_open":
 		out = map[string]any{"branch": "card/" + card, "sha": "base-" + sum(card), "url": "http://fake/src/card/" + card}
 	case "mr_open":

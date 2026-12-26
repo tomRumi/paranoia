@@ -39,6 +39,8 @@ type Broker struct {
 	CallLimit time.Duration
 	// ResearchUnit and ResearchPoll are the research wait's "minute" and how often its row is read (research.go); zero: a minute and a second. Tests set short ones.
 	ResearchUnit, ResearchPoll time.Duration
+	// RunCheckPickup and RunCheckPoll: how long run_check waits for the app to start a command, and how often it reads the row (runcheck.go); zero: the defaults. Tests set short ones.
+	RunCheckPickup, RunCheckPoll time.Duration
 	// UpstreamTLS is the TLS configuration of the connections to target servers (nil: the system's roots). Tests give it the certificate of their own server.
 	UpstreamTLS *tls.Config
 	// ModelPrivateOK lets the model route (modelproxy.go) dial a private or loopback address and use plain http: a test's own provider. Production leaves it false: https only, and a
@@ -309,11 +311,14 @@ func (lr *liveRun) logDone(id int64, status string, isErr bool, millis int64, re
 	}
 }
 
+// tooLargeToStore stands for arguments too large to keep (redactedJSON).
+const tooLargeToStore = `{"truncated":true}`
+
 // redactedJSON removes every secret value this run's gateway has handed out from text that is about to be stored (design 7 "Redaction").
 func (lr *liveRun) redactedJSON(b json.RawMessage) []byte {
 	out, _ := scrubSecrets(b, lr.b.knownSecrets(lr))
 	if len(out) > 8000 {
-		return []byte(`{"truncated":true}`)
+		return []byte(tooLargeToStore)
 	}
 	return out
 }

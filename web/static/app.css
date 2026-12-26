@@ -148,6 +148,7 @@ body.collapsed .nsep{height:12px;flex:none}
 .box-h{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--sp-2);padding:var(--sp-3) var(--sp-4);font-weight:500;min-height:44px} /* a long note beside a box's title goes under it instead of squeezing the title */
 .box-b{padding:0 var(--sp-4) var(--sp-4)}
 .rows>.sr{display:flex;align-items:center;gap:var(--sp-4);padding:var(--sp-3) var(--sp-4);border-top:1px solid var(--border);min-height:52px}.sr.wrap{flex-wrap:wrap;row-gap:var(--sp-1)}.sr.wrap>.grow{flex:1 1 240px}.sr.wrap>.why{flex-basis:100%} /* a row whose reason is a sentence (a harness not proven): the reason takes its own line, so it never squeezes the name beside it */
+.row.wrap>.inp.pick{flex:1 1 12rem} /* a picker narrower than this shows no name */
 .rows>.sr:first-child{border-top:0} .rows>.sr.col{align-items:stretch;gap:var(--sp-2)} /* a row that stacks its parts keeps them left-aligned and full width (the row itself centres across) */
 .sr .l{flex:1;min-width:0}.sr .l b{font-weight:500;display:block;font-size:var(--fs-body)}.sr .l small{font-size:var(--fs-small);line-height:1.375;color:var(--muted);display:block;margin-top:2px}
 
@@ -275,6 +276,7 @@ a.ctag:hover,a.ctag.on{background:var(--selected);border-color:var(--border3);co
 
 .cons .res{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3) var(--sp-2);flex-wrap:wrap;font-size:var(--fs-small);color:var(--muted)}
 .comp{position:relative;border:1px solid var(--border2);background:var(--surface);border-radius:var(--r-l);padding:var(--sp-2) var(--sp-3);display:flex;flex-direction:column;gap:var(--sp-2)}
+.chat-why:empty{display:none}.chat-note{white-space:pre-line;overflow-wrap:anywhere}
 .comp textarea{border:0;background:none;resize:none;outline:0;width:100%;min-height:40px;font-size:var(--fs-body);line-height:1.375;padding:0}
 .comp .cf{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;justify-content:flex-end}
 .send{width:var(--h);height:var(--h);border-radius:50%;background:var(--primary);color:var(--primary-fg);display:grid;place-items:center;flex:none}
@@ -620,6 +622,7 @@ pre.code{overflow-x:auto;max-width:100%} /* a recipe or log scrolls sideways ins
 .rich>*,.rich li>*{margin:0}.rich>*+*{margin-top:var(--sp-3)}.rich ul,.rich ol{padding-left:var(--sp-5)}.rich li+li,.rich li>ul,.rich li>ol{margin-top:var(--sp-1)} /* one gap between the parts of a text, a list close to the edge */
 .rich a{color:var(--brand);text-decoration:underline}
 .rich h1,.rich h2,.rich h3,.rich h4,.rich h5,.rich h6{font-size:var(--fs-body);line-height:1.375;font-weight:600}.rich>:is(h1,h2,h3,h4,h5,h6)+*{margin-top:var(--sp-1)}
+.msgl .rich blockquote{margin:0 0 var(--sp-2);padding-left:var(--sp-2);border-left:2px solid var(--border);color:var(--muted)}
 .rich pre{overflow-x:auto;max-width:100%}
 .rich table{display:block;overflow-x:auto;max-width:100%;border-collapse:collapse;overflow-wrap:normal}
 .rich th,.rich td{border:1px solid var(--border);padding:3px 8px;text-align:left;vertical-align:top}

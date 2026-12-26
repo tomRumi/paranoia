@@ -16,6 +16,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/ops"
+	"agent_orchestrator/pkg/store"
 )
 
 // Cause is the alert cause of the stops (pkg/domain/settings.AlertCauses).
@@ -43,11 +44,13 @@ type Card struct {
 	State     string
 	Placement int
 	Criteria  int
-	Asking    bool // a Decision waits on it
+	Asking    bool     // a Decision waits on it
+	Other     bool     // one that is not its own "Start X next?"
+	Waits     []string `db:"-"` // the cards it comes after that are not Done
 }
 
-// Ask is something that waits for the owner: a never-alone question or a Decision the deputy-owner filed for a block, which hold the project, or a card still blocked after the owner's
-// answer, which is the owner's and holds only its own place.
+// Ask is something that waits for the owner: a never-alone question or a Decision the deputy-owner filed for a block, or a card still blocked after the owner's answer. Each holds only
+// its own card; the last also keeps its place.
 type Ask struct {
 	Ref   string // stable per ask, part of its alert key
 	Card  string
@@ -63,14 +66,23 @@ func (a Ask) Says() string {
 	return fmt.Sprintf("%s asks %q", a.Card, a.Title)
 }
 
-// Held is the first ask that holds the project.
-func (s State) Held() (Ask, bool) {
+// Asked is the first question or Decision that waits for the owner's answer.
+func (s State) Asked() (Ask, bool) {
 	for _, a := range s.Asks {
 		if !a.Yours {
 			return a, true
 		}
 	}
 	return Ask{}, false
+}
+
+func (s State) asked(card string) bool {
+	for _, a := range s.Asks {
+		if !a.Yours && a.Card == card {
+			return true
+		}
+	}
+	return false
 }
 
 // Yours is the first card left to the owner.
@@ -102,10 +114,16 @@ type State struct {
 // Running: the deputy-owner runs this project (it may still be paused, stopped or waiting).
 func (s State) Running() bool { return s.Live && s.Stage != "" && len(s.Order) > 0 }
 
-// Next is the first card of the order that is still in the Backlog.
+// passed says whether a card of the Backlog is not to be started yet: it comes after a card that is not Done, or the owner's answer about it is open. Where only the owner starts
+// cards its own open proposal is that start, so it does not pass the card over.
+func (s State) passed(c Card) bool {
+	return len(c.Waits) > 0 || s.asked(c.Key) || c.Other || c.Asking && s.Stage != ""
+}
+
+// Next is the first card of the order that is still in the Backlog and can start.
 func (s State) Next() (Card, bool) {
 	for _, c := range s.Order {
-		if c.State == "idle" {
+		if c.State == "idle" && !s.passed(c) {
 			return c, true
 		}
 	}
@@ -154,12 +172,21 @@ func (r *Runs) read(ctx context.Context, tx pgx.Tx, project int64) (State, error
 
 func order(ctx context.Context, tx pgx.Tx, project int64) ([]Card, error) {
 	rows, err := tx.Query(ctx, `SELECT c.id, p.prefix||'-'||c.no, c.title, c.state, c.placement_seq, (SELECT count(*) FROM ao.card_criteria k WHERE k.card=c.id),
-		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.status='waiting')
+		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.status='waiting'),
+		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.status='waiting' AND NOT EXISTS (SELECT 1 FROM ao.deputy_wakes w WHERE w.decision_id=d.id AND w.kind='prepare'))
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.project_id=$1 AND c.run_position IS NOT NULL ORDER BY c.run_position`, project)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[Card])
+	cards, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Card])
+	if err != nil {
+		return nil, err
+	}
+	waits, err := store.Waits(ctx, tx, project, 0)
+	for i := range cards {
+		cards[i].Waits = waits[cards[i].ID]
+	}
+	return cards, err
 }
 
 func asks(ctx context.Context, tx pgx.Tx, project int64) ([]Ask, error) {

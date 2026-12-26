@@ -36,16 +36,9 @@ type UserRepo interface {
 	SetNtfyTopic(ctx context.Context, id int64, topic string) error
 }
 
-// ProjectRepo is what the settings pages read of the projects.
-type ProjectRepo interface {
-	// WithRepo is the slugs, in order, of the projects that hold a repository (a code connector) and are neither archived nor the system project.
-	WithRepo(ctx context.Context) ([]string, error)
-}
-
 // Repos are the repositories of one unit of work.
 type Repos interface {
 	Settings() Repo
-	Projects() ProjectRepo
 	Providers() ProviderRepo
 	Users() UserRepo
 	History() integrations.HistoryRepo
@@ -164,7 +157,7 @@ var AlertCauses = []AlertCause{
 	{"backup", "Nightly backup: failed or late"},
 	{"host_memory", "Host memory low, kernel out-of-memory kills"},
 	{"host_units", "Failed system units"},
-	{"deputy_runs", "The deputy-owner stopped, or waits for your answer, in a project it runs"},
+	{"deputy_runs", "The deputy-owner stopped, needs your answer, or a card's wait cannot end, in a project it runs"},
 	{"box", "Box check: services back, tailnet, exposure, updates, pending reboot"},
 	{"provider_limit", "Model limit reached, more than an hour to wait"},
 }

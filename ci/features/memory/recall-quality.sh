@@ -17,7 +17,7 @@ for q, g in [("seed/shared/recall-questions.json", ["seed/shared/memory/*.md", "
 sys.exit(bad)
 PY
 m4_up
-[ -n "$GP" ] && expect_ok "the guinea-pig project is made (memory, vault folder)" bin/ao provision $GP WPS software software
+[ -n "$GP" ] && expect_ok "the guinea-pig project is made (memory, vault folder)" bin/ao provision $GP GUI software software
 expect_ok "ao memory seed" bin/ao memory seed --seed-dir "$SD" --projects-dir "$PWD/ci/fixtures/projects"
 EV=${EVIDENCE_DIR:-$RD/evidence}; mkdir -p $EV
 res=$(ci/recall/run.sh $MEMURL/mcp http://127.0.0.1:$VPORT $EV 2>&1); echo "$res" | tail -n 36 | sed 's/^/      /'

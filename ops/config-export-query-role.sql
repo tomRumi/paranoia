@@ -21,7 +21,7 @@ ALTER ROLE ao_query NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NO
 REVOKE ALL ON ALL TABLES IN SCHEMA ao FROM ao_query;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA ao FROM ao_query;
 GRANT USAGE ON SCHEMA ao TO ao_query;
-GRANT SELECT ON ao.actors, ao.agent_sessions, ao.agent_versions, ao.agents, ao.artifacts, ao.build_bases, ao.build_cache, ao.card_criteria, ao.card_scratch, ao.card_tags, ao.cards, ao.chats, ao.code_hosts, ao.commands, ao.decisions, ao.deputy_wakes,
+GRANT SELECT ON ao.actors, ao.agent_sessions, ao.agent_versions, ao.agents, ao.artifacts, ao.build_bases, ao.build_cache, ao.card_criteria, ao.card_scratch, ao.card_tags, ao.card_waits, ao.cards, ao.chats, ao.code_hosts, ao.commands, ao.decisions, ao.deputy_wakes,
   ao.deputy_check_latest, ao.deputy_checks, ao.effects, ao.egress_cursor, ao.egress_gaps, ao.egress_hosts, ao.egress_refusals, ao.env_slots_0701, ao.env_versions, ao.envs,
   ao.evidence, ao.evidence_files, ao.goals_versions, ao.harness_versions, ao.history, ao.image_checks, ao.inbox_items, ao.instruction_versions, ao.log_lines, ao.mcp_tools,
   ao.message_attachments, ao.messages, ao.project_image_builds, ao.project_image_versions, ao.project_provision, ao.project_runs, ao.project_targets, ao.projects, ao.proposals, ao.provider_models, ao.providers, ao.research_scratch, ao.run_memory,
@@ -41,23 +41,27 @@ GRANT SELECT (id, run_key, kind, project_id, card_id, chat_id, session_id, agent
 -- a card's research: which question of which run, and how it went; never its text, which comes from the open web (PAR-170)
 GRANT SELECT (id, card_id, run_id, research_run_id, state, screen_outcome, screen_score, created_at, closed_at, given_run_id) ON ao.card_research TO ao_query;
 
+-- a run_check command: how it ended; never the command or its output, which may hold what the run read
+GRANT SELECT (id, run_id, card_id, state, exit_code, why, created_at, closed_at) ON ao.run_checks TO ao_query;
+
 -- Research text is not readable by ao_query (slice 10C): research() and the late-answer note, which both research-mark the deputy-owner's turn, are the only ways it reaches the
 -- deputy-owner. Rows, not columns, carry it, so it is closed by row-level security: a permissive policy keeps every row for every other role (the app, the broker, the export), and a
 -- restrictive one, for ao_query only, leaves out
 --   ao.messages   a research line (question or answer, with research_answer), and every line of a run that had open egress (the researcher's answers in a chat with it);
---   ao.log_lines  and ao.tool_calls: the rows of such a run.
+--   ao.log_lines  and ao.tool_calls: the rows of such a run;
+-- and, so that a memory note set aside is read only by the run that decides it (PAR-178): ao.proposals' notes, the thread lines about them, and every row of a chat that decides them.
 -- The key is the run's own open_egress (set when the walls let the run out) or writes_held (a turn of a session about a project, held like one), not its agent version's switches: an edit of the agent's reach after the run must not make what it read on
 -- the open web readable. An attended chat turn let out on the open web counts too: its text may carry web text. The runs themselves (their metadata) stay readable. The table owner
 -- (ao_owner, the migrations) is not subject to the policies; pg_dump runs as postgres, which bypasses them.
 CREATE OR REPLACE FUNCTION ao.web_text_run(run bigint) RETURNS boolean LANGUAGE sql STABLE SET search_path = ao, pg_catalog AS $f$
-  SELECT EXISTS (SELECT 1 FROM ao.runs r WHERE r.id = run AND (r.open_egress OR r.writes_held))
+  SELECT EXISTS (SELECT 1 FROM ao.runs r LEFT JOIN ao.chats c ON c.id = r.chat_id WHERE r.id = run AND (r.open_egress OR r.writes_held OR c.decides_notes))
 $f$;
 REVOKE ALL ON FUNCTION ao.web_text_run(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ao.web_text_run(bigint) TO ao_query;
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['messages', 'log_lines', 'tool_calls'] LOOP
+  FOREACH t IN ARRAY ARRAY['messages', 'log_lines', 'tool_calls', 'proposals'] LOOP
     EXECUTE format('ALTER TABLE ao.%I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('DROP POLICY IF EXISTS every_row ON ao.%I', t);
     EXECUTE format('CREATE POLICY every_row ON ao.%I AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true)', t);
@@ -65,7 +69,10 @@ BEGIN
   END LOOP;
 END $$;
 CREATE POLICY no_research_text ON ao.messages AS RESTRICTIVE FOR SELECT TO ao_query
-  USING (research IS NULL AND research_answer IS NULL AND (run_id IS NULL OR NOT ao.web_text_run(run_id)));
+  USING (research IS NULL AND research_answer IS NULL AND NOT memory_note AND (run_id IS NULL OR NOT ao.web_text_run(run_id))
+    AND NOT EXISTS (SELECT 1 FROM ao.chats c WHERE c.id = chat_id AND c.decides_notes));
+-- a memory note of a held run (PAR-178) is its text until the deputy-owner's own run has decided it, and the verdict's reason
+CREATE POLICY no_research_text ON ao.proposals AS RESTRICTIVE FOR SELECT TO ao_query USING (kind <> 'note');
 CREATE POLICY no_research_text ON ao.log_lines AS RESTRICTIVE FOR SELECT TO ao_query USING (NOT ao.web_text_run(run_id));
 CREATE POLICY no_research_text ON ao.tool_calls AS RESTRICTIVE FOR SELECT TO ao_query USING (run_id IS NULL OR NOT ao.web_text_run(run_id));
 

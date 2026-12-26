@@ -81,7 +81,6 @@ func Register(e core.Env, d Deps) *C {
 	m.HandleFunc("POST /settings/deputy", a(false, c.settingsSave))
 	m.HandleFunc("POST /settings/deputy/delegation", a(false, c.delegationSave))
 	m.HandleFunc("POST /settings/deputy/after-research", a(false, c.afterResearchSave))
-	m.HandleFunc("POST /settings/deputy/source", a(false, c.sourceSave))
 	m.HandleFunc("POST /settings/deputy/screen", a(false, c.screenSave))
 	m.HandleFunc("POST /settings/deputy/schedules", a(false, c.scheduleCreate))
 	m.HandleFunc("POST /settings/deputy/schedules/{id}", a(false, c.scheduleUpdate))
@@ -110,6 +109,14 @@ func (c *C) render(name string, v any) template.HTML {
 		return template.HTML(`<div class="sm"><span class="badge spill warn">could not draw this; logged</span></div>`)
 	}
 	return template.HTML(b.String())
+}
+
+// writeMsgs answers with the messages alone. What went wrong is said above the field, where the person is looking, in the place why names: "why_oob" for a button that was pressed,
+// "polled_oob" for the poll. The place is always sent, empty when all went well, so a reason goes with its cause and the poll never takes away why something pressed was refused.
+func (c *C) writeMsgs(w http.ResponseWriter, vm ThreadVM, why string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write([]byte(c.render("msgs", vm)))
+	w.Write([]byte(c.render(why, vm)))
 }
 
 func ownerOnly(w http.ResponseWriter, u *core.User) bool {
@@ -249,7 +256,13 @@ func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int
 	}
 	vm.Proposals, vm.Starts = c.proposalsVM(ctx, vm.ChatID), c.startsVM(ctx, vm.ChatID)
 	vm.CanEndResearch = c.Research != nil && u.CanDecide() && c.Research.Live(ctx, vm.ChatID)
-	return vm, c.markStop(ctx, &vm)
+	if err := c.markStop(ctx, &vm); err != nil {
+		return vm, err
+	}
+	var moving bool
+	vm.Notes, moving = c.notesVM(ctx, vm.ChatID)
+	vm.Pending = vm.Pending || moving
+	return vm, nil
 }
 
 // sidebar fills the left column: the agents, and the open agent's sessions.
@@ -280,6 +293,9 @@ func (c *C) markStop(ctx context.Context, vm *ThreadVM) error {
 	}
 	busy, err := c.Chats.Busy(ctx, vm.ChatID)
 	vm.Busy, vm.Pending = busy, vm.Pending || busy
+	if busy && err == nil {
+		vm.Researching, err = c.Chats.Researching(ctx, vm.ChatID)
+	}
 	return err
 }
 
@@ -308,6 +324,9 @@ func Page(tpl *template.Template, vm ThreadVM) core.Page {
 }
 
 func (c *C) thread(w http.ResponseWriter, r *http.Request, u *core.User) {
+	if c.gone(w, r, u) {
+		return
+	}
 	agent, chatID, ok := c.target(w, r, u)
 	if !ok {
 		return
@@ -316,12 +335,14 @@ func (c *C) thread(w http.ResponseWriter, r *http.Request, u *core.User) {
 	if err != nil {
 		vm.Error = err.Error()
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(c.render("msgs", vm)))
+	c.writeMsgs(w, vm, "polled_oob")
 }
 
 // send stores the message once per send key and answers with the thread (and a fresh key for the next message).
 func (c *C) send(w http.ResponseWriter, r *http.Request, u *core.User) {
+	if c.gone(w, r, u) {
+		return
+	}
 	agent, chatID, ok := c.one(w, r, u)
 	if !ok {
 		return
@@ -509,9 +530,8 @@ type SettingVM struct {
 	Saved         bool
 	Since         string // the watcher checks cards done since then; older ones wait for Check all
 	Off           []OffVM
-	Delegation    []ClassVM        // what the owner has delegated to the deputy-owner, one switch per class of its actions
-	AfterResearch []AfterVM        // which held actions a research-marked turn may take without Do it
-	Source        stsvc.SourcePage // the project whose repository a chat or a check finds in /work
+	Delegation    []ClassVM // what the owner has delegated to the deputy-owner, one switch per class of its actions
+	AfterResearch []AfterVM // which held actions a research-marked turn may take without Do it
 	Schedules     SchedulesVM
 	Screen        ScreenVM // how research answers are scored before the deputy-owner reads them
 }
@@ -545,7 +565,6 @@ func (c *C) settings(w http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	vm.Delegation = c.delegation(r.Context())
 	vm.AfterResearch = c.afterResearch(r.Context())
-	vm.Source, _ = c.Settings.SourceProject(r.Context()) // unreadable: nothing is named and none offered, which the row says
 	vm.Schedules = c.schedulesVM(r.Context(), u.CanDecide())
 	vm.Screen = c.screenVM(r.Context())
 	c.Core.Render(w, r, u, 200, core.Page{Title: "Deputy-owner", Crumbs: []core.Crumb{{Label: "Settings"}, {Label: "Deputy-owner"}}, Body: c.render("settings", vm)})
@@ -564,7 +583,7 @@ const tplText = `
 <tr><td class="fw-semibold text-nowrap">allow_unattended_oauth</td><td class="small text-body-secondary">On: when a card reaches Done, the deputy-owner checks it on its own, on the owner's subscription (OAuth). Off: a card waits for Check now.</td><td><span class="badge spill {{if .On}}ok{{else}}mu{{end}}" id="unattended-state">{{if .On}}On{{else}}Off{{end}}</span></td><td class="text-end">{{if .CanEdit}}<form method="post" action="/settings/deputy"><input type="hidden" name="on" value="{{if .On}}0{{else}}1{{end}}"><button class="btn btn-sm btn-outline-secondary" id="unattended-toggle">{{if .On}}Turn off{{else}}Turn on{{end}}</button></form>{{end}}</td></tr>
 {{range .Delegation}}<tr data-class="{{.Name}}"><td class="fw-semibold">May change: {{.Title}}</td><td class="small text-body-secondary">{{if .On}}On: the deputy-owner may {{.Words}}, as itself, in the history under its name, and you are told by phone after each action.{{else}}Off: the deputy-owner may not {{.Words}}.{{end}}{{if .Except}} Whatever the switch, it never touches {{.Except}}.{{end}}</td><td><span class="badge spill {{if .On}}ok{{else}}mu{{end}}" id="delegate-{{.Name}}-state">{{if .On}}On{{else}}Off{{end}}</span></td><td class="text-end">{{if $.CanEdit}}<form method="post" action="/settings/deputy/delegation"><input type="hidden" name="class" value="{{.Name}}"><input type="hidden" name="on" value="{{if .On}}0{{else}}1{{end}}"><button class="btn btn-sm btn-outline-secondary" id="delegate-{{.Name}}">{{if .On}}Turn off{{else}}Turn on{{end}}</button></form>{{end}}</td></tr>{{end}}
 {{if .Since}}<tr><td class="fw-semibold">Checked on their own</td><td colspan="3" class="small text-body-secondary">Cards done since {{.Since}}, at most two at once. Cards done before then are checked when you ask (Check all on the chat page).</td></tr>{{end}}
-{{range .Off}}<tr data-off="{{.Slug}}"><td class="fw-semibold">{{.Slug}}</td><td class="small text-body-secondary">{{.Line}}.</td><td></td><td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="/projects/{{.Slug}}/settings">Project settings</a></td></tr>{{end}}</tbody></table></div><div class="mt-4" id="source-row"><h2 class="h6 mb-1">Source it reads <span class="badge spill {{if .Source.Current}}ok{{else}}mu{{end}}" id="source-state">{{if .Source.Current}}{{.Source.Current}}{{else}}none{{end}}</span></h2><p class="small text-body-secondary mb-2">The project whose repository the deputy-owner and every chat find in /work, read-only, at the commit Paranoia runs. It keeps its own code host, token and webhook; nothing is copied. Pick the project that holds Paranoia's own repository.</p>{{if .CanEdit}}<form method="post" action="/settings/deputy/source" class="d-flex flex-wrap gap-2"><select class="form-select form-select-sm w-auto" name="project" aria-label="Project whose source it reads"><option value=""{{if not .Source.Current}} selected{{end}}>none</option>{{range .Source.Options}}<option value="{{.}}"{{if eq . $.Source.Current}} selected{{end}}>{{.}}</option>{{end}}</select><button class="btn btn-sm btn-outline-secondary" id="source-save">Save</button></form>{{end}}</div>
+{{range .Off}}<tr data-off="{{.Slug}}"><td class="fw-semibold">{{.Slug}}</td><td class="small text-body-secondary">{{.Line}}.</td><td></td><td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="/projects/{{.Slug}}/settings">Project settings</a></td></tr>{{end}}</tbody></table></div>
 {{template "screen" .}}{{template "after_research" .}}
 {{template "schedules" .Schedules}}{{if .Saved}}<div class="small text-body-secondary">Saved.</div>{{end}}</div>{{end}}
 `

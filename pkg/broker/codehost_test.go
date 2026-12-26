@@ -13,6 +13,8 @@ import (
 
 	"agent_orchestrator/pkg/connector"
 	"agent_orchestrator/pkg/domain/integrations"
+	service "agent_orchestrator/pkg/service/integrations"
+	"agent_orchestrator/pkg/store"
 )
 
 const (
@@ -28,6 +30,8 @@ type miniForgejo struct {
 	calls []string // "METHOD path token"
 	hooks []map[string]any
 	made  []map[string]any // the bodies POST /user/repos took
+	// noIssues is a token that may not read comments (no read:issue); newToken is one more the host accepts, as the bot's.
+	noIssues, newToken string
 }
 
 func newMiniForgejo(t *testing.T) *miniForgejo {
@@ -37,6 +41,9 @@ func newMiniForgejo(t *testing.T) *miniForgejo {
 		defer f.mu.Unlock()
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "token ")
 		who := map[string]string{hostToken: "host", projectToken: "project"}[tok]
+		if f.newToken != "" && tok == f.newToken {
+			who = "host"
+		}
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+who)
 		say := func(code int, v any) { w.WriteHeader(code); json.NewEncoder(w).Encode(v) }
 		if who == "" {
@@ -44,6 +51,12 @@ func newMiniForgejo(t *testing.T) *miniForgejo {
 			return
 		}
 		switch p := strings.TrimPrefix(r.URL.Path, "/api/v1"); {
+		case p == "/repos/search":
+			say(200, map[string]any{"data": []any{map[string]any{"full_name": "acme/app"}}})
+		case p == "/repos/acme/app/issues/comments" && tok == f.noIssues:
+			say(403, map[string]any{"message": "token does not have at least one of required scope(s): [read:issue]"})
+		case p == "/repos/acme/app/issues/comments":
+			say(200, []any{})
 		case p == "/version":
 			say(200, map[string]any{"version": "15.0.11"})
 		case p == "/user":
@@ -206,6 +219,34 @@ func mustID(t *testing.T, w *world, name string) int64 {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// PAR-207: the update reads "lacks read:issue", writes a new token the way the page does, and the next check sees it at once, though the broker keeps vault values for a minute.
+func TestANewHostTokenIsSeenAtOnceByTheNextCheck(t *testing.T) {
+	w, fj, a, _ := codeHostWorld(t)
+	fj.noIssues, fj.newToken = hostToken, "0123456789abcdef0123456789abcdef01234567"
+	if w.b.Vault.CacheTTL != 0 {
+		t.Fatalf("the broker's vault client must keep its default cache here, not %s", w.b.Vault.CacheTTL)
+	}
+	sock := filepath.Join(t.TempDir(), "admin.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go a.Serve(ctx, sock)
+	waitSock(sock)
+	adm := AdminClient{Sock: sock}
+	svc := &service.CodeHosts{UoW: store.UnitOfWork{DB: w.pool}, Broker: CodeHostBroker{C: adm}, Vault: CredentialVault{C: adm}, GlobalMount: "agent_orchestrator"}
+	before, err := svc.Check(ctx, "forgejo")
+	if err != nil || !before.OK || len(before.Lacks) != 1 || before.Lacks[0] != "read:issue" {
+		t.Fatalf("with the old token: %+v %v", before, err)
+	}
+	var actor int64
+	if err := w.pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE kind='system' ORDER BY id LIMIT 1`).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	after, err := svc.SetToken(ctx, actor, "forgejo", fj.newToken)
+	if err != nil || !after.OK || after.Lacks == nil || len(after.Lacks) != 0 {
+		t.Fatalf("right after the new token: %+v %v", after, err)
+	}
 }
 
 // POST /codehost/<name>/<verb>: host_check and repo_list run with the host's address and token in the code host's work directory; any other verb is refused; a host with no

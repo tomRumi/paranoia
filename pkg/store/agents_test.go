@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -231,5 +232,42 @@ func TestAnAgentIsCreatedWithItsFirstVersionOnPostgres(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT count(*) FROM ao.actors WHERE name='bad-model'`).Scan(&left)
 	if left != 0 {
 		t.Fatalf("a refused create left %d actors", left)
+	}
+}
+
+// The Config form's harness picker offers what the save rule accepts: a harness whose manifest lists no sign-in kind works with every provider there is.
+func TestTheHarnessPickerFollowsTheSaveRule(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := agentDB(t)
+	dbtest.Harness(t, ctx, pool, "any", "1", `[]`, true)
+	dbtest.Harness(t, ctx, pool, "other", "1", `["anthropic_key"]`, true)
+	for provider, want := range map[string]string{"p1": "any=true other=false pi=true", "gone": "any=false other=false pi=false"} {
+		hs, err := (store.AgentUnit{DB: pool}).Read().Agents().ProvenHarnesses(ctx, provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, h := range hs {
+			got = append(got, fmt.Sprintf("%s=%v", h.Name, h.Works))
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("provider %s: %v, want %s", provider, got, want)
+		}
+	}
+}
+
+// The pick that follows the provider prefers a harness that names its sign-in kind over one that accepts any, whatever their names.
+func TestTheFollowingPickPrefersAHarnessThatNamesTheKind(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := agentDB(t)
+	dbtest.Harness(t, ctx, pool, "any", "1", `[]`, true)
+	hs, err := (store.AgentUnit{DB: pool}).Read().Agents().ProvenHarnesses(ctx, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range dom.PickHarness(hs, "gone", true) {
+		if h.On != (h.Name == "pi") {
+			t.Errorf("%s picked=%v, want pi", h.Name, h.On)
+		}
 	}
 }

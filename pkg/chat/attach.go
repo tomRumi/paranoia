@@ -155,7 +155,7 @@ func addMessage(ctx context.Context, tx pgx.Tx, chatID, by int64, key, text stri
 	err = tx.QueryRow(ctx, `INSERT INTO ao.messages(chat_id, role, body, client_key, created_by, page) VALUES ($1,'user',$2,$3,$4,$5) ON CONFLICT (chat_id, client_key) DO NOTHING RETURNING id`,
 		chatID, text, key, by, page).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `SELECT id FROM ao.messages WHERE chat_id=$1 AND client_key=$2`, chatID, key).Scan(&id)
+		id, err = stored(ctx, tx, chatID, key, text, pics)
 		return id, true, err
 	} else if err != nil {
 		return 0, false, err
@@ -164,6 +164,26 @@ func addMessage(ctx context.Context, tx pgx.Tx, chatID, by int64, key, text stri
 		return 0, false, err
 	}
 	return id, false, link(ctx, tx, id, pics)
+}
+
+// ErrChanged refuses a send that repeats a stored key with another text or other pictures: the earlier send arrived although the browser was told nothing, and the form was edited since.
+var ErrChanged = errors.New("your earlier send had arrived: it is above. What you changed since was not sent; press Send to send it as a new message")
+
+// stored is the message kept under the key: its id when it is the one sent now, else ErrChanged.
+func stored(ctx context.Context, tx pgx.Tx, chatID int64, key, text string, pics []picture) (id int64, err error) {
+	arts := []int64{}
+	for _, p := range pics {
+		arts = append(arts, p.art)
+	}
+	var same bool
+	err = tx.QueryRow(ctx, `SELECT m.id, m.body=$3 AND
+		ARRAY(SELECT a.sha256 FROM ao.message_attachments x JOIN ao.artifacts a ON a.id=x.artifact_id WHERE x.message_id=m.id ORDER BY x.n) =
+		ARRAY(SELECT a.sha256 FROM unnest($4::bigint[]) WITH ORDINALITY u(art, n) JOIN ao.artifacts a ON a.id=u.art ORDER BY u.n)
+		FROM ao.messages m WHERE m.chat_id=$1 AND m.client_key=$2`, chatID, key, text, arts).Scan(&id, &same)
+	if err == nil && !same {
+		err = ErrChanged
+	}
+	return id, err
 }
 
 // withAttachments gives each message its pictures.

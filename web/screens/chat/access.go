@@ -117,8 +117,7 @@ func (c *C) access(w http.ResponseWriter, r *http.Request, u *core.User, do func
 	if derr != nil && vm.Error == "" {
 		vm.Error = derr.Error()
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(c.render("msgs", vm)))
+	c.writeMsgs(w, vm, "why_oob")
 }
 
 // The waiting request's form is hx-preserve: the thread is redrawn every two seconds while an answer is under way, and what is being typed must stay.

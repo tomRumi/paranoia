@@ -11,8 +11,8 @@ fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
 expect_ok()   { local name=$1 f; shift; f=$(mktemp /srv/ao_ci/data/exp.XXXXXX); if "$@" >"$f" 2>&1; then pass "$name"; else local rc=$?; fail "$name (exit $rc)"; sed 's/^/      /' "$f" | tail -n 15; fi; rm -f "$f"; }
 expect_fail() { local name=$1 f; shift; f=$(mktemp /srv/ao_ci/data/exp.XXXXXX); if "$@" >"$f" 2>&1; then fail "$name (expected non-zero exit)"; else pass "$name -> refused: $(tail -n 1 "$f" | cut -c1-140)"; fi; rm -f "$f"; }
 skip() { echo "NOT RUN  $*"; SKIPS=$((SKIPS+1)); }   # a part that did not run: said, counted, and finish() does not call the item ALL PASS
-skip_covered() { local h=$1; shift; skip "$* [covered by the root half ci/box/$h.sh]"; echo "SKIP COVERED BY: $h"; }
-skip_owner() { skip "$*: $NO_OWNER_CFG"; echo "SKIP OWNER CONFIG"; }   # a part that needs the owner's config (AO_CONFIG_DIR), which is not part of Paranoia: ci/features/run.sh says it and passes   # a skipped part whose proof is a root half that ci/box/run.sh all runs: ci/run-all then lists it under "skipped" and stays ok
+skip_covered() { local h=$1; shift; skip "$* [the root half ci/box/$h.sh runs it; not run here]"; echo "SKIP COVERED BY: $h"; }
+skip_owner() { skip "$*: $NO_OWNER_CFG"; echo "SKIP OWNER CONFIG"; }   # a part that needs the owner's config (AO_CONFIG_DIR), which is not part of Paranoia: ci/features/run.sh says it and passes   # a skipped part whose proof is a root half that ci/box/run.sh all runs: ci/run-all then says not-run for the item, lists it under "skipped" and stays ok
 . "$(dirname "${BASH_SOURCE[0]}")/owner.sh"   # OWNER_CFG, NO_OWNER_CFG, guinea_pig, real_site_host: the owner's config is not in Paranoia
 # owner_seed: a seed directory for the parts that need the owner's guinea-pig project (its memory notes, recall questions, own skills): Paranoia's seed/ with the owner's projects/ laid
 # on it, the overlay ci/real/M3real.sh makes for its workflow. Without owner config it is seed/ itself.

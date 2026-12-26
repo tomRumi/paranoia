@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -116,7 +117,11 @@ func (s *Cards) cardID(ctx context.Context, tx pgx.Tx, key string) (int64, int64
 	if i < 0 {
 		return 0, 0, ErrInput("No such card.")
 	}
-	err := tx.QueryRow(ctx, `SELECT c.id, c.project_id FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE p.prefix=$1 AND c.no=$2::int FOR UPDATE OF c`, key[:i], key[i+1:]).Scan(&id, &project)
+	no, err := strconv.ParseInt(key[i+1:], 10, 32)
+	if err != nil {
+		return 0, 0, ErrInput("No such card.")
+	}
+	err = tx.QueryRow(ctx, `SELECT c.id, c.project_id FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE p.prefix=$1 AND c.no=$2 FOR UPDATE OF c`, key[:i], no).Scan(&id, &project)
 	if err == pgx.ErrNoRows {
 		return 0, 0, ErrInput("No such card.")
 	}
@@ -341,6 +346,13 @@ func (s *Cards) SetList(ctx context.Context, key, list string, by contract.Actor
 	id, project, err := s.cardID(ctx, tx, key)
 	if err != nil {
 		return err
+	}
+	var closed bool
+	if err := tx.QueryRow(ctx, `SELECT backlog_list='closed' FROM ao.cards WHERE id=$1`, id).Scan(&closed); err != nil {
+		return err
+	}
+	if closed {
+		return contract.Refuse(409, "%s is closed. Reopen it first.", key)
 	}
 	ct, err := tx.Exec(ctx, `UPDATE ao.cards SET backlog_list=$2, updated_at=now() WHERE id=$1 AND state='idle' AND stage_key='backlog'`, id, list)
 	if err != nil {

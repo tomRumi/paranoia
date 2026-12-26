@@ -6,28 +6,20 @@ package broker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"agent_orchestrator/pkg/decision"
-	"agent_orchestrator/pkg/graph"
+	"agent_orchestrator/pkg/store"
 )
 
 func (lr *liveRun) checkDecision(ctx context.Context, r typedResult) error {
-	var raw []byte
-	var node string
-	err := lr.b.Pool.QueryRow(ctx, `SELECT w.graph, coalesce(r.node_id,'') FROM ao.runs r JOIN ao.workflow_versions w ON w.id=r.workflow_version_id WHERE r.id=$1`, lr.grant.RunID).Scan(&raw, &node)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("the result could not be checked, so it was not recorded: %v", err)
-	}
-	g, err := graph.Parse(raw)
+	g, node, err := store.RunStep(ctx, lr.b.Pool, lr.grant.RunID)
 	if err != nil {
 		return fmt.Errorf("the result could not be checked, so it was not recorded: %v", err)
+	}
+	if g == nil {
+		return nil
 	}
 	if _, owed := g.OwnerGateAfter(node, r.Verdict); !owed {
 		return nil

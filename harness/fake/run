@@ -18,6 +18,7 @@
 #   ready_problem env|cfg|prov   the ready verb reports an environment problem, a configuration problem, or the provider being busy (it names it)
 #   ready_host H the `ready` verb also makes a CONNECT through $HTTPS_PROXY to H:443; no 200 from the proxy is an environment problem
 #                silent (no events, never finishes)  oom (allocates past the memory limit)  partial (half a result, then exit 137 as if killed)  garbage (result.json is not JSON)
+#                forks (starts processes past the process limit, then exits with `exit`)   oomchild (a child is killed for memory, then exit 13)
 #                big (a 12 MB result)  lie (result says pass, exit 1)  enospc (the disk fills up: a write fails, exit 1)
 # Verbs: ready | start <msg> | deliver <msg> | export <dir> | end. SIGTERM: exit 143. Unknown verb: exit 2.
 # The script is /config/fake.json, the file a driver writes per run. A run that is given none (the product's own renderer writes no fake.json) reads fake.json beside this file, so a scripted
@@ -64,7 +65,7 @@ ready_verb() {
   case "$ans" in *'"ready":true'*) return 0;; *) return 1;; esac
 }
 # factory NAME JSON-ARGS : one tools/call on the broker's factory server; prints the answer. A refusal or an error is a failure of this call.
-factory() { curl -s -m 20 --unix-socket "$sock" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+factory() { curl -s -m "${4:-20}" --unix-socket "$sock" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" "http://broker/mcp/${3:-factory}"; }
 # checked ANSWER MARKER : a tools/call answer that carries no result, or says isError, ends the run with exit 13 and the marker in /outbox/fault.txt
 checked() { case "$1" in *'"result"'*) case "$1" in *'"isError":true'*) echo "$2" > /outbox/fault.txt; exit 13;; esac;; *) echo "$2" > /outbox/fault.txt; exit 13;; esac; }
@@ -76,6 +77,14 @@ case "$verb" in
   end)     rm -rf /state/* 2>/dev/null; exit 0 ;;
   *)       echo "unknown verb: $verb" >&2; exit 2 ;;
 esac
+# the container's own limits, written when this shell ends (lib.sh limits_write of the real harnesses, in plain sh): builtins only
+limits_write() {
+  max=null; oom=null; kill=null
+  { while read -r k v; do [ "$k" = max ] && max="$v"; done < /sys/fs/cgroup/pids.events; } 2>/dev/null
+  { while read -r k v; do case "$k" in oom) oom="$v";; oom_kill) kill="$v";; esac; done < /sys/fs/cgroup/memory.events; } 2>/dev/null
+  printf '{"pids_max":%s,"oom":%s,"oom_kill":%s}\n' "$max" "$oom" "$kill" > /outbox/limits.json 2>/dev/null
+}
+rm -f /outbox/limits.json; trap limits_write EXIT
 if [ "$verb" = deliver ] && [ ! -s /state/session ]; then echo "no session to resume" >&2; exit 10; fi
 trap 'exit 143' TERM INT
 echo "$verb" >> /state/verbs   # which wakes this session has had (start, then deliver ...): a test reads it to see that a Re-run, a retry and an answer continue the session
@@ -97,6 +106,9 @@ case "$ft" in
   silent)  echo silent > /outbox/fault.txt; while :; do sleep 1; done ;;
   oom)     echo oom > /outbox/fault.txt; x=$(head -c 400000000 /dev/zero | tr '\0' a); echo "${#x}" > /dev/null; exit 0 ;;
   partial) echo partial > /outbox/fault.txt; printf '{"session":"' > /outbox/result.json; exit 137 ;;  # a process cannot SIGKILL itself when it is PID 1 of the container: 137 is what the runtime would report
+  forks)   echo forks > /outbox/fault.txt; c=$(num exit); printf '{"t":%s,"kind":"tool","text":"shell {\\"cmd\\":\\"start many\\"}"}\n' "$(date +%s)" >> /outbox/events.jsonl
+           ( i=0; while [ "$i" -lt 5000 ]; do sleep 5 & i=$((i+1)); done ) 2>/dev/null; exit "${c:-13}" ;;
+  oomchild) echo oomchild > /outbox/fault.txt; ( x=$(head -c 400000000 /dev/zero | tr '\0' a); echo "${#x}" ) > /dev/null 2>&1; exit 13 ;;
   enospc)  dd if=/dev/zero of=/tmp/big bs=1M count=64 2>/dev/null || { echo enospc > /outbox/fault.txt; exit 1; } ;;
 esac
 change_work() {
@@ -110,10 +122,16 @@ change_work() {
     printf '{"t":%s,"kind":"log","text":"the fake harness could not commit its change in /work: %s"}\n' "$(date +%s)" "$(printf %s "$out" | tr '\n"\\' '   ' | cut -c1-300)" >> /outbox/events.jsonl
   fi
 }
+# own_check: a command Paranoia runs (run_check, which answers when the command has ended), once per start. The gate section may ask for it, and a tester's pass rests on it without any section.
+own_check() {
+  [ -z "${ran_check:-}" ] || return 0; ran_check=1
+  r=$(factory run_check '{"command":"echo checked"}' factory 700); echo "$r" >> /outbox/gate-evidence.txt
+  checked "$r" gate-check-failed
+}
 # gate_evidence: what a competent agent does with the section "What the gate asks of you" of /inbox/ready.md (pkg/evidence Brief writes it from the gate's own config, one line per required entry:
 # `- KIND "LABEL": how [MARKER]`): each entry is done through the same tools a real agent has, whichever gate or workflow it is, routed on the MARKER that ends the line and nothing else: [kind:K]
 # attach_evidence for a kind that is a file (a screenshot is a real 1x1 PNG: the importer judges the bytes), [read-other:SERVER] a read tool call on a server other than SERVER (the reviewer's own look),
-# [own-check] a command run. Off when fake.json scripts a `tool` (the script is
+# [own-check] a command Paranoia runs (the factory tool run_check). Off when fake.json scripts a `tool` (the script is
 # explicit and wins) or says "gate_evidence": false; with no broker socket or no section there is nothing to do.
 gate_evidence() {
   [ -S "$sock" ] && [ -s /inbox/ready.md ] || return 0
@@ -135,10 +153,7 @@ gate_evidence() {
           curl -s -m 20 --unix-socket "$sock" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
             -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":{}}}" "http://broker/mcp/$srv" > /outbox/gate-read.txt; break
         done ;;
-      own-check)
-        printf '{"t":%s,"kind":"tool","text":"shell {\\"cmd\\":\\"echo checked\\"}"}\n' "$(date +%s)" >> /outbox/events.jsonl
-        sh -c 'echo checked' > /dev/null && res=ok || res=failed
-        printf '{"t":%s,"kind":"tool","text":"result %s"}\n' "$(date +%s)" "$res" >> /outbox/events.jsonl ;;
+      own-check) own_check ;;
       *)
         case "$kind" in screenshot|diff|report|link|reviewer_check|checklist|transcript) ;; *) continue ;; esac
         f="gate-$k-$kind"; extra=
@@ -208,21 +223,15 @@ if [ -S "$sock" ]; then   # the agent's way: tell the broker; result.json then h
     if [ -n "$ux" ] && { [ -z "$by" ] || grep -q "\"agent\": *\"$by\"" /config/role.json 2>/dev/null; }; then ideas=",\"ux_ideas\":[{\"title\":\"$ux\",\"body_md\":\"filed by the fake harness\"}]"; fi
     # an agent grades only when its ready.md says it may (the grades right); the broker refuses a grade from any other agent
     crit=; if grep -q "^You may grade this card's acceptance criteria" /inbox/ready.md 2>/dev/null; then for a in $(sed -n '/^## Acceptance criteria$/,/^## What has happened to the card$/p' /inbox/history.md 2>/dev/null | sed -n 's/^- \(A[0-9][0-9]*\) (.*/\1/p' | sort -u); do crit="$crit${crit:+,}{\"id\":\"$a\",\"grade\":\"pass\",\"evidence\":\"the fake harness grades every criterion pass\"}"; done; fi   # a checker grades each acceptance criterion of the card (the ids listed in history.md) on its own
+    if grep -q '^Verdict words for submit_result at this step: approve, send_back, escalate' /inbox/ready.md; then case "$v" in pass) v=approve ;; bug|fail) v=send_back ;; esac; fi   # a gate step takes the gate's words
     cnf=; [ "$v" = could_not_finish ] && cnf=",\"cause\":\"agent\",\"needs\":\"$sm\""   # could_not_finish carries a cause and needs
     dec=; if grep -q '^Decision for the owner:' /inbox/ready.md /inbox/delta.md 2>/dev/null; then   # the duty its brief states: hand in the whole decision
       o() { printf '{"label":"%s","consequence":"%s","pros":"nothing to do","cons":"none","cost_risk":"none","undo":"a new card","leads_to":"%s"}' "$1" "$2" "$3"; }
       dec=",\"decision\":{\"what\":\"Accept the fake run's work?\",\"why\":\"the step is done\",\"options\":[$(o 'Accept it' 'the card goes on' go_on),$(o 'Send it back' 'the step runs again' send_back)],\"recommended\":\"Accept it\",\"reason\":\"the fake harness changes nothing that matters\"}"; fi
     sub="{\"verdict\":\"$v\",\"summary\":\"$sm\"$cnf$dec,\"ruled_out\":[\"the fake harness checks nothing\"],\"criteria\":[$crit]$ideas}"
+    # like a competent agent: whoever has run_check uses it before saying pass, so the pass does not depend on the words of a refusal
+    case "$v" in pass|approve) if [ "$(flag gate_evidence)" != false ] && grep -q '^- run_check:' /inbox/ready.md; then own_check; fi ;; esac
     r=$(factory submit_result "$sub")
-    # a refusal that says no command ended ok is acted on once, as a competent agent does: run the command (a real one) and let the harness record the call, then say the same result again. The
-    # product reads the run's log about once a second, so the agent waits a moment. What the product accepts is its own record (the tool lines), never text the agent attaches. The two facts (an
-    # error, and the words) are read apart: the order of the fields in the JSON answer is the server's, not ours.
-    case "$r" in *'"isError":true'*) case "$r" in *'no command that ended ok'*)
-        printf '{"t":%s,"kind":"tool","text":"shell {\\"cmd\\":\\"echo did-the-work\\"}"}\n' "$(date +%s)" >> /outbox/events.jsonl
-        sh -c 'echo did-the-work' > /dev/null && res=ok || res=failed
-        printf '{"t":%s,"kind":"tool","text":"result %s"}\n' "$(date +%s)" "$res" >> /outbox/events.jsonl
-        sleep 3
-        r=$(factory submit_result "$sub") ;; esac ;; esac
     echo "$r" > /outbox/submit.txt
     checked "$r" submit-failed
   fi

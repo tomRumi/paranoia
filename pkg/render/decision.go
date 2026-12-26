@@ -27,17 +27,10 @@ func (r *Renderer) decisionText(ctx context.Context, x *run) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// the words to try: the ones the step routes on; where it routes on none, the gate reviewer's own, or any word at all
+	// the words to try: the ones the step accepts; where it lists none, any word at all
 	try, free := words, false
 	if len(try) == 0 {
-		if n := g.Node(x.Node); n != nil && n.Type == "gate" {
-			try = []string{"approve", "escalate"}
-		} else {
-			try, free = []string{"done"}, true
-			if _, ok := g.OwnerGateAfter(x.Node, "done"); !ok { // a checker whose own gate asks the owner only when it escalates
-				try, free = []string{"escalate"}, false
-			}
-		}
+		try, free = []string{"done"}, true
 	}
 	var owing []string
 	gate := ""
@@ -67,7 +60,11 @@ func (r *Renderer) decisionText(ctx context.Context, x *run) (string, error) {
 			return "", err
 		}
 		if chosen == "send_back" {
-			fmt.Fprintf(&b, "%s sent the work back (the words are under what was answered on the card). If they ask for a change, answer with the verdict bug and say what to change: it is the only way from here to the step that changes it.\n\n", named(account, kind))
+			word := "bug"
+			if g.ReadByGate(x.Node) {
+				word = "send_back"
+			}
+			fmt.Fprintf(&b, "%s sent the work back (the words are under what was answered on the card). If they ask for a change, answer with the verdict %s and say what to change: it is the only way from here to the step that changes it.\n\n", named(account, kind), word)
 		}
 	}
 	return b.String(), nil
@@ -164,11 +161,15 @@ func (r *Renderer) answersSection(ctx context.Context, card int64) (string, erro
 	return b.String(), nil
 }
 
-// verdictText is the vocabulary of this step, read from the graph (store.RunVerdicts): the words the workflow routes on after this node. submit_result refuses any other (pkg/broker/result.go), so
-// the run is told them here. Nothing for a step that no verdict condition follows: the role's own words apply.
-func verdictText(words []string) string {
+// verdictText is the vocabulary of this step, read from the graph (store.RunVerdicts). submit_result refuses any other (pkg/broker/result.go), so the run is told the words here; where an agent's
+// gate reads the verdict (gateStep) it is told what each does. Nothing for a step that lists none: the role's own words apply.
+func verdictText(words []string, gateStep bool) string {
 	if len(words) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Verdict words for submit_result at this step: %s. The workflow routes on these and a result with any other word is refused; if you cannot finish, submit could_not_finish.\n\n", strings.Join(words, ", "))
+	why := "The workflow routes on these and a result with any other word is refused"
+	if gateStep {
+		why = "approve: the card goes on. send_back: it goes back to the step that did the work, with your words. escalate: the owner is asked, and your result carries the decision. Any other word is refused"
+	}
+	return fmt.Sprintf("Verdict words for submit_result at this step: %s. %s; if you cannot finish, submit could_not_finish.\n\n", strings.Join(words, ", "), why)
 }

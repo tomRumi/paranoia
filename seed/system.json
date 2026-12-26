@@ -63,6 +63,7 @@
     },
     "ro_strategy": "gateway_allowlist",
     "tools": {
+     "decide_notes": "read",
      "list_cards": "read",
      "get_card": "read",
      "get_change": "read",

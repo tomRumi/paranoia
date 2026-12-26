@@ -335,16 +335,17 @@ func liveCheckAfter(g *graph.Graph, publish *graph.Node) *graph.Node {
 	return nil
 }
 
-// publishBefore is the connector node whose Live check this condition routes: condition <- read-only agent <- connector, on next edges.
+// publishBefore is the connector node whose Live check this condition routes: the condition reads a read-only agent that a connector leads to by a next edge.
 func publishBefore(g *graph.Graph, cond *graph.Node) (publish, live *graph.Node) {
-	for _, ed := range g.Edges {
-		if ed.To != cond.ID || ed.Kind != graph.Next {
-			continue
-		}
-		for _, up := range g.Edges {
-			if up.To == ed.From && up.Kind == graph.Next {
-				if p := g.Node(up.From); p != nil && p.Type == graph.Connector && p.Cfg.Action == "publish" && liveCheckAfter(g, p) != nil && liveCheckAfter(g, p).ID == ed.From {
-					return p, g.Node(ed.From)
+	ups, _ := g.Producers(cond.ID)
+	for _, id := range ups {
+		for _, ed := range g.Edges {
+			if ed.To != id || ed.Kind != graph.Next {
+				continue
+			}
+			if p := g.Node(ed.From); p != nil && p.Type == graph.Connector && p.Cfg.Action == "publish" {
+				if lc := liveCheckAfter(g, p); lc != nil && lc.ID == id {
+					return p, lc
 				}
 			}
 		}

@@ -30,6 +30,11 @@ else
   BACKUP_DIR=/root/ao_$N/backup INST_LABEL=ao-$N SQUID_PREFIX=ao-$N EXP_U=ao_export_$N
   MAIN_ONLY="" CI_USER="" WATCHDOG="" SERVE_PORT="" USER_SHELL=/usr/sbin/nologin SUBUID_APP="" SUBUID_BRK=""
 fi
+# root's own records (what is deployed, the update status the page reads) and the system units; names, so a test can stand a tree in for them
+STATE=/var/lib/paranoia UNITDIR=/etc/systemd/system
+# the running version (ops/versions.sh): everything in use is one root-owned directory under $VERS, named by the one link $CUR; $MARK exists while an update switches it.
+# $RELEASES: the received releases, by commit
+LIVE=/usr/local/lib/paranoia-live/${N:-app} RELEASES=/usr/local/lib/paranoia
 # $ETC/instance.env, written by ops/install.sh. Of an instance it is the marker: AO_INSTANCE_OF, AO_PORT, AO_NET_BASE (no marker, no uninstall). Of both modes: AO_ACCESS.
 MARKER=$ETC/instance.env
 if [ -n "$N" ] && [ -f "$MARKER" ]; then AO_PORT=$(sed -n 's/^AO_PORT=//p' "$MARKER"); NET_BASE=$(sed -n 's/^AO_NET_BASE=//p' "$MARKER"); fi
@@ -68,6 +73,8 @@ FORGEJO=$(part_choice "$(rec_of AO_FORGEJO)" "" "$([ -x /usr/local/bin/forgejo ]
 # by ops/memory/attach.sh (the Memory page's Connect, through the update request); default no. Only then are hms installed, its address in the env files and the seed run.
 # An instance (a test install) keeps its own hms as before.
 if [ -n "$N" ]; then MEMORY=yes; else MEMORY=$(part_choice "$(rec_of AO_MEMORY)" "" "$([ -x /usr/local/bin/hms ] && echo yes || echo no)" no); fi
+# PARANOIA_MEMORY: a choice an update tries (ops/memory/attach.sh, ops/install.sh); ops/deploy.sh records it in $MARKER once the version it switched to is healthy
+[ -z "${PARANOIA_MEMORY:-}" ] || MEMORY=$PARANOIA_MEMORY
 # AO_TEST_MODULES=yes (ops/install.sh --test-modules, a test install such as the CI acceptance VM): the deploy installs the product's test modules with the connectors
 # (ops/install-connectors.sh --with-test-modules: seed/connectors' fake and fake-provider). Not recorded: no. Production never records it.
 TEST_MODULES=$(rec_of AO_TEST_MODULES); [ "$TEST_MODULES" = yes ] || TEST_MODULES=no
@@ -77,7 +84,7 @@ DSN="host=/var/run/postgresql port=${PG_PORT:-} dbname=$DB${DSN_USER:+ user=$DSN
 PG_UNIT=postgresql.service; [ -z "$N" ] || PG_UNIT=postgresql@${POSTGRES_MAJOR:?pins first}-$PG_CLUSTER.service
 # render <template> : a unit or config of ops/ with the names above put in (for production the result is byte for byte what it was before the names were variables)
 render() {
-  sed -e "s#@APP_U@#$APP_U#g; s#@BRK_U@#$BRK_U#g; s#@HMS_U@#$HMS_U#g; s#@NTFY_U@#$NTFY_U#g; s#@ETC@#$ETC#g; s#@APP_HOME@#$APP_HOME#g; s#@BRK_HOME@#$BRK_HOME#g" \
+  sed -e "s#@CUR@#$LIVE/current#g; s#@LIVE@#$LIVE#g; s#@SETTLE@#paranoia-settle${N:+-$N}#g; s#@U_APP@#$U_APP#g; s#@U_BRK@#$U_BRK#g" -e "s#@APP_U@#$APP_U#g; s#@BRK_U@#$BRK_U#g; s#@HMS_U@#$HMS_U#g; s#@NTFY_U@#$NTFY_U#g; s#@ETC@#$ETC#g; s#@APP_HOME@#$APP_HOME#g; s#@BRK_HOME@#$BRK_HOME#g" \
       -e "s#@HMS_DIR@#$HMS_DIR#g; s#@NTFY_DIR@#$NTFY_DIR#g; s#@ROOTBIN@#$ROOTBIN#g; s#@PG_UNIT@#$PG_UNIT#g; s#@HMS_PORT@#$HMS_PORT#g; s#@NTFY_PORT@#$NTFY_PORT#g" \
       -e "s#@BAO_PORT@#$BAO_PORT#g; s#@BAO_CPORT@#$BAO_CPORT#g; s#@BAO_HCL@#$BAO_HCL#g; s#@BAO_DATA@#$BAO_DATA#g; s#@BAO_LOG@#$BAO_LOG#g; s#@CRED@#$CRED#g; s#@U_BAO@#$U_BAO#g" \
       -e "s#@SEAL_KEY_ID@#${SEAL_KEY_ID:-}#g; s#@NTFY_BASE@#${NTFY_BASE:-http://127.0.0.1:$NTFY_PORT}#g; s#@SRC_REPO@#$SRC_REPO#g; s#@HMS_SRC_REPO@#$HMS_SRC_REPO#g" \
@@ -89,7 +96,7 @@ put_new() {
   { chmod "$2" "$1.new" && { [ -z "${3:-}" ] || chown "$3" "$1.new"; } && mv -f "$1.new" "$1"; } || { echo "put: $1 could not be replaced" >&2; exit 1; }
 }
 # put_unit <template> <unit> : the template rendered (above) to /etc/systemd/system/<unit>, put_new's status. The caller runs daemon-reload when it was replaced.
-put_unit() { render "$1" > "/etc/systemd/system/$2.new" || exit 1; put_new "/etc/systemd/system/$2" 0644; }
+put_unit() { render "$1" > "$UNITDIR/$2.new" || exit 1; put_new "$UNITDIR/$2" 0644; }
 # fetch <url> <sha256> : a checked download in a new temp dir (its path printed), under the URL's own name (apt takes a package file only by its .deb name)
 fetch() {
   local t f; t=$(mktemp -d); f=$t/${1##*/}; curl -4 -fsSL "$1" -o "$f" || { echo "install: download of $1 failed" >&2; return 1; }
@@ -97,6 +104,8 @@ fetch() {
   echo "$f"
 }
 pgsu() { sudo -u postgres psql -p "$PG_PORT" -v ON_ERROR_STOP=1 -tAc "$1" "${@:2}"; }
+# apg <psql args>: psql as the app's own account, for what that account can write (the ao schema): a view or a trigger it made then runs as itself, never as the superuser
+apg() { sudo -u $APP_U psql -p $PG_PORT -d $DB ${DSN_USER:+-U $DSN_USER} -q -tA -v ON_ERROR_STOP=1 "$@"; }
 # a token of the AppRole "admin" of this install's OpenBao (root's own login, files under $BAO_ROOT; the secret travels through files and a pipe, never an argv)
 bao_admin() { jq -Rn --rawfile r "$BAO_ROOT/admin-role-id" --rawfile s "$BAO_ROOT/admin-secret-id" '{role_id:($r|rtrimstr("\n")),secret_id:($s|rtrimstr("\n"))}' | BAO_ADDR=$BAO_ADDR bao write -field=token auth/approle/login -; }
 # runs a command as a service user with its user manager's runtime directory (rootless podman, user units)
@@ -108,6 +117,13 @@ ntfy_base() { local h; [ "$ACCESS" != local ] || { echo "http://127.0.0.1:$NTFY_
 # deployed [root] : this install has had a healthy deploy. ops/deploy.sh writes $APP_HOME/REVISION only after its health check passed, so this is the one answer to "is it deployed"
 # for install, deploy and backup (a deploy that failed part way leaves no REVISION on a fresh install, and a retry runs as a first deploy). root: a test root in front (backup's test).
 deployed() { [ -s "${1:-}$APP_HOME/REVISION" ]; }
+# memory_release_or_refuse <tree> <memory: yes|no> <who> : a release without hms cannot serve an install with the memory service connected. ops/install.sh and ops/deploy.sh ask before
+# they change anything (2026-12-25: an update stopped half way at ops/memory/install.sh, and a later system restart started the unfinished version).
+memory_release_or_refuse() {
+  [ "$2" = yes ] && [ ! -x "$1/bin/hms" ] || return 0
+  MEMORY_REFUSAL="the memory service is connected on this install, and this release carries no memory service ($1/bin/hms is missing or not executable). Build the release with it: HMS_REPO=<checkout of harness-memory> ops/release-build.sh <out dir>"
+  echo "$3: REFUSED: $MEMORY_REFUSAL. Nothing was deployed."; return 1
+}
 # env_files <dir> : this install's app.env and broker.env, whole, into <dir>: only what AO needs before its database is up (addresses, directories, sockets, the walls, the pinned images),
 # no secret. ops/deploy.sh renders them on every deploy from the names above and ops/pins.txt (a pin bump reaches them) and replaces them when they differ; what an admin changes is in
 # AO's settings (R9), never here. With ACCESS=tailscale an install without a serve entry (an instance) listens on the box's tailnet address too; without one it refuses,
@@ -126,7 +142,7 @@ env_files() {
       "AO_ADMIN_SOCK=$APP_HOME/run/admin/broker.sock"
     # an instance names everything the production defaults of cmd/ao would point at the production install
     [ -z "$N" ] || printf '%s\n' "AO_INSTANCE=$INST_LABEL" "AO_RUNDIR=$APP_HOME/runs" "AO_ARTIFACTS=$APP_HOME/artifacts" "AO_DEPUTY_TOOLS_LISTEN=127.0.0.1:$DEPUTY_PORT" "AO_BAO_ADDR=$BAO_ADDR"
-    printf '%s\n' "AO_SKILLS_DIR=$APP_HOME/skills" "AO_SKILLS_SCRIPT=$APP_HOME/bin/skills.sh" "AO_GIT_DIR=$APP_HOME/git" "AO_GITSYNC_SCRIPT=$APP_HOME/bin/gitsync.sh" "AO_CONFIG_SCRIPT=$APP_HOME/bin/config-commit.sh" \
+    printf '%s\n' "AO_SKILLS_DIR=$APP_HOME/skills" "AO_SKILLS_SCRIPT=$LIVE/current/app/bin/skills.sh" "AO_GIT_DIR=$APP_HOME/git" "AO_GITSYNC_SCRIPT=$LIVE/current/app/bin/gitsync.sh" "AO_CONFIG_SCRIPT=$LIVE/current/app/bin/config-commit.sh" \
       "AO_SECCOMP_BROWSER=$APP_HOME/seccomp/browser.json"
     [ -z "$WATCHDOG" ] || echo "AO_WATCHDOG_HEARTBEAT=$APP_HOME/run/watchdog-heartbeat"   # the watchdog timer (ops/install.sh)
     printf '%s\n' "AO_MEMORY_URL=$mem" "AO_HOLDER_IMAGE=${IMG_ALPINE:?pins first}" "AO_BUILDER_IMAGE=${IMG_BUILDER:?pins first}" "AO_BUILD_DIR=$APP_HOME/builds" "AO_GIT_IMAGE=${IMG_TOOLS_GIT:?pins first}"

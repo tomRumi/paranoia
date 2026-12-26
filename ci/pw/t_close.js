@@ -1,0 +1,32 @@
+// PAR-41: the owner closes a Backlog card, finds it behind the Backlog's "Closed N" and reopens it. Run: testdb ci/ui/run.sh test t_close.js
+const L=require('./lib.js');const B=L.B;
+(async()=>{const b=await L.launch();const ctx=await b.newContext({viewport:{width:1440,height:900}});const p=await ctx.newPage();
+const errs=[];p.on('console',m=>{if(m.type()==='error'&&!/status of 422/.test(m.text()))errs.push(m.text())});p.on('pageerror',e=>errs.push(e.message));
+await L.login(p);await L.left(p);await p.goto(B+'/board/demo');
+const num=async()=>({all:+await p.textContent('#pills .nav-link:has-text("All") .n'),backlog:+await p.textContent('.bcol[data-col="backlog"] .bh .n'),link:(await p.textContent('#closed-link').catch(()=>'')).trim()});
+// a new card to close
+await p.click('#nav-new');await p.waitForSelector('#dlgf');const title='Close me '+Date.now();
+await p.fill('#f-title',title);await p.fill('#f-criteria','Never built');await p.click('#dlg-ok');await p.waitForSelector('#okbar');
+const key=((await p.textContent('#okbar')).match(/DEMO-\d+/)||[])[0];const before=await num();
+await p.goto(B+'/card/'+key);await p.click('#card-close');await p.waitForSelector('#close-box');
+await p.selectOption('#close-why','merged');await p.click('#close-send');await p.waitForSelector('#refusal, .alert-danger');
+L.ok('merged without the other card is refused in words',/Name the card this one is merged into/.test(await p.textContent('.alert-danger')));
+await p.goto(B+`/card/${key}?close=1`);await p.selectOption('#close-why','merged');await p.fill('#close-into','demo-901');await p.fill('#close-note','Part of the new form.');await p.click('#close-send');
+await p.waitForSelector('#closed-banner');
+const banner=(await p.textContent('#closed-banner')).replace(/\s+/g,' ');
+L.ok('the card page says closed, why, who and when; no Start, no stage select',/Closed: merged into DEMO-901\. By .+, /.test(banner)&&!await p.$('#card-start')&&!await p.$('#card-stage'),banner.trim());
+L.ok('the history names the close',/closed the card: merged into DEMO-901/.test(await p.textContent('#activity')));
+await p.goto(B+'/board/demo');const after=await num();
+L.ok('the card left the board: All and Backlog are one less, "Closed N" one more',!await p.$(`.cd[data-card="${key}"]`)&&after.all===before.all-1&&after.backlog===before.backlog-1&&after.link===`Closed ${+(before.link.split(' ')[1]||0)+1}`,JSON.stringify({before,after}));
+await p.click('#closed-link');await p.waitForSelector('#closed-list');
+const row=(await p.textContent(`[data-closed="${key}"]`)).replace(/\s+/g,' ');
+L.ok('the closed list shows title, reason, who, when and Reopen',row.includes(title)&&/Merged into DEMO-901 · by .+, /.test(row)&&/Reopen/.test(row),row.trim());
+await p.click(`[data-closed="${key}"] button`);await p.waitForSelector('#card-close');
+L.ok('Reopen puts it back, with a history line',/reopened the card into Keep for later/.test(await p.textContent('#activity')));
+await p.goto(B+'/board/demo');
+L.ok('the reopened card is in Keep for later',!!await p.$(`.zone[data-list="later"] .cd[data-card="${key}"]`));
+const ph=await L.phone(b);const q=await ph.newPage();await L.login(q);await q.goto(B+'/card/'+key+'?close=1');await q.waitForSelector('#close-box');
+L.ok('375: the close form does not make the page scroll sideways',await q.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+await q.goto(B+'/board/demo/closed');
+L.ok('375: the closed list does not scroll sideways',await q.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+L.ok('no console error',errs.length===0,errs.join(' | '));await L.done(b)})();

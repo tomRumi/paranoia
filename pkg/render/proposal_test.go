@@ -91,10 +91,9 @@ func plantBranch(t *testing.T, ctx context.Context, pool *pgxpool.Pool, run int6
 	}
 }
 
-// Journey run m (j4 4.3) and its review: the brief and the broker disagreed on whether a checker may grade. ONE rule decides (evidence.AwaitsChange, which the broker refuses by): the workflow expects a
-// change and the card's branch shows none. So on EVERY agent step of the seeded workflow the grade line is in ready.md exactly when the broker would take grades, in both states of the branch: at
-// Approve proposal with nothing on the branch (a first pass) no grade line; at the same step with a change on it (a card sent back by a bug) the grade line; a checker at a diff step whose record
-// shows no change is not told it may grade.
+// Journey run m (j4 4.3) and its review: the brief and the broker disagreed on whether a checker may grade. ONE rule decides (evidence.GradesHeld, which the broker refuses by): a step that judges a
+// proposal takes no grades, and no step does while the workflow expects a change and the card's branch shows none. So on EVERY agent step of the seeded workflow the grade line is in ready.md exactly
+// when the broker would take grades, in both states of the branch.
 func TestTheGradeLineFollowsTheRuleTheBrokerRefusesBy(t *testing.T) {
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dbtest.New(t))
@@ -129,7 +128,7 @@ func TestTheGradeLineFollowsTheRuleTheBrokerRefusesBy(t *testing.T) {
 	withheld, given := 0, 0
 	for _, body := range []string{noChangeBody, diffBody} { // the newest record is the answer: the second is a change the build run left
 		plantBranch(t, ctx, pool, run, body)
-		awaits, err := evidence.AwaitsChange(ctx, pool, g, card) // what the broker asks at submit
+		awaits, err := evidence.AwaitsChange(ctx, pool, g, card)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,10 +139,14 @@ func TestTheGradeLineFollowsTheRuleTheBrokerRefusesBy(t *testing.T) {
 			if n.Type != graph.Agent {
 				continue
 			}
-			if has := line(n.ID); has == awaits {
-				t.Errorf("node %s (%s), record %q: grade line in ready.md is %v, but the broker would take grades=%v", n.ID, n.Cfg.Name, body, has, !awaits)
+			held, err := evidence.GradesHeld(ctx, pool, g, n.ID, card) // what the broker asks at submit
+			if err != nil {
+				t.Fatal(err)
 			}
-			if awaits {
+			if has := line(n.ID); has != (held == "") {
+				t.Errorf("node %s (%s), record %q: grade line in ready.md is %v, but the broker holds grades for %q", n.ID, n.Cfg.Name, body, has, held)
+			}
+			if held != "" {
 				withheld++
 			} else {
 				given++
@@ -158,8 +161,8 @@ func TestTheGradeLineFollowsTheRuleTheBrokerRefusesBy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := string(files["inbox/ready.md"]); !strings.Contains(r, "judges a proposal, not a change") || strings.Contains(r, "rade no criteria") {
-		t.Errorf("at Approve proposal with a change on the branch the proposal wording stays but the grading ban goes:\n%s", r)
+	if r := string(files["inbox/ready.md"]); !strings.Contains(r, "judges a proposal, not a change") || !strings.Contains(r, "rade no criteria") {
+		t.Errorf("at Approve proposal with a change on the branch (a rework) the step still judges a proposal and takes no grades:\n%s", r)
 	}
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M6.3 The guinea pig's connector (backlog Slice 6; design 4.6). Generic: it reads every connector of the owner's config (AO_CONFIG_DIR, a vps_config checkout: connectors/<name>/) and
+# M6.3 The guinea pig's connector (backlog Slice 6; design 4.6). Generic: it reads every connector of the owner's config (AO_CONFIG_DIR, a checkout of the config repository: connectors/<name>/) and
 # the owner's project that names it (projects/<slug>/settings.json of the export), so no project or site name is in this file. Without owner config the item says so and does not run.
 # Live checks, no stored proof text:
 #   - the project's shape in the owner's config: config (connector, site_url, secret NAMES, each a secret ref of the export), connector with all verbs, the target slot filled by an

@@ -67,7 +67,7 @@ func TestConfigBackendKnowsTheInstallersSettings(t *testing.T) {
 }
 
 // config-backend: every setting declared as a config.Key (pkg/domain/config, where the settings are declared) is one the export knows (KnownSettings) or names as this box's
-// state (Runtime). Otherwise the export stops at it as soon as a page saves it (seen: screen_*, deputy_may_*, source_project). Read from the source, so a new key is caught the
+// state (Runtime). Otherwise the export stops at it as soon as a page saves it (seen: screen_*, deputy_may_*, a source project). Read from the source, so a new key is caught the
 // day it is declared. Only that directory is read: a test that names a whole tree reads it for the CI selector (ci/features), and every change there would select this package.
 func TestConfigBackendKnowsEveryConfigKey(t *testing.T) {
 	lit := regexp.MustCompile(`\bKey\[[^\]]*\]\{Name:\s*"([a-z0-9_]+)"`)

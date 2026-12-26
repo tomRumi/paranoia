@@ -167,16 +167,40 @@ one is deployed by `ops/deploy.sh`, whose first step is the backup (`ops/backup.
 the 10 newest sets kept). The install prints `RESULT upgrade=<old>-><new> backup=<dump>` and `RESULT rollback=`. On a dev box an upgrade is `ops/deploy.sh` (or Settings,
 Update), as before.
 
+**An install with the memory service connected needs a release that carries it.** Build that release with a checkout of harness-memory:
+`HMS_REPO=<checkout of harness-memory> ops/release-build.sh <out dir>`. The build's `RESULT memory_service=` line says `included` or `missing`. A release without it is refused
+before anything is changed (exit 3, "nothing was deployed"), by `ops/install.sh` and by `ops/deploy.sh`.
+
+**An update switches whole versions.** `ops/deploy.sh` lays the new release out whole (programs, scripts, seed, harness trees, connectors, settings files and units) in
+`/usr/local/lib/paranoia-live/<install>/versions/<commit>-<time>/`, and one link, `current` beside `versions/`, names the version in use. The units and settings files point
+through `current`, so the switch and the way back each replace that one link. The current and the previous version are kept; older ones are removed once no run is live. Too little
+disk space for another version is refused before anything is changed (exit 3). So is an install whose record of what runs names another revision than `/healthz` answers, unless the current
+version's own `REVISION` is what answers: then the record is put right and the update goes on. Otherwise the refusal names the command that sets the record. A harness is carried into the new version only when its record names a tree inside the version's harness trees or the
+install's own harness directory; any other is left out and said on the terminal, and its record stays as it was.
+
+An update that stops or fails says what it found, on the terminal and, for production, on Settings, Update Paranoia: "nothing was deployed" when it stopped before the first
+change; otherwise the step, the revision that answers now, whether the database was restored (and from what time on writes are lost) and any part that could not be put back.
+
 ## 5. Rollback
-- **A failed upgrade rolls back by itself** (`ops/deploy.sh`): its health check failing puts the previous binaries back; if the upgrade applied a migration that is not
-  additive, it first restores the database from that upgrade's backup. Either way it exits nonzero.
+- **An upgrade that fails or stops before its health check passed ends on the previous version** (`ops/deploy.sh`): a failing step, Ctrl-C, a closed terminal or a TERM puts
+  back the version that ran, restarts it and checks its health. If the upgrade applied a migration that is not additive, the database is first restored from that upgrade's backup
+  (what was written after the backup is then gone, and the words say to which time it was restored); after additive migrations no row is touched. Either way it exits nonzero.
+  The harness records, the egress proxy and the vault's layout go back too; a part that could not be put back is named.
+- **A killed upgrade, or a server that restarted or lost power half way,** leaves a mark (`/usr/local/lib/paranoia-live/<install>/mark`). `paranoia-settle.service` acts on it
+  before the app and the broker start: the previous version is put back first, and they do not start if that cannot be done. The update button and the next upgrade settle it
+  too. The egress proxy and the vault's layout are put back and the memory service is restarted once the services have started; the words name what was not. After an upgrade by hand that was killed while nothing restarted, do it yourself (an instance has `<install>` = its name, production `app`):
+  `sudo bash /usr/local/lib/paranoia-live/app/settle.sh full`. Settings, Update Paranoia and `systemctl status paranoia-settle` say what it found.
 - **After a healthy upgrade**, the way back is the previous release, which `release-recv.sh` keeps (`/usr/local/lib/paranoia/<old commit>`, the 5 newest and every one in use):
   `sudo bash /usr/local/lib/paranoia/<old commit>/ops/deploy.sh`. That works when every migration since was additive (the old binary reads the newer schema; `/healthz` says
   `schema_ahead_additive`). Otherwise restore the upgrade's backup first, with the app and broker stopped:
   `{ echo 'DROP SCHEMA ao CASCADE;'; pg_restore -f - /root/fn-backup/ao-<time>.dump; } | sudo -u postgres psql -d agent_orchestrator -1 -v ON_ERROR_STOP=1`, then the old
   release's `ops/deploy.sh`. Data written after the backup is lost; the OpenBao vault and hms are not part of this backup (see section 6).
+- **Going back by hand once the newer version has been in use** can need a step first, also when every migration was additive: rows the new version wrote may mean nothing to the old
+  one. Read the head of each migration above the old release's schema (`migrations/`, the comment and its `-- down:` lines). From 2.4 back to 2.3: run the `-- down:` lines of 0760, or
+  cards that were closed count as Qualified again; and put back a version of each workflow without steps decided per card and without "Made by" (0764), or the old engine cannot read it. The way
+  back an update takes by itself needs none of this: nothing was used yet.
 - **Which migrations are additive.** Each migration file from 0720 on says so in its first line (`-- compat: additive` or `-- compat: breaking`, gate
-  `ci/gates/migration-compat.sh`). A previous binary never reads what an additive migration adds. A config export made by a newer release can hold files or keys an older release's import refuses: export again after
+  `ci/gates/migration-compat.sh`). A previous binary starts on what an additive migration adds and does not read it; the head of the file says what to undo when it has been used. A config export made by a newer release can hold files or keys an older release's import refuses: export again after
   rolling back. How each integration is set up in the GUI: `docs/integrations.md`.
 
 ## 6. Restore on a new machine

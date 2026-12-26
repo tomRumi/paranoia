@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/runlimit"
 )
 
 var wallSeq atomic.Int64
@@ -648,6 +650,41 @@ func TestWallLimitsAreRealInTheHostCgroup(t *testing.T) {
 	}
 }
 
+// The call run_check makes: the command's own exit code comes back through podman, and at the time limit the command inside ends, not only the podman client.
+func TestWallRunCheckExitCodeAndTimeLimit(t *testing.T) {
+	wd := wallWorld(t)
+	p := wd.prepare("rw", wd.env, nil, `sleep 60`)
+	p.start()
+	time.Sleep(2 * time.Second)
+	run := func(limit time.Duration, command string) (int, string) {
+		out, err := exec.Command("podman", CheckArgs(p.name, limit, command)...).CombinedOutput()
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode(), string(out)
+		}
+		if err != nil {
+			t.Fatalf("podman exec: %v: %s", err, out)
+		}
+		return 0, string(out)
+	}
+	if code, out := run(time.Minute, `echo "$(id -u) $PWD $HOME $TMPDIR"; test -d "$TMPDIR"`); code != 0 || !strings.Contains(out, "2001 /work /state/home /state/tmp") {
+		t.Errorf("a command that succeeds: exit %d, %q", code, out)
+	}
+	if code, out := run(time.Minute, `exit 7`); code != 7 {
+		t.Errorf("a failing command: exit %d, %q", code, out)
+	}
+	began := time.Now()
+	code, out := run(2*time.Second, `sleep 45 & sleep 45`)
+	if took := time.Since(began); (code != 137 && code != 124) || took > 20*time.Second {
+		t.Errorf("a command over its limit: exit %d after %s, %q", code, took, out)
+	}
+	// the container's own first sleeper is "sleep 60"; no "sleep 45" may be left
+	left := podman(t, "exec", p.name, "sh", "-c", `for f in /proc/[0-9]*/cmdline; do tr '\0' ' ' < $f; echo; done | grep -c '^sleep 45' || true`)
+	if left != "0" {
+		t.Errorf("%s processes of the ended command are still running", left)
+	}
+}
+
 func TestWallMemoryPidsAndTheOOMKill(t *testing.T) {
 	wd := wallWorld(t)
 	// pids: ask for 300 background sleepers under a limit of 64. Once the limit is reached the shell cannot fork even `ls`, so the numbers are read from the host cgroup.
@@ -676,6 +713,38 @@ func TestWallMemoryPidsAndTheOOMKill(t *testing.T) {
 		t.Errorf("allocating 400 MB under 256m: exit %d, want the allocation refused by the limit (137 or Killed) (out:%q)", code, o.out())
 	}
 	t.Logf("OOMKilled flag of the runtime: %v", oom)
+
+	// PAR-231: the harness's own EXIT trap reads the counters inside the container, at both limits, and Inspect hands them to the app
+	lib, err := os.ReadFile("../../harness/lib/common.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, block, _ := strings.Cut(string(lib), "# --- the container's own limits")
+	block, _, ok := strings.Cut(block, "\n# --- ")
+	if !ok {
+		t.Fatal("common.sh: the limits block is not where the test looks for it")
+	}
+	ended := func(script string) contract.ContainerState {
+		p := wd.prepare("rw", wd.env, nil, "#"+block+"\nlimits_watch\n"+script+"\nexit 13\n")
+		p.start()
+		p.wait(60 * time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		st, err := wd.w.Inspect(ctx, p.name)
+		if err != nil {
+			t.Fatalf("inspect after %q: %v (out:%q)", script, err, p.out())
+		}
+		return st
+	}
+	if st := ended(`( i=0; while [ $i -lt 300 ]; do sleep 5 & i=$((i+1)); done ) 2>/dev/null`); st.Limits == nil || st.Limits.PidsMax == nil || *st.Limits.PidsMax < 1 {
+		t.Errorf("at the process limit the refusals are not counted: %+v", st.Limits)
+	}
+	// after a kill systemd stops the container's scope (OOMPolicy=stop), sometimes before the shell can write its counters: then podman's mark is what tells of it. The app must name
+	// the memory either way
+	st := ended(`( x=$(head -c 400000000 /dev/zero | tr '\0' a); echo "${#x}" ) >/dev/null 2>&1`)
+	if h, _ := runlimit.Reached(st); !h.Memory {
+		t.Errorf("after a memory kill at the container's limit the app would not name it: mark %v, counters %+v", st.OOMKilled, st.Limits)
+	}
 }
 
 // --- S3 test 2: ro attempts all fail, the host is identical afterwards; rw works and the file is the engine user's
@@ -770,6 +839,53 @@ func TestWallReadOnlyModeRefusesEveryWriteAndTheHostIsIdentical(t *testing.T) {
 		t.Errorf("a binary copied to /tmp ran: %s", out)
 	}
 }
+
+// PAR-221: a run with no card reads code in /work and Paranoia in /paranoia, and neither takes a write, in a read-write run too.
+func TestWallSourceMountsRefuseEveryWriteInAReadWriteRun(t *testing.T) {
+	wd := wallWorld(t)
+	folder := func() string {
+		d, err := os.MkdirTemp(filepath.Dir(wd.runDir), "look-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(d) })
+		os.WriteFile(filepath.Join(d, "existing.txt"), []byte("original\n"), 0o644)
+		return d
+	}
+	code, paranoia := folder(), folder()
+	wd.w.Look = func(context.Context, contract.WakeSpec, string) (*contract.Look, string, error) {
+		return &contract.Look{Work: code, Project: "wall", Paranoia: paranoia}, "", nil
+	}
+	p := wd.prepare("rw", wd.env, nil, sourceAttempts)
+	before := snapshot(t, code) + snapshot(t, paranoia)
+	out := p.run(60 * time.Second)
+	if strings.Contains(out, "WROTE") || strings.Count(out, "refused") != 18 {
+		t.Errorf("want all 18 writes refused:\n%s", out)
+	}
+	if after := snapshot(t, code) + snapshot(t, paranoia); before != after {
+		t.Errorf("the host changed: %s -> %s", before, after)
+	}
+	if m := lines(out); m["mode"] != "ro" || m["state_writable"] != "yes" {
+		t.Errorf("mode %q and a writable /state were wanted: %s", m["mode"], out)
+	}
+}
+
+const sourceAttempts = `
+t() { if "$@" 2>/dev/null; then echo "WROTE $*"; else echo "refused $*"; fi; }
+for d in /work /paranoia; do
+  t touch $d/new
+  t sh -c "echo x >> $d/existing.txt"
+  t truncate -s 0 $d/existing.txt
+  t mv $d/existing.txt $d/moved
+  t rm $d/existing.txt
+  t mkdir $d/d
+  t chmod 777 $d
+  t ln -s /etc/passwd $d/link
+  t mount -o remount,rw $d
+done
+echo "mode $FACTORY_MODE"
+echo "state_writable $(touch /state/x 2>/dev/null && echo yes || echo no)"
+`
 
 func TestWallReadWriteModeWritesWorkAsTheEngineUser(t *testing.T) {
 	wd := wallWorld(t)

@@ -21,11 +21,11 @@ var ErrFired = errors.New("this turn was started before")
 // second fire of the same moment start nothing (ErrFired). The result is read from the thread the turn wrote, so what the schedule records is what the chat shows.
 func (c *Chats) Fire(ctx context.Context, chatID, by int64, key, text string) (Result, error) {
 	id, text, dup, err := c.store(ctx, chatID, by, key, text, nil, nil)
+	if dup { // whatever it said then: the turn of this key was started
+		return Result{}, ErrFired
+	}
 	if err != nil {
 		return Result{}, err
-	}
-	if dup {
-		return Result{}, ErrFired
 	}
 	c.turn(ctx, chatID, id, "", text)
 	var res Result

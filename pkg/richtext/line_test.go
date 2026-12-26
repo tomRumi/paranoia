@@ -31,10 +31,10 @@ func TestLineReadsTheStartAndSaysWhenThereIsMore(t *testing.T) {
 		t.Errorf("a cut text: %.40q ... %d bytes", got, len(got))
 	}
 	for _, s := range []string{strings.Repeat("*a ", 20000), strings.Repeat("[", 30000), strings.Repeat("> ", 15000), strings.Repeat("`a``", 7000)} {
-		t0 := time.Now()
+		t0 := cpu()
 		Line(s)
-		if d := time.Since(t0); d > 200*time.Millisecond {
-			t.Errorf("dense marks %.12q took %s", s, d)
+		if d := cpu() - t0; d > 200*time.Millisecond {
+			t.Errorf("dense marks %.12q took %s of processor time", s, d)
 		}
 	}
 }

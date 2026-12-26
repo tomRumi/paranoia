@@ -75,7 +75,10 @@ type Walls struct {
 	TakeBack func(ctx context.Context, containerName string) error
 	// Work brings an agent's /work (its own clone, one per agent per card) up to the card's branch before a wake (design 9.4); WorkBack reads what an rw run committed back into the project's
 	// repository (Walls.TakeWorkBack: the engine asks it when the run's container has exited). Both nil: no project keeps its work in git. A *gitsync.ConflictError from Work is a configuration problem naming the files.
-	Work     func(ctx context.Context, sp contract.WakeSpec, workDir string) (head, notice string, err error) // head: contract.WakeSpec.Head; notice: what the agent and the owner must be told of /work
+	Work func(ctx context.Context, sp contract.WakeSpec, workDir string) (head, notice string, err error) // head: contract.WakeSpec.Head; notice: what the agent and the owner must be told of /work
+	// Look is what a run finds in the read-only source mounts: /work and /paranoia of a run with no card, /paranoia alone of a card's run that has it. workspace is the run's folder on this box.
+	// nil: /work is the run's own workspace folder.
+	Look     func(ctx context.Context, sp contract.WakeSpec, workspace string) (look *contract.Look, notice string, err error)
 	WorkBack func(ctx context.Context, containerName string) error
 	Entry    string                       // harness entry inside the container; default /opt/harness/run
 	Seccomp  string                       // the browser's seccomp profile (WriteBrowserSeccomp); applied to the runs of a browser environment only
@@ -279,7 +282,21 @@ func (w *Walls) Prepare(ctx context.Context, sp contract.WakeSpec) (contract.Wak
 	if err != nil {
 		return sp, err
 	}
-	if w.Work != nil {
+	cardless := sp.Project == "" && sp.CardKey == ""
+	if w.Look != nil {
+		look, notice, err := w.Look(ctx, sp, w.Step.Workspace(sp))
+		if err != nil {
+			return sp, workProblem(err, true)
+		}
+		sp.Look = look
+		if notice != "" {
+			sp.Notice, sp.Message = notice, "["+notice+"]\n\n"+sp.Message
+		}
+		if look != nil && look.Changed && sp.Verb == "deliver" {
+			sp.Message = "[What /work or /paranoia holds changed since your last turn: see /inbox/delta.md.]\n\n" + sp.Message
+		}
+	}
+	if w.Work != nil && (w.Look == nil || !cardless) {
 		head, notice, err := w.Work(ctx, sp, filepath.Join(w.Step.Workspace(sp), "work"))
 		if err != nil {
 			return sp, workProblem(err, sp.Project == "" && sp.CardKey == "")
@@ -379,6 +396,9 @@ func (w *Walls) RunSpec(sp contract.WakeSpec) RunSpec {
 		rs.SeccompProfile = w.Seccomp
 	}
 	rs.ScratchVolume = sp.ScratchVolume
+	if sp.Look != nil {
+		rs.LookDir, rs.SelfDir = sp.Look.Work, sp.Look.Paranoia
+	}
 	w.mountCache(sp.Name, &rs)
 	if w.Broker != nil {
 		rs.SocketDir = w.socketDir(sp.Name)

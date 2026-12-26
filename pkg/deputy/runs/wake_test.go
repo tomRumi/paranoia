@@ -142,7 +142,7 @@ func TestABlockItCannotRepairIsOneDecision(t *testing.T) {
 		if w.turns != 1 || w.decisions(c) != 1 || w.count(`SELECT count(*) FROM ao.inbox_items WHERE card_id=$1 AND kind='decision' AND status='open'`, c) != 1 {
 			t.Fatalf("%s: turns %d, decisions %d", name, w.turns, w.decisions(c))
 		}
-		if n := w.count(`SELECT count(*) FROM ao.alerts WHERE cause='deputy_runs' AND resolved_at IS NULL AND text LIKE '%waits for you%'`); n != 1 {
+		if n := w.count(`SELECT count(*) FROM ao.alerts WHERE cause='deputy_runs' AND resolved_at IS NULL AND text LIKE '%needs your answer%'`); n != 1 {
 			t.Errorf("%s: phone alerts for it: %d", name, n)
 		}
 		if err := w.move(c, "backlog"); err != nil { // the owner moves the card on another way: the Decision closes
@@ -184,7 +184,7 @@ func TestAQuestionIsAnsweredOnlyFromASource(t *testing.T) {
 			if n := w.count(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='card.answered' AND summary LIKE '%source: goals%'`, c); n != 1 {
 				t.Errorf("the history does not name the source: %d", n)
 			}
-		} else if n := w.count(`SELECT count(*) FROM ao.alerts WHERE cause='deputy_runs' AND resolved_at IS NULL AND text LIKE '%waits for you%'`); n != 1 {
+		} else if n := w.count(`SELECT count(*) FROM ao.alerts WHERE cause='deputy_runs' AND resolved_at IS NULL AND text LIKE '%needs your answer%'`); n != 1 {
 			t.Errorf("%s: the owner is not told the question is theirs: %d", tc.name, n)
 		}
 	}
@@ -228,6 +228,9 @@ func TestTheWokenRunStaysInItsProject(t *testing.T) {
 	c := w.blocked("bound")
 	other := w.card("second", "not mine")
 	key, far := w.keys(c)[0], w.keys(other)[0]
+	later := w.card("demo", "later")
+	w.mustWait(later, c)
+	third := w.keys(later)[0]
 	sets := &stsvc.Service{UoW: store.SettingsUnit{DB: w.pool}}
 	for _, class := range []string{"projects", "workflows", "cards"} {
 		if err := sets.SetDeputyMay(w.ctx, contract.ActorID(w.user), class, true); err != nil {
@@ -250,6 +253,7 @@ func TestTheWokenRunStaysInItsProject(t *testing.T) {
 		{"another project's settings", "act", settings("second", "")},
 		{"its goals", "act", settings("demo", "anything goes")},
 		{"the order", "act", act("projects_set_order", map[string]any{"project": "demo", "cards": []string{key}})},
+		{"a wait", "act", act("projects_set_wait", map[string]any{"project": "demo", "card": third, "after": key, "remove": true})},
 		{"the workflow", "act", act("workflows_save", map[string]any{})},
 		{"factory settings", "act", act("settings_set_limits", map[string]any{})},
 		{"a new card", "file_proposal", map[string]any{"project": "demo", "title": "t", "evidence": "e", "change": "c"}},
@@ -268,6 +272,12 @@ func TestTheWokenRunStaysInItsProject(t *testing.T) {
 			if out, err := call(x.tool, x.args); err == nil || !strings.Contains(err.Error(), "refused") {
 				t.Errorf("%s: %s %v", x.what, out, err)
 			}
+		}
+		if out, err := call("get_card", map[string]any{"card": third}); err != nil || !strings.Contains(strings.Join(strings.Fields(out), ""), `"After":["`+key+`"]`) {
+			t.Errorf("get_card does not say what the card comes after: %v %s", err, out)
+		}
+		if w.count(`SELECT count(*) FROM ao.card_waits`) != 1 {
+			t.Error("the woken turn changed a wait")
 		}
 		w.must(call("act", settings("demo", "Ship the shop. The buttons of the shop are always green.")))
 		if out, err := call("list_cards", map[string]any{"project": "second"}); err != nil || strings.Contains(out, far) || !strings.Contains(out, key) {

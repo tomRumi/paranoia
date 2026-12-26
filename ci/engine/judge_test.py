@@ -2,7 +2,7 @@
 # Proof of ci/engine/judge.py, the one judge of both mutation tables: PASS/FAIL lines like the item scripts. Run by ci/harness-proof/P0d-false-green.sh.
 import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from judge import decide, verdict
+from judge import decide, verdict, why
 bad = 0
 def check(name, ok):
     global bad
@@ -44,6 +44,12 @@ check('exit 0 is a pass, run once', v == 'pass' and len(n) == 1)
 run, n = seq(TIMEOUT); v, _, _ = decide(run, again=False)
 check('again=False (mutate.py pool): undecided, run once, the caller re-runs it alone', v == 'undecided' and len(n) == 1)
 check('an earlier failed test and then a timeout is still a kill (a test did fail)', verdict(1, '--- FAIL: TestA (1s)\npanic: test timed out after 10m0s\n') == 'fail')
+OUT = '--- FAIL: TestWalk (599.00s)\n    walk_test.go:1: TestWalk ran out of time after 2000 of 3000 steps, nothing wrong found up to here\nFAIL\n'
+run, n = seq((1, OUT)); v, rc, out = decide(run)
+check('a walk that stopped itself for lack of time is undecided, after one re-run, and says timed out', v == 'undecided' and len(n) == 2 and why(rc, out) == 'timed out')
+check('a walk out of time and another failed test is a kill', verdict(1, OUT + ASSERT[1]) == 'fail')
+check('a walk that found a difference is a kill, also with time short', verdict(1, 'WALK FAILED in episode 0\n' + OUT) == 'fail')
+check('a plain walk failure is a kill', verdict(1, '--- FAIL: TestWalk (1.00s)\nFAIL\n') == 'fail')
 # both tables use this judge and keep no judge of their own
 here = os.path.dirname(os.path.abspath(__file__))
 for f in ('mutate.py', os.path.join('..', 'broker', 'mutants.py')):

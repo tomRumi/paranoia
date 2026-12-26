@@ -78,6 +78,7 @@ func serveCmd(ctx context.Context) int {
 	srv.Version, srv.Released = version, released
 	srv.SchemaAhead = func(c context.Context) (int, error) { return store.SchemaAhead(c, pool, top) }
 	appCtx, stopApp := context.WithCancel(ctx)
+	lookLife = appCtx
 	defer stopApp()
 	var engDone chan struct{}
 	if os.Getenv("AO_ENGINE") != "0" {
@@ -165,8 +166,8 @@ func startEngine(appCtx context.Context, pool *pgxpool.Pool, srv *core.Server) (
 	if col != nil {
 		go col.Run(appCtx) // the egress proxy's log becomes each run's hosts and refusals (pkg/egress)
 	}
-	deps := engine.Deps{Launcher: in.walls, Ready: in.ready, Evidence: evidence.Checker{}, Notify: store.Notifier{}, Connector: in.adm, Redact: in.redact} // the project's connector is run by the broker
-	if gs := gitStore(); gs != nil {                                                                                                                       // the card's branch is brought up to date before its CI is read (pkg/engine checks.go)
+	deps := engineDeps(in)
+	if gs := gitStore(); gs != nil { // the card's branch is brought up to date before its CI is read (pkg/engine checks.go)
 		gs.Remote = gitRemote(pool)
 		deps.Branches = gs
 	}
@@ -183,6 +184,12 @@ func startEngine(appCtx context.Context, pool *pgxpool.Pool, srv *core.Server) (
 	in.catalog = &wfbind.Cached{From: in.adm, TTL: 30 * time.Second}
 	registerScreens(appCtx, in)
 	return done, nil
+}
+
+// engineDeps is what the engine is given of the instance, apart from the git store and the sweep.
+func engineDeps(in *instance) engine.Deps {
+	return engine.Deps{Launcher: in.walls, Ready: in.ready, Evidence: evidence.Checker{}, Notify: store.Notifier{}, Connector: in.adm, // the project's connector is run by the broker
+		Redact: in.redact, Mask: deputytools.RedactPatterns} // what an agent's text is cleaned with before it is stored
 }
 
 // registerScreens registers the screens, in the order of the nav, and starts the workers that belong to one of them. Each takes what it needs from the one instance.

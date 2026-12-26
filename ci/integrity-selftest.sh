@@ -65,6 +65,21 @@ d=$(newrepo); b=$(git -C "$d" rev-parse HEAD)
 printf 'package engine\n\nfunc exitTwo(code int) bool { return code == 2 && ExitCode == 2 }\n' >> "$d/pkg/engine/other.go"; (cd "$d" && git add -A && git commit -q -m "feature")
 expect_stop "an exit code compared outside classify" "$d" "$b" "an exit code compared outside classify"
 
+# what counts as a fix, and how often: subjects on one file
+subjects() { # subject... : a repository with one commit per subject; sets d and b
+  local s n=0; d=$(newrepo); b=$(git -C "$d" rev-parse HEAD)
+  for s in "$@"; do n=$((n + 1)); echo "var s$n = $n" >> "$d/pkg/engine/other.go"; git -C "$d" commit -qam "$s"; done
+}
+subjects "PAR-1: one (review R-1)" "PAR-1: two (review R-2)" "PAR-1: three (tester R-3)"
+expect_ok "one card sent back three times over the same file" "$d" "$b"
+subjects "PAR-1: fix a" "PAR-2: fix b" "Fix c (PAR-3)"
+expect_stop "three cards fix the same file" "$d" "$b" "file pkg/engine/other.go had 3"
+subjects "fix: a" "fix: b" "fix: c"
+expect_stop "three fixes with no card" "$d" "$b" "file pkg/engine/other.go had 3"
+subjects "A row with fix buttons" "A bug from QA goes to Implement" "A finding is kept"
+out=$(gate "$d" "$b")
+echo "$out" | grep -q "fix commits in the round .*: 0$" && ok "a subject that only mentions a fix or a bug is no fix commit" || bad "a mention counted as a fix: $(echo "$out" | grep 'fix commits')"
+
 # no base: reports, never fails
 out=$(INTEGRITY_REPO=$d INTEGRITY_BASE= "$here/integrity.sh" 2>&1); rc=$?
 [ $rc = 0 ] && echo "$out" | grep -q "no base ref" && ok "no base ref -> reports only" || bad "no base ref (exit $rc)"

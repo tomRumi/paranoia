@@ -24,6 +24,7 @@ cat "$R$APP_HOME/REVISION" > "${T[3]}"
 for f in "${T[@]}"; do echo "backup: $f $(wc -c < "$f") bytes"; done
 # retention: complete sets by suffix (the suffix sorts by time); the newest KEEP stay
 sets=(); for f in "$D"/ao-????????T??????Z.dump; do t=${f##*/ao-}; t=${t%.dump}; [ -e "$D/ao-app-bin-$t" ] && [ -e "$D/ao-broker-bin-$t" ] && [ -e "$D/REVISION-$t" ] && sets+=("$t"); done
-for ((i = 0; i < ${#sets[@]} - KEEP; i++)); do t=${sets[i]}; rm -f "$D/ao-$t.dump" "$D/ao-app-bin-$t" "$D/ao-broker-bin-$t" "$D/REVISION-$t"; echo "backup: removed set $t"; done
+marked=$(jq -r '.dump // empty' "$R$LIVE/mark" 2>/dev/null || true)   # the backup of an update that is not over yet (ops/versions.sh) stays
+for ((i = 0; i < ${#sets[@]} - KEEP; i++)); do t=${sets[i]}; [ "$D/ao-$t.dump" != "$marked" ] || continue; rm -f "$D/ao-$t.dump" "$D/ao-app-bin-$t" "$D/ao-broker-bin-$t" "$D/REVISION-$t"; echo "backup: removed set $t"; done
 kept=" ${sets[*]:${#sets[@]}>KEEP?${#sets[@]}-KEEP:0} "
 for f in "$D"/*; do b=${f##*/}; t=${b##*-}; t=${t%.dump}; case $b in ao-$t.dump|ao-app-bin-$t|ao-broker-bin-$t|REVISION-$t) [[ $kept == *" $t "* ]] && continue;; esac; echo "backup: left alone: $f"; done

@@ -24,8 +24,7 @@ func (c *C) endResearch(w http.ResponseWriter, r *http.Request, u *core.User) {
 	if eerr != nil && vm.Error == "" {
 		vm.Error = eerr.Error()
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(c.render("msgs", vm)))
+	c.writeMsgs(w, vm, "why_oob")
 }
 
 const researchTplText = `

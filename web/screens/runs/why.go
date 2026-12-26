@@ -5,14 +5,16 @@ import (
 	"strings"
 
 	"agent_orchestrator/pkg/blockfix"
+	"agent_orchestrator/pkg/runlimit"
 )
 
 // whyIn is what the run page knows about how a run ended.
 type whyIn struct {
-	Status, Tag, Reason            string // the run's status, its failure tag (INFRA, AGENT, OWNER) and the reason the engine wrote
-	Project, Agent, Card, Provider string // where the fix pages are
-	ImageChanged                   bool   // the project's image is no longer the one this run had
-	FixHref, FixLabel              string // the page the card's block recorded (cards.blocked_fix), the one the card and its tile link to; "" when none
+	Status, Tag, Reason            string        // the run's status, its failure tag (INFRA, AGENT, OWNER) and the reason the engine wrote
+	Project, Agent, Card, Provider string        // where the fix pages are
+	ImageChanged                   bool          // the project's image is no longer the one this run had
+	FixHref, FixLabel              string        // the page the card's block recorded (cards.blocked_fix), the one the card and its tile link to; "" when none
+	Limit                          *runlimit.Hit // the container limit the run reached and ended badly on (runs.limit_hit); nil when none
 }
 
 // why is how a run ended in the owner's words: one or two plain sentences, the page that fixes it (Href, Label; "" when there is nothing to fix) and whether a Re-run can help before
@@ -76,8 +78,13 @@ var rules = []rule{
 	}},
 }
 
-// explain turns how a run ended into words and a link. A run that went well has none.
+// explain turns how a run ended into words and a link. A run that went well has none. A limit of the container is said first and links to where the limits are set; a stop with a cause and
+// a page of its own (work that was not taken back or committed, another recorded page) keeps them and has the limit said after.
 func explain(in whyIn) why {
+	limits := runlimit.Href(in.Project)
+	if in.FixHref == limits { // the block's link to the limits is the limit's own (below), never a reason to show the raw one
+		in.FixHref = ""
+	}
 	w := words(in)
 	if in.FixHref != "" && w.Href != "" && w.Href != cardPage(in) && w.Href != in.FixHref { // a stop with a setup page: the recorded one wins over the default
 		w.Href, w.Label = in.FixHref, in.FixLabel
@@ -85,7 +92,19 @@ func explain(in whyIn) why {
 			w.Words = in.Reason
 		}
 	}
-	return w
+	if in.Limit == nil || w.Words == "" {
+		return w
+	}
+	said := strings.ToLower(in.Reason)
+	if in.FixHref != "" || strings.Contains(said, "work not taken back") || strings.Contains(said, "work not committed") {
+		w.Words += " " + in.Limit.Words()
+		return w
+	}
+	out := why{Words: in.Limit.Words(), RerunHelps: true}
+	if limits != "" {
+		out.Href, out.Label = limits, runlimit.Label
+	}
+	return out
 }
 
 func words(in whyIn) why {

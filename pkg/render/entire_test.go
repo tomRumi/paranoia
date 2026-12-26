@@ -83,6 +83,7 @@ func TestARunThatDiedDoesNotHideWhatItWasGiven(t *testing.T) {
 	must(t, ctx, pool, `UPDATE ao.runs SET created_at=now()-interval '60 minutes', started_at=now()-interval '59 minutes' WHERE id=$1`, rev)
 	must(t, ctx, pool, `UPDATE ao.evidence SET created_at=now()-interval '51 minutes' WHERE id=$1`, ev)
 	insertRunLike(t, ctx, pool, "dd-now", "dd-dead", "failed", true, "", "30 minutes")
+	must(t, ctx, pool, `INSERT INTO ao.log_lines(run_id, seq, kind, text) SELECT id, 1, 'tool', 'read /inbox/ready.md' FROM ao.runs WHERE run_key='dd-dead'`)
 	insertRunLike(t, ctx, pool, "dd-now", "dd-again", "starting", false, "", "0 seconds")
 	must(t, ctx, pool, `DELETE FROM ao.runs WHERE run_key='dd-now'`)
 	d := string(wake(t, ctx, pool, "dd-again", "deliver")["inbox/delta.md"])

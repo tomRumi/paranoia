@@ -28,24 +28,37 @@ const deputyToolsServer = "deputy_tools"
 
 // holdsAttended says whether a call to this server by an attended run is held. The deputy-owner's own tools are not (they hold by tool class, in their own code). A server that carries a
 // credential is held for every tool, a read too: the credential would be used on the host for what the run read on the web. Any other server (a memory mount, a browser, a server with no
-// credential) is held for every tool the owner has not classed read (ownerRead): a back end's own readOnlyHint, which seeds a class on first sight, never decides that.
-func (s ServerGrant) holdsAttended(ownerRead bool) bool {
+// credential) is held for every call that changes something (changesNothing).
+func (s ServerGrant) holdsAttended(tool string, ownerRead bool) bool {
 	if s.Name == deputyToolsServer {
 		return false
 	}
 	if s.Cred != nil && !s.Keeps {
 		return true
 	}
-	return !ownerRead
+	return !s.changesNothing(tool, ownerRead)
 }
 
 // holdsAfterResearch says whether a call to this server by a research-marked run (slice 10C) is held: a server that carries a credential, for every tool, except a server that keeps what
 // it is sent (a memory mount), whose owner-classed reads are served. A server with no credential is not held: the hold is about using a login on the run's behalf.
-func (s ServerGrant) holdsAfterResearch(ownerRead bool) bool {
+func (s ServerGrant) holdsAfterResearch(tool string, ownerRead bool) bool {
 	if s.Name == deputyToolsServer || s.Cred == nil {
 		return false
 	}
-	return !s.Keeps || !ownerRead
+	return !s.Keeps || !s.changesNothing(tool, ownerRead)
+}
+
+// changesNothing says whether a call leaves the server as it was, ownerRead being that the OWNER classed the tool read (a back end's own readOnlyHint, which seeds a class on first
+// sight, never decides that). The class alone does not say it of a server that keeps what it is sent: a memory mount's learn and retire are classed read so that a read-only run may
+// learn, so of such a server only recall changes nothing.
+func (s ServerGrant) changesNothing(tool string, ownerRead bool) bool {
+	return ownerRead && (!s.Keeps || tool == "recall")
+}
+
+// memoryNote says whether a held call is a memory note, which clef and a separate run of the deputy-owner decide (pkg/deputy/notes), not the owner: learn and retire of Paranoia's
+// own memory mounts.
+func (s ServerGrant) memoryNote(tool string) bool {
+	return s.Keeps && (s.Name == "project_memory" || s.Name == "agent_memory") && (tool == "learn" || tool == "retire")
 }
 
 // hasOpenEgress says whether a person typed the turn of a run with open web on: open_egress, or writes_held, a session about a project that gets no open web but holds its writes all the same.
@@ -63,13 +76,16 @@ func (g *gateway) holdRule(ctx context.Context, tool string) (string, error) {
 		return "", err
 	}
 	if open {
-		if g.sg.holdsAttended(g.lr.b.ownerRead(ctx, g.sg.Name, tool)) {
+		if g.sg.holdsAttended(tool, g.lr.b.ownerRead(ctx, g.sg.Name, tool)) {
 			return "held for the owner's confirmation (attended run)", nil
 		}
 		return "", nil
 	}
-	if !marked || !g.sg.holdsAfterResearch(g.lr.b.ownerRead(ctx, g.sg.Name, tool)) {
+	if !marked || !g.sg.holdsAfterResearch(tool, g.lr.b.ownerRead(ctx, g.sg.Name, tool)) {
 		return "", nil
+	}
+	if g.sg.memoryNote(tool) { // the switch for tool servers is not about memory: a note is screened and decided whatever it says
+		return "set aside (research-marked turn)", nil
 	}
 	allowed, err := config.Get(ctx, store.SettingsUnit{DB: g.lr.b.Pool}.Read().Settings(), config.ToolServersAfterResearch.Key)
 	if err != nil || !allowed { // a switch that cannot be read holds
@@ -85,21 +101,19 @@ func (b *Broker) ownerRead(ctx context.Context, server, tool string) bool {
 	return err == nil && ok
 }
 
-// changesNothing says whether a call leaves the server as it was. The class "read" alone does not say it of a server that keeps what it is sent: a memory mount's learn and retire are classed
-// read so that a read-only run may learn, so of such a server only recall changes nothing.
-func (g *gateway) changesNothing(ctx context.Context, tool string) bool {
-	return g.lr.b.ownerRead(ctx, g.sg.Name, tool) && (!g.sg.Keeps || tool == "recall")
-}
-
 // holdAttended stores the call as a proposal when the run's hold rule (holdRule: open egress, or a research-marked turn) holds it. held is true when the call must not go on; res is then what the agent is told.
-// The held call has its own row in tool_calls (refused, with the reason), so the run page shows it.
+// The held call has its own row in tool_calls (refused, with the reason), so the run page shows it, and so has a call that could not be held.
 func (g *gateway) holdAttended(ctx context.Context, tool string, args any) (res *mcp.CallToolResult, held bool) {
 	if g.sg.Name == deputyToolsServer {
 		return nil, false
 	}
+	refuse := func(why string) (*mcp.CallToolResult, bool) {
+		g.lr.logRefused(g.sg.Name, tool, why)
+		return toolError(why), true
+	}
 	why, err := g.holdRule(ctx, tool)
 	if err != nil {
-		return toolError("the call was not made: the broker could not tell whether this run's calls are held (" + shorten(err) + ")"), true
+		return refuse("the call was not made: the broker could not tell whether this run's calls are held (" + shorten(err) + ")")
 	}
 	if why == "" {
 		return nil, false
@@ -108,16 +122,48 @@ func (g *gateway) holdAttended(ctx context.Context, tool string, args any) (res 
 	if len(raw) == 0 || string(raw) == "null" {
 		raw = []byte("{}")
 	}
-	tag, err := g.lr.b.Pool.Exec(ctx, `INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args) SELECT r.chat_id, r.id, 'toolserver', $2, $3, $4::jsonb FROM ao.runs r WHERE r.id=$1 AND r.chat_id IS NOT NULL`,
-		g.lr.grant.RunID, g.sg.Name, tool, string(g.lr.redactedJSON(raw)))
+	note := g.sg.memoryNote(tool)
+	if note && json.Unmarshal(raw, new(map[string]any)) != nil { // whoever decides it could neither read it nor write it
+		return refuse("the call was not made: its arguments are no JSON object")
+	}
+	if no := g.keepsRefusal(raw); no != "" {
+		return refuse(no)
+	}
+	stored := g.lr.redactedJSON(raw)
+	if g.sg.Keeps && string(stored) == tooLargeToStore { // what nobody can read in full is not decided on, and what is sent is what was stored
+		return refuse(fmt.Sprintf("the call was not made: it is too large to be read in full by whoever decides it, and %s keeps what it is given. Write it shorter.", g.sg.Name))
+	}
+	kind, status := "", "pending"
+	said := "proposed; waiting for the owner. Nothing was done. The owner sees it in the thread with Do it and Drop; the result will be in the thread when they decide."
+	if note {
+		kind, status, why = "note", "queued", "set aside for screening and the deputy-owner's decision: this run has read the open web or research"
+		said = "set aside; not in memory. This run has read the open web or research, so the note waits: clef screens it, then a separate run of the deputy-owner keeps or drops it. Nobody has to click. Do not send it again; recall does not find it until it is kept."
+	}
+	tag, err := g.lr.b.Pool.Exec(ctx, `INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args, kind, status) SELECT r.chat_id, r.id, 'toolserver', $2, $3, $4::jsonb, $5, $6 FROM ao.runs r WHERE r.id=$1 AND r.chat_id IS NOT NULL`,
+		g.lr.grant.RunID, g.sg.Name, tool, string(stored), kind, status)
 	if err == nil && tag.RowsAffected() != 1 { // a held run with no chat has nowhere to show the proposal: refuse, never say "proposed" for nothing
 		err = errors.New("the run has no chat to show it in")
 	}
 	if err != nil {
-		return toolError("the call was not made: it could not be held for the owner (" + shorten(err) + ")"), true
+		return refuse("the call was not made: it could not be held (" + shorten(err) + ")")
 	}
 	g.lr.logRefused(g.sg.Name, tool, why)
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "proposed; waiting for the owner. Nothing was done. The owner sees it in the thread with Do it and Drop; the result will be in the thread when they decide."}}}, true
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: said}}}, true
+}
+
+// keepsRefusal is why a server that keeps what it is sent may not have this call, "" when it may: what it keeps is read by later runs, so no secret of this run goes in, and a secret that
+// cannot be read now cannot be checked for.
+func (g *gateway) keepsRefusal(args json.RawMessage) string {
+	if !g.sg.Keeps {
+		return ""
+	}
+	if !g.lr.secretsReadable() { // the check below could not be made in full: fail closed
+		return fmt.Sprintf("the call was not made: a secret of this run could not be read just now, so it could not be checked that the call is free of it, and %s keeps what it is given for later runs to read. Try again in a moment.", g.sg.Name)
+	}
+	if g.lr.carriesSecret(args) {
+		return fmt.Sprintf("the call was not made: it carries one of this run's secret values, and %s keeps what it is given for later runs to read. Write the fact without the value (say where the secret lives instead).", g.sg.Name)
+	}
+	return ""
 }
 
 // accessHolds refuses a confirmed call on a session's server when the session's access does not cover it now.
@@ -141,16 +187,16 @@ func accessHolds(ctx context.Context, db *pgxpool.Pool, g Grant, sg ServerGrant,
 // sent is refused a call carrying one of the run's secrets, and the answer has the run's secret values taken out. It returns the tool's text.
 func (b *Broker) RunProposal(ctx context.Context, id int64) (string, error) {
 	var run int64
-	var runKey, server, tool, status, source string
+	var runKey, server, tool, status, source, kind string
 	var args []byte
-	err := b.Pool.QueryRow(ctx, `SELECT p.run_id, r.run_key, p.name, p.tool, p.args, p.status, p.source FROM ao.proposals p JOIN ao.runs r ON r.id=p.run_id WHERE p.id=$1`, id).
-		Scan(&run, &runKey, &server, &tool, &args, &status, &source)
+	err := b.Pool.QueryRow(ctx, `SELECT p.run_id, r.run_key, p.name, p.tool, p.args, p.status, p.source, p.kind FROM ao.proposals p JOIN ao.runs r ON r.id=p.run_id WHERE p.id=$1`, id).
+		Scan(&run, &runKey, &server, &tool, &args, &status, &source, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", errNoServer
 	} else if err != nil {
 		return "", err
 	}
-	if source != "toolserver" || status != "running" {
+	if source != "toolserver" || !(status == "running" || kind == "note" && status == "sending") { // a memory note is claimed by the app's own loop, after the deputy-owner kept it
 		return "", fmt.Errorf("proposal %d is not a confirmed tool-server call (%s, %s)", id, source, status)
 	}
 	g, err := BuildGrant(ctx, b.Pool, runKey)

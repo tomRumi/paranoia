@@ -93,55 +93,28 @@ func TestAnAttendedCallWithNoChatIsRefusedNotLost(t *testing.T) {
 	}
 }
 
-// A memory mount (a Keeps server): recall-like reads are served to an attended run, its writes (learn, fact_add, feedback, retire, purge: every non-read tool) are held, so what the run read on
-// the web is never written into memory without the owner's click.
-func TestAnAttendedRunReadsMemoryButItsMemoryWritesAreHeld(t *testing.T) {
-	w := newWorld(t, opts{mode: "rw"})
-	ctx := context.Background()
-	var chatID int64
-	w.pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, created_by) SELECT a.id, a.id FROM ao.agents a WHERE a.name='deputy-owner' RETURNING id`).Scan(&chatID)
-	w.pool.Exec(ctx, `UPDATE ao.runs SET chat_id=$2, attended=true, open_egress=true WHERE id=$1`, w.runID, chatID)
-	w.pool.Exec(ctx, `UPDATE ao.mcp_servers SET keeps=true WHERE name='site'`)         // the "site" server stands for a memory mount: get_page is its read (recall), update_page its write (learn)
-	w.pool.Exec(ctx, `UPDATE ao.mcp_tools SET owner_class=true WHERE name='get_page'`) // the owner classed recall read (the seed does)
-	w.serve()
-	cs := w.session("site")
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_page", Arguments: map[string]any{}})
-	if err != nil || res.IsError || res.Content[0].(*mcp.TextContent).Text != "original" || w.up.count("get_page") != 1 {
-		t.Fatalf("the memory read was held or failed: %+v %v", res, err)
-	}
-	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "update_page", Arguments: map[string]any{"v": "poisoned"}})
-	if err != nil || res.IsError || !strings.HasPrefix(res.Content[0].(*mcp.TextContent).Text, "proposed") || w.up.count("update_page") != 0 || w.up.get() != "original" {
-		t.Fatalf("the memory write was not held: %+v %v (%v)", res, err, w.up.calls)
-	}
-	if got := w.q(`(SELECT count(*) FROM ao.proposals WHERE chat_id=$1 AND tool='update_page')`, chatID); got != "1" {
-		t.Errorf("%s proposals", got)
-	}
-}
-
-// A tool whose class came only from the back end's own hint (owner_class false) is not a read to an attended run, even on a memory mount: the back end may call a writing tool read-only. The owner
-// classing it read is what opens it. A server with no credential is held the same way.
+// A tool whose class came only from the back end's own hint (owner_class false) is not a read to an attended run, even a memory mount's recall: the back end may call a writing tool read-only.
+// The owner classing it read is what opens it.
 func TestAnAttendedRunTrustsOnlyTheOwnersReadClass(t *testing.T) {
-	w := newWorld(t, opts{mode: "rw"})
-	ctx := context.Background()
-	var chatID int64
-	w.pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, created_by) SELECT a.id, a.id FROM ao.agents a WHERE a.name='deputy-owner' RETURNING id`).Scan(&chatID)
-	w.pool.Exec(ctx, `UPDATE ao.runs SET chat_id=$2, attended=true, open_egress=true WHERE id=$1`, w.runID, chatID)
-	w.pool.Exec(ctx, `UPDATE ao.mcp_servers SET keeps=true WHERE name='site'`)
+	w, mb := memoryWorld(t, "rw")
+	chatRun(t, w)
+	w.exec(t, `UPDATE ao.runs SET attended=true, open_egress=true WHERE id=$1`, w.runID)
+	w.exec(t, `UPDATE ao.mcp_tools SET owner_class=false WHERE name='recall'`)
 	w.serve()
-	cs := w.session("site")
+	cs := w.session("agent_memory")
 	call := func() string {
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_page", Arguments: map[string]any{}})
+		res, err := callTool(t, cs, "recall", map[string]any{"query": "page"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.Content[0].(*mcp.TextContent).Text
+		return textOf(res)
 	}
-	if got := call(); !strings.HasPrefix(got, "proposed") || w.up.count("get_page") != 0 {
+	if got := call(); !strings.HasPrefix(got, "proposed") || len(mb.calls) != 0 {
 		t.Fatalf("a read the owner never classed was served: %q", got)
 	}
-	w.pool.Exec(ctx, `UPDATE ao.mcp_tools SET owner_class=true WHERE name='get_page'`)
-	if got := call(); got != "original" || w.up.count("get_page") != 1 {
-		t.Errorf("after the owner classed it read: %q (%d calls)", got, w.up.count("get_page"))
+	w.exec(t, `UPDATE ao.mcp_tools SET owner_class=true WHERE name='recall'`)
+	if got := call(); got != "ok" || len(mb.calls) != 1 {
+		t.Errorf("after the owner classed it read: %q (%d calls)", got, len(mb.calls))
 	}
 }
 

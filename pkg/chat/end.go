@@ -33,11 +33,11 @@ type Ender struct {
 // ErrBusy is a session with work under way, which is neither ended nor deleted.
 var ErrBusy = errors.New("an answer, a research or a confirmed write is still under way in this session: stop it first")
 
-// busy is true for a session ($1) with a message nothing has ended, a live run, a live research run or a held write being carried out.
+// busy is true for a session ($1) with a message nothing has ended, a live run, a live research run, a held write being carried out or a kept memory note being written.
 const busy = `SELECT EXISTS (SELECT 1 FROM ao.messages m WHERE m.chat_id=$1 AND m.role='user' AND NOT EXISTS (SELECT 1 FROM ao.messages n WHERE n.reply_to=m.id))
 	OR EXISTS (SELECT 1 FROM ao.runs WHERE chat_id=$1 AND status IN ('starting','running'))
 	OR EXISTS (SELECT 1 FROM ao.runs rr JOIN ao.runs c ON rr.run_key LIKE 'research:' || c.id || ':%' WHERE c.chat_id=$1 AND rr.status IN ('starting','running'))
-	OR EXISTS (SELECT 1 FROM ao.proposals WHERE chat_id=$1 AND status='running')`
+	OR EXISTS (SELECT 1 FROM ao.proposals WHERE chat_id=$1 AND status IN ('running','sending'))`
 
 // idleSince is true for a session (ch) with nothing written into it for $1 hours.
 const idleSince = `greatest(ch.created_at, (SELECT max(m.created_at) FROM ao.messages m WHERE m.chat_id=ch.id)) < now() - make_interval(hours => $1::int)`
@@ -46,6 +46,13 @@ const idleSince = `greatest(ch.created_at, (SELECT max(m.created_at) FROM ao.mes
 func (c *Chats) Busy(ctx context.Context, chatID int64) (bool, error) {
 	var b bool
 	err := c.R.DB.QueryRow(ctx, busy, chatID).Scan(&b)
+	return b, err
+}
+
+// Researching says whether a research of the session is still running.
+func (c *Chats) Researching(ctx context.Context, chatID int64) (bool, error) {
+	var b bool
+	err := c.R.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.runs rr JOIN ao.runs c ON rr.run_key LIKE 'research:' || c.id || ':%' WHERE c.chat_id=$1 AND rr.status IN ('starting','running'))`, chatID).Scan(&b)
 	return b, err
 }
 

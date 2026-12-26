@@ -21,6 +21,9 @@ type Behaviour struct {
 	// Received: the harness's own /outbox/received.json (what it says it was given); "" = none
 	Received string
 	OOM      bool
+	// Limits and LastCall: the container's limit counters as its harness wrote them, and the last tool call that had started (PAR-231)
+	Limits   *contract.LimitCounts
+	LastCall string
 	// CreatedOnly: Start fails after the container was created and before it started (podman run killed in between): the container stays in
 	// status "created" for good and Start returns an error. The next Start of the same name fails with "name in use", like podman.
 	CreatedOnly bool
@@ -179,6 +182,9 @@ func (l *Launcher) Inspect(ctx context.Context, name string) (contract.Container
 	}
 	if c.b.Report != "" && !c.stopped {
 		st.Report = json.RawMessage(c.b.Report)
+	}
+	if !c.stopped {
+		st.Limits, st.LastCall = c.b.Limits, c.b.LastCall
 	}
 	if c.b.Received != "" && !c.stopped {
 		st.Received = json.RawMessage(c.b.Received)

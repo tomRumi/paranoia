@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/graph"
 	"agent_orchestrator/pkg/render"
 )
 
@@ -17,7 +19,7 @@ func TestTheFakeHarnessFindsTheFactoryToolsByTheHeadingRenderWrites(t *testing.T
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`grep -q '\^([^']+)' /inbox/ready\.md`).FindAllStringSubmatch(string(src), -1)
-	want := []string{render.FactoryHeading, render.DecisionHeading} // the second makes the fake hand in the owner's decision
+	want := []string{render.FactoryHeading, "Verdict words for submit_result at this step: " + strings.Join(graph.GateWords, ", "), render.DecisionHeading, "- " + contract.RunCheckTool + ":"} // the second makes the fake answer a gate step in its words, the third hand in the owner's decision, the fourth run its check
 	if len(m) != len(want) {
 		t.Fatalf("the fake harness has %d ready.md heading checks, want %d: %v", len(m), len(want), m)
 	}

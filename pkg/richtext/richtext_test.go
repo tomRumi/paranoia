@@ -3,9 +3,17 @@ package richtext
 import (
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// cpu is the processor time this process has used: what a text costs, whatever else the server runs.
+func cpu() time.Duration {
+	var u syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &u)
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+}
 
 func TestFormatsWhatPeopleWrite(t *testing.T) {
 	got := string(HTML("# Head\n\n- **bold** and `code <b>`\n- [card](/card/PAR-1)\n- [key](PAR-2) and [not a key](notes/PAR-2)\n\n[site](https://example.org/a?b=1&c=2)\n\n|a|b|\n|-|-|\n|1|2|\n\n```\nx < y\n```\n"))
@@ -72,10 +80,10 @@ func TestNoTextCostsMuch(t *testing.T) {
 		"quotes without spaces": strings.Repeat(">", 30000) + "x", "numbered lists inside each other": strings.Repeat("1. ", 10000) + "x", "open brackets": strings.Repeat("[", 15000) + strings.Repeat("]", 15000),
 		"open emphasis": strings.Repeat("*a ", 10000), "backticks": strings.Repeat("`a``", 7000), "links": strings.Repeat("[a](", 8000), "definitions": strings.Repeat("[a]: /b\n", 3500) + strings.Repeat("[a]", 100), "a megabyte": strings.Repeat("word ", 200000),
 	} {
-		t0 := time.Now()
+		t0 := cpu()
 		got := HTML(s)
-		if d := time.Since(t0); d > 2*time.Second || len(got) > 40*len(s)+1000 {
-			t.Errorf("%s: %d bytes became %d in %s", name, len(s), len(got), d)
+		if d := cpu() - t0; d > 2*time.Second || len(got) > 40*len(s)+1000 {
+			t.Errorf("%s: %d bytes became %d in %s of processor time", name, len(s), len(got), d)
 		}
 	}
 	for name, s := range map[string]string{"a line of dashes": strings.Repeat("-", 200) + "\n", "a real table": "|a|b|c|\n|-|-|-|\n" + strings.Repeat("|1|2|3|\n", 300), "a long text with a table and code full of bars": strings.Repeat("words of a scope\n", 700) + "\n|a|b|\n|-|-|\n|1|2|\n\n    a || b | c | d | e | f | g | h | i | j | k | l | m | n | o | p | q | r | s | t | u | v | w | x | y | z | a | b | c | d\n", "a list of four levels": "- a\n  - b\n    - c\n      - d\n"} {

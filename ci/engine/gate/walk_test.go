@@ -25,7 +25,11 @@ func envInt(k string, d int) int {
 
 func episodeSeed(base int64, ep int) int64 { return base*1000003 + int64(ep) }
 
+// timeMargin is what a walk keeps of its -timeout to end in its own words, before Go's panic.
+const timeMargin = 30 * time.Second
+
 // runEpisode executes a list of actions (or generates them) and returns the first difference with the action list that led to it.
+// A generating run stops short of the test's deadline: fewer actions than steps and no difference. A replay (the shrinking) never does.
 func runEpisode(t *testing.T, seed int64, steps int, replay []Action, cov *Coverage) (diff string, actions []Action, log []string) {
 	g, _, err := LoadRules()
 	if err != nil {
@@ -36,6 +40,7 @@ func runEpisode(t *testing.T, seed int64, steps int, replay []Action, cov *Cover
 	k := NewWalker(w, g, cov, 2, 3, 2)
 	r := rand.New(rand.NewSource(seed))
 	n := steps
+	end, limited := t.Deadline()
 	if replay != nil {
 		n = len(replay)
 	}
@@ -44,6 +49,9 @@ func runEpisode(t *testing.T, seed int64, steps int, replay []Action, cov *Cover
 		if replay != nil {
 			a = replay[i]
 		} else {
+			if limited && time.Until(end) < timeMargin {
+				break
+			}
 			a = Gen(r, k)
 		}
 		actions = append(actions, a)
@@ -107,6 +115,10 @@ func TestWalk(t *testing.T) {
 			dd, _, _ := runEpisode(t, seed, len(small), small, NewCoverage())
 			t.Errorf("shrunk from %d to %d actions; the shortest failing list is:\n%s   which fails with: %s\nREPLAY: WALK_SEED=%d WALK_FROM=%d WALK_EPISODES=1 WALK_EPISODE_STEPS=%d ci/run.sh EG   (or ops/gt.sh ./ci/engine/gate -run TestWalk -v)",
 				len(actions), len(small), b.String(), dd, base, ep, per)
+			break
+		}
+		if len(actions) < per { // a slow or busy server: said as what it is, never as a fault of the engine
+			t.Errorf("TestWalk ran out of time after %d of %d steps, nothing wrong found up to here (a longer -timeout lets it finish)", cov.Steps, episodes*per)
 			break
 		}
 	}

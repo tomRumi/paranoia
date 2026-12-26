@@ -20,7 +20,7 @@ var verdictAt = map[string]string{"n3": "pass", "n6": "pass", "n7": "approve", "
 var evidenceAfter = map[string][]string{
 	"n6":  {EvReport},   // the engineer's proposal
 	"n7":  {EvToolCall}, // the REVIEWER's own read, in its own run: the gate asks for it from the approver, not from the architect
-	"n10": {EvScreenshot, EvDiff, EvArtifact},
+	"n10": {EvScreenshot, EvDiff, EvStep},
 	"n13": {EvReport},
 }
 

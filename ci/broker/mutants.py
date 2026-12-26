@@ -16,8 +16,8 @@ CN, BR, GR, AD, WA, RD, SE, FA = 'pkg/connector/connector.go', 'pkg/broker/broke
 M = [
  ('redaction-off', BR, 'out, _ := scrubSecrets(b, lr.b.knownSecrets(lr))', 'out, _ := scrubSecrets(b, []string{})', 'pkg/broker', 'TestAGatewayCredentialInACallsArgumentsIsNotStored'),
  # M7.0 (hms): a memory server keeps what it is sent, so a call carrying one of the run's own secret values must not leave (D4); and a run presents ITS agent's token, never another's (D2)
- ('memory-keeps-secret-check-off', 'pkg/broker/gateway.go', 'if g.sg.Keeps && g.lr.carriesSecret(req.Params.Arguments) {', 'if false {', 'pkg/broker', 'TestAMemoryMountPresentsOnlyTheRunsOwnTokensAndTools'),
- ('memory-keeps-unreadable-secret-fails-open', 'pkg/broker/gateway.go', 'if g.sg.Keeps && !g.lr.secretsReadable() {', 'if false {', 'pkg/broker', 'TestACallToAServerThatKeepsNotesIsRefusedWhenASecretCouldNotBeRead'),
+ ('memory-keeps-secret-check-off', 'pkg/broker/attended.go', 'if g.lr.carriesSecret(args) {', 'if false {', 'pkg/broker', 'TestAMemoryMountPresentsOnlyTheRunsOwnTokensAndTools'),
+ ('memory-keeps-unreadable-secret-fails-open', 'pkg/broker/attended.go', 'if !g.lr.secretsReadable() {', 'if false {', 'pkg/broker', 'TestACallToAServerThatKeepsNotesIsRefusedWhenASecretCouldNotBeRead'),
  ('memory-token-not-per-agent', 'pkg/broker/grant.go', 'ready.TemplatedRef(ctx, q, *credPath, *credField, project, agent)', 'ready.TemplatedRef(ctx, q, *credPath, *credField, project, "engineer")', 'pkg/broker', 'TestAMemoryMountPresentsOnlyTheRunsOwnTokensAndTools'),
  ('ro-run-uses-the-rw-credential', RD, 'if mode != "rw" && strategy == "source_credential" && ro != nil {', 'if false {', 'pkg/broker', 'TestTheGatewayUsesTheCredentialThatTheModeAndStrategyChoose'),
  ('rw-run-uses-the-ro-credential', RD, 'if mode != "rw" && strategy == "source_credential" && ro != nil {', 'if ro != nil {', 'pkg/broker', 'TestTheGatewayUsesTheCredentialThatTheModeAndStrategyChoose'),

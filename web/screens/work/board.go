@@ -29,7 +29,9 @@ type chip struct {
 }
 
 type cardVM struct {
+	Without, WithoutTitle                  string // the label of a card that runs without steps (PAR-56)
 	Key, Title, Desc, Agent, Presence, Upd string
+	After                                  string // a card of the Backlog that comes after others (PAR-225): "after PAR-N"
 	ActHref, ActText                       string // the open Inbox item that waits on the owner: where to click to decide or answer it
 	FixHref, FixText, Cmd                  string // a blocked card: where its reason is fixed, and the id of the tile's Re-run command
 	StartTo                                string // a Qualified or kept card its viewer may move: the first working stage, where the tile's Start takes it (Cmd is that command's id)
@@ -48,6 +50,7 @@ type colVM struct {
 	Cards, Qualified, Later                []cardVM
 	Backlog, Done, Rail                    bool
 	BoardEmpty                             bool // the project has no card in any column: the Backlog offers a first one
+	Closed                                 int  // the Backlog's closed cards, which have no tile
 }
 
 type pill struct {
@@ -130,6 +133,14 @@ func tileStart(u *core.User, g *graph.Graph) (to, cmd string) {
 	return to, randID()
 }
 
+// after is a card's waits in words, "" when it has none.
+func after(keys []string) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return "after " + strings.Join(keys, " and ")
+}
+
 // boardOrder: the Backlog (the idle cards) by priority; every column newest first.
 const boardOrder = `ORDER BY CASE WHEN c.state='idle' THEN ` + engine.PriorityRank + ` END DESC, c.id DESC`
 
@@ -139,11 +150,11 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 	if err != nil {
 		return nil, err
 	}
-	rows, err := w.DB.Query(r.Context(), `SELECT p.prefix||'-'||c.no, c.title, c.body_md, c.stage_key, c.state, c.state_detail, c.priority, c.backlog_list, c.wip_held, c.updated_at, c.blocked_tag, coalesce(c.engine_node,''), coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''),
+	rows, err := w.DB.Query(r.Context(), `SELECT p.prefix||'-'||c.no, c.title, c.body_md, c.stage_key, c.state, c.state_detail, c.priority, c.backlog_list, c.wip_held, c.updated_at, c.blocked_tag, coalesce(c.engine_node,''), coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(c.step_choice::text,''), coalesce(c.workflow_version_id,0),
 		coalesce((SELECT a.name FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id WHERE r.card_id=c.id ORDER BY r.id DESC LIMIT 1),''),
 		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.kind='choice' AND d.status='decided' AND d.decided_at > coalesce((SELECT max(h.at) FROM ao.history h WHERE h.card_id=c.id AND h.action='card.blocked'), '-infinity')),
 		c.id
-		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.project_id=$1 `+boardOrder, p.ID)
+		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE c.backlog_list<>'closed' AND c.project_id=$1 `+boardOrder, p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -163,25 +174,35 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 	} else if scope == "waiting" {
 		vm.Scope = "all"
 	}
+	comesAfter, err := store.Waits(r.Context(), w.DB, p.ID, 0)
+	if err != nil {
+		return nil, err
+	}
 	var all []cardVM
 	nWorking, nBlocked := 0, 0
 	for rows.Next() {
 		var id int64
 		var key, title, body, stage, state, detail, prio, list, tag, node, agent, fixHref, fixText string
 		var wip, answered bool
+		var choice string
+		var wfv int64
 		var t time.Time
 		var tg *string
-		if err := rows.Scan(&key, &title, &body, &stage, &state, &detail, &prio, &list, &wip, &t, &tg, &node, &fixHref, &fixText, &agent, &answered, &id); err != nil {
+		if err := rows.Scan(&key, &title, &body, &stage, &state, &detail, &prio, &list, &wip, &t, &tg, &node, &fixHref, &fixText, &choice, &wfv, &agent, &answered, &id); err != nil {
 			return nil, err
 		}
 		if tg != nil {
 			tag = *tg
 		}
 		c := cardVM{id: id, Key: key, Title: title, Upd: ago(t), state: state, list: list, Agent: agent}
+		if err := w.labelLeftOut(r, &c, g, choice, state, wfv); err != nil {
+			return nil, err
+		}
 		switch state {
 		case "idle":
 			c.col, c.Desc, c.Agent = bl, firstLine(richtext.Line(firstLine(body, richtext.LineMax)), 110), ""
 			c.StartTo, c.Cmd = tileStart(u, g)
+			c.After = after(comesAfter[id])
 		case "blocked":
 			c.col = bk
 			c.Blocked, c.Cmd, c.Answered = true, randID(), answered // answered: the owner's reply to the agent's question is on record, and the card stays Blocked until Re-run
@@ -265,7 +286,7 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 		}
 		vm.Cols = append(vm.Cols, col)
 	}
-	return vm, nil
+	return vm, w.countClosed(r.Context(), p.ID, vm)
 }
 
 // stepName is the name of the workflow step a card stands at (its engine node), "" when it stands at none.

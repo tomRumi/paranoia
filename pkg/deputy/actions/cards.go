@@ -16,7 +16,7 @@ const delegatedRole = "owner"
 func cardActions(s Services) []Action {
 	const c = "cards"
 	const where = " Only a card waiting in a Backlog (not in a stage, not running, not blocked) and not in the system project; the card keys are the ones list_cards shows."
-	return []Action{
+	return append(closeActions(s, c, where), []Action{
 		act(c+"_edit", c, "cards.EditBacklog", "Edit a Backlog card's title, its notes (the body) and its tags. Send only what changes: a field left out stays as it is. What is sent replaces the old: send the notes you want kept (read them with get_card), and every tag the card is to have (an empty list takes all off). The scope is not changed; the criteria have their own actions."+where,
 			`{"type":"object","properties":{"card":{"type":"string","description":"the card key, like PARA-3"},"title":{"type":"string","maxLength":200},"body":{"type":"string","description":"the card's notes, markdown"},"tags":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":40},"description":"tag names, like UI or DB; a name the project does not have yet is made"}},"required":["card"]}`,
 			func(in struct {
@@ -77,6 +77,7 @@ func cardActions(s Services) []Action {
 					return Done{Summary: "set the priority of " + in.Card + " to " + in.Priority, Path: "/cards/" + in.Card}, err
 				}
 			}),
+		stepsAction(s, c, where),
 		act(c+"_set_list", c, "cards.SetList", "Move a Backlog card between the Backlog lists: qualified (Qualified) or later (Keep for later). It does not start the card and does not move it into a stage."+where,
 			`{"type":"object","properties":{"card":{"type":"string"},"list":{"type":"string","enum":["qualified","later"]}},"required":["card","list"]}`,
 			func(in struct{ Card, List string }) (Target, runFn) {
@@ -85,5 +86,46 @@ func cardActions(s Services) []Action {
 					return Done{Summary: "moved " + in.Card + " to the Backlog list " + in.List, Path: "/cards/" + in.Card}, err
 				}
 			}),
+	}...)
+}
+
+// closeActions close a Backlog card and reopen a closed one (PAR-41).
+func closeActions(s Services, c, where string) []Action {
+	return []Action{
+		act(c+"_close", c, "cards.Close", "Close a Backlog card that is finished elsewhere or no longer wanted: it leaves the board and every count, cannot be started until it is reopened, and never counts as Done. Nothing is deleted. why: elsewhere (done elsewhere), unwanted (no longer wanted) or merged (into the card named by into). Refused while the card has something open in the Inbox, or while a parent waits for it as its subtask."+where,
+			`{"type":"object","properties":{"card":{"type":"string"},"why":{"type":"string","enum":["elsewhere","unwanted","merged"]},"into":{"type":"string","description":"only for merged: the key of the card it is merged into"},"note":{"type":"string","maxLength":2000,"description":"optional: what a reader should know, such as where it was done"}},"required":["card","why"]}`,
+			func(in struct{ Card, Why, Into, Note string }) (Target, runFn) {
+				return Target{Kind: KindCard, Name: in.Card}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+					err := s.Cards.Close(ctx, in.Card, in.Why, in.Into, in.Note, by, delegatedRole)
+					return Done{Summary: "closed " + in.Card, Path: "/cards/" + in.Card}, err
+				}
+			}),
+		act(c+"_reopen", c, "cards.Reopen", "Reopen a closed card: it goes back to the Backlog list Keep for later. It does not start it: when a parent waits for it as its subtask, the result says so. list_cards with closed true shows the closed cards."+where,
+			`{"type":"object","properties":{"card":{"type":"string"}},"required":["card"]}`,
+			func(in struct{ Card string }) (Target, runFn) {
+				return Target{Kind: KindCard, Name: in.Card}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+					parent, err := s.Cards.Reopen(ctx, in.Card, by, delegatedRole)
+					summary := "reopened " + in.Card + " into Keep for later"
+					if parent != "" {
+						summary += ". " + parent + " is waiting for it and nothing starts it by itself: start it (move it into a stage) so that " + parent + " can finish"
+					}
+					return Done{Summary: summary, Path: "/cards/" + in.Card}, err
+				}
+			}),
 	}
+}
+
+func stepsAction(s Services, c, where string) Action {
+	return act(c+"_set_steps", c, "cards.SetSteps", "Choose who works on a Backlog card: which of the workflow's steps marked \"Runs: decided per card\" are left out (get the project's workflow: its agent steps with cfg.runs \"per_card\", each with its needed_when words). This replaces the whole choice; off is the node ids left out, an empty list means every step. Leave a step out only when the card clearly does not need it, answer its needed_when in answers (by node id), and say why in reason; in doubt leave it on. The check of the change always stays: a choice that would let a change reach Done unchecked is refused."+where,
+		`{"type":"object","properties":{"card":{"type":"string"},"off":{"type":"array","items":{"type":"string"}},"answers":{"type":"object","additionalProperties":{"type":"string"}},"reason":{"type":"string"}},"required":["card","off","reason"]}`,
+		func(in struct {
+			Card, Reason string
+			Off          []string
+			Answers      map[string]string
+		}) (Target, runFn) {
+			return Target{Kind: KindCard, Name: in.Card}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+				err := s.Cards.SetSteps(ctx, in.Card, in.Off, in.Answers, in.Reason, by)
+				return Done{Summary: "chose who works on " + in.Card, Path: "/cards/" + in.Card}, err
+			}
+		})
 }

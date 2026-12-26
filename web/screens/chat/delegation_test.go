@@ -90,39 +90,3 @@ func TestTheSwitchesSayWhatTheyReach(t *testing.T) {
 		}
 	}
 }
-
-// Slice 5: the page names the project whose repository card-less runs read, as a pick of the projects that have one; only the owner saves it.
-func TestTheDeputyPageNamesTheProjectWhoseSourceItReads(t *testing.T) {
-	c, st := delegationScreen()
-	st.AddCodeProject("paranoia")
-	st.AddCodeProject("site")
-	vm := SettingVM{CanEdit: true}
-	vm.Source, _ = c.Settings.SourceProject(t.Context())
-	page := string(c.render("settings", vm))
-	for _, want := range []string{`action="/settings/deputy/source"`, `name="project"`, `<option value="paranoia"`, `<option value="site"`, `id="source-save"`} {
-		if !strings.Contains(page, want) {
-			t.Errorf("the page lacks %s:\n%s", want, page)
-		}
-	}
-	// the pick is not a row of the switch table: its form in the action column crushed the "What it does" column
-	if i, j := strings.Index(page, `id="deputy-switches"`), strings.Index(page, `</table>`); i < 0 || j < i || strings.Contains(page[i:j], `/settings/deputy/source`) {
-		t.Error("the source pick sits inside the switch table")
-	}
-	vm.CanEdit = false
-	if p := string(c.render("settings", vm)); strings.Contains(p, `action="/settings/deputy/source"`) {
-		t.Error("a member is offered the pick")
-	}
-	post := func(u *core.User, project string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", "/settings/deputy/source", strings.NewReader(url.Values{"project": {project}}.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		w := httptest.NewRecorder()
-		c.sourceSave(w, r, u)
-		return w
-	}
-	if w := post(&core.User{ID: 8, Login: "m", Role: "member"}, "paranoia"); w.Code != http.StatusForbidden || st.Row("source_project") != "" {
-		t.Fatalf("a member saved: %d %q", w.Code, st.Row("source_project"))
-	}
-	if w := post(&core.User{ID: 7, Login: "owner", Role: "owner"}, "paranoia"); w.Code != http.StatusSeeOther || st.Row("source_project") != `"paranoia"` {
-		t.Fatalf("the owner's save: %d %q", w.Code, st.Row("source_project"))
-	}
-}

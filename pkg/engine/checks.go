@@ -5,21 +5,20 @@ package engine
 // the node's back edge, a round like any send-back; anything the code host has not said yet, a silent host included, is a later look: never a failed attempt.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"agent_orchestrator/pkg/connector"
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/graph"
 )
 
 // gitTime is what bringing the branch up to date may take beside the connector's verbs: a fetch, the merge and a push.
 const gitTime = 3 * time.Minute
-
-// The end of a failing job's log that is kept: what an engineer is given.
-const logLines, logBytes = 100, 8000
 
 // ciState is the connector's ci_status answer (pkg/connector code.go).
 type ciState struct {
@@ -58,16 +57,13 @@ const (
 )
 
 type ciLook struct {
-	kind  string
-	head  string // the head brought up to date and pushed at this visit; "" = bring it up to date at the next look
-	base  string // the commit of main this look brought in, "" if none
-	ci    ciState
-	words string
-	log   struct {
-		Check string `json:"check"`
-		URL   string `json:"url"`
-		Log   string `json:"log"`
-	}
+	kind   string
+	head   string // the head brought up to date and pushed at this visit; "" = bring it up to date at the next look
+	base   string // the commit of main this look brought in, "" if none
+	ci     ciState
+	words  string
+	log    connector.CILog
+	unread string // why a failed job's log could not be read; "" = nothing to wait for
 	files  []string
 	steps  []judgeStep
 	unseen []contract.Commit
@@ -164,28 +160,6 @@ func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string, ste
 		l.kind, l.words = lookWait, fmt.Sprintf("Waiting for the checks of %s to pass. %s", st.URL, st.Detail)
 	}
 	return l
-}
-
-// red makes the look a red one and fetches the end of the failed job's log. A log that cannot be read is said so: the failing check and its link still reach the engineer.
-func (e *eng) red(ctx context.Context, slug, cardKey string, l *ciLook) {
-	l.kind = lookRed
-	if err := e.callConnector(ctx, slug, "ci_log", map[string]any{"card": cardKey, "sha": l.ci.SHA}, &l.log); err != nil {
-		l.log.Log = "(the log could not be read: " + firstLine(err.Error()) + ")"
-	}
-}
-
-// logTail is the end of a job's log as it is kept: no NUL (the database takes none) and no terminal escapes, the last logLines lines, at most logBytes.
-func logTail(s string) string {
-	s = strings.ToValidUTF8(ansiRe.ReplaceAllString(strings.ReplaceAll(s, "\x00", ""), ""), "�")
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n"), "\n")
-	if len(lines) > logLines {
-		lines = lines[len(lines)-logLines:]
-	}
-	s = strings.Join(lines, "\n")
-	if len(s) > logBytes {
-		s = strings.ToValidUTF8(s[len(s)-logBytes:], "")
-	}
-	return s
 }
 
 // checksTick is the connector node with the action "checks". Its effect row (kind ci_checks, `started` while the card waits there: the code host's webhook wakes it) keeps the pushed head.
@@ -313,15 +287,14 @@ func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string
 		why = "the card's branch conflicts with main in: " + files
 		words = "The card's branch conflicts with main in: " + files + ". Nothing was merged."
 	case lookRed:
-		check, url := l.log.Check, l.log.URL
-		if url == "" {
-			url = l.ci.URL
+		if l.unread != "" && e.awaitLog(x, key, l.ci.SHA) {
+			keep()
+			e.recheck(x, c, fmt.Sprintf("The CI of %.12s failed; reading its log again: %s", l.ci.SHA, firstLine(l.unread)))
+			return nil
 		}
-		body := fmt.Sprintf("Commit: %s\nFailing check: %s\nLink: %s\n\n%s%s\n", l.ci.SHA, check, url, l.ci.runs(), l.ci.Detail)
-		if t := logTail(l.log.Log); t != "" {
-			body += "\nThe end of the failing job's log:\n" + t
-		}
-		e.ciEvidence(x, c, fmt.Sprintf("CI failure for %.12s (the code host's runs)", l.ci.SHA), body, url, false)
+		x.X(`UPDATE ao.effects SET output=output-'unread_sha'-'unread_since' WHERE key=$1`, key)
+		url := cmp.Or(l.log.URL, l.ci.URL)
+		e.ciEvidence(x, c, fmt.Sprintf("CI failure for %.12s (the code host's runs)", l.ci.SHA), redBody(l), url, false)
 		why = fmt.Sprintf("the CI of %.12s failed: %s", l.ci.SHA, firstLine(l.ci.Detail))
 		words = "The CI of the merge request " + l.ci.URL + " failed: " + sentence(l.ci.Detail) + ". Nothing was merged."
 	default:

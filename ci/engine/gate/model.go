@@ -65,12 +65,11 @@ type mc struct {
 	ev             map[string][]mev  // evidence item -> the rows given, each tied to the run it was given to (as the broker writes them)
 	runSeq         int               // runs the card has had
 	runPl          []int             // the placement of each of them
+	runNode        []string          // the step of each of them
 	runAgent       []string          // the agent of each of them (a gate's review run is its approver's)
 	okRun          map[string]int    // node -> the card's run number of its latest ok run in this placement
 	lastV          map[string]string // node -> verdict of the latest ok run in this placement
-	lastOK         string            // verdict of the latest ok run of the card, any placement
-	hasOK          bool
-	decision       bool // a waiting engine Decision (rounds exceeded, publish state unknown, Live check failed)
+	decision       bool              // a waiting engine Decision (rounds exceeded, publish state unknown, Live check failed)
 	decisionNode   string
 	decisionKind   string        // rounds, publish, livecheck: the buttons it has
 	lastRP         time.Duration // simulated time of the card's newest restore point,
@@ -85,7 +84,10 @@ type mc struct {
 }
 
 // mev is one evidence row: the placement and the run it belongs to.
-type mev struct{ placement, run int }
+type mev struct {
+	placement, run int
+	node           string
+}
 
 // M is the model of one project.
 type M struct {
@@ -459,6 +461,7 @@ func (m *M) startRun(c *mc, n rules.Node, kind string) {
 	c.made[k]++
 	c.runSeq++
 	c.runPl = append(c.runPl, c.placement)
+	c.runNode = append(c.runNode, n.ID)
 	c.runAgent = append(c.runAgent, agentOf(n))
 	c.live = &mrun{node: n.ID, attempt: c.made[k], series: k, kind: kind, seq: c.runSeq}
 	c.state = "running"
@@ -522,7 +525,6 @@ func (m *M) collect(c *mc, n rules.Node) {
 		}
 		end()
 		c.lastV[n.ID], c.okRun[n.ID] = x.verdict, r.seq
-		c.lastOK, c.hasOK = x.verdict, true
 		if r.kind == "gate_review" {
 			m.agentVerdict(c, n, x.verdict, r.seq, r.series)
 			return
@@ -602,18 +604,20 @@ func (m *M) ownerWait(c *mc, n rules.Node) {
 
 // ---- gates ----------------------------------------------------------------------------------------------------
 
-// need is one evidence item a gate asks for. own: it is the reviewer's own (the build gate's artifact, the proposal gate's read), judged by the approver's SESSION (the same agent's runs on the card in the approver's placement);
-// every other item is judged by the card's current placement.
+// need is one evidence item a gate asks for. own: it is the reviewer's own (the build gate's own check, the proposal gate's read), judged by the approver's SESSION (the same agent's runs on the card in the approver's placement);
+// every other item is judged by the card's current placement,
+// and with madeBy by that step's runs only.
 type need struct {
-	item string
-	own  bool
+	item   string
+	own    bool
+	madeBy string
 }
 
 // needs: the evidence items each gate asks for (the real graph's gates), by the model's item names.
 var needs = map[string][]need{
-	"n7":  {{EvReport, false}, {EvToolCall, true}},
-	"n11": {{EvScreenshot, false}, {EvDiff, false}, {EvArtifact, true}},
-	"n15": {{EvReport, false}},
+	"n7":  {{EvReport, false, "n6"}, {EvToolCall, true, ""}},
+	"n11": {{EvScreenshot, false, ""}, {EvDiff, false, ""}, {EvStep, true, ""}},
+	"n15": {{EvReport, false, "n13"}},
 }
 
 // give records evidence given to the card: it belongs to the card's latest run, which may be of an older placement; with no run there is nothing to attach it to.
@@ -621,11 +625,8 @@ func (c *mc) give(item string) {
 	if c.runSeq == 0 {
 		return
 	}
-	e := mev{placement: c.runPl[c.runSeq-1], run: c.runSeq}
+	e := mev{placement: c.runPl[c.runSeq-1], run: c.runSeq, node: c.runNode[c.runSeq-1]}
 	c.ev[item] = append(c.ev[item], e)
-	if item == EvScreenshot { // a screenshot is a stored file (evidence.Typed): it is also an artifact of the run that gave it, which the build gate's "ran the checks itself" entry counts
-		c.ev[EvArtifact] = append(c.ev[EvArtifact], e)
-	}
 }
 
 // sameSession: run a (the evidence's) belongs to the session of run b (the approver's): the same agent, the same placement. Runs are numbered from 1.
@@ -642,7 +643,7 @@ func (m *M) missing(c *mc, n rules.Node, approver int) []string {
 		}
 		ok := false
 		for _, e := range c.ev[nd.item] {
-			if (nd.own && c.sameSession(e.run, approver)) || (!nd.own && e.placement == c.placement) {
+			if (nd.own && c.sameSession(e.run, approver)) || (!nd.own && e.placement == c.placement && (nd.madeBy == "" || e.node == nd.madeBy)) {
 				ok = true
 			}
 		}
@@ -701,11 +702,17 @@ func (m *M) conditionTick(c *mc, n rules.Node) {
 		c.decision, c.decisionNode, c.decisionKind = true, pn.ID, "publish"
 		return
 	}
-	if !c.hasOK {
+	verdict, newest := "", 0 // the newest result, in this placement, of the steps that lead here
+	for _, p := range m.producers(n.ID) {
+		if c.okRun[p] > newest {
+			verdict, newest = c.lastV[p], c.okRun[p]
+		}
+	}
+	if newest == 0 {
 		m.block(c, "AGENT")
 		return
 	}
-	e, ok := m.g.EdgeOf(n.ID, c.lastOK)
+	e, ok := m.g.EdgeOf(n.ID, verdict)
 	if !ok {
 		m.block(c, "AGENT")
 		return
@@ -723,16 +730,32 @@ func (m *M) liveCheckAfter(n rules.Node) (rules.Node, bool) {
 	return lc, ok && lc.Type == "agent" && lc.Mode == "ro"
 }
 
-// publishBefore: the connector node whose read-only Live check leads (by next edges) to this condition.
-func (m *M) publishBefore(cond rules.Node) (rules.Node, bool) {
-	for _, e := range m.g.Edges {
-		if e.To != cond.ID || e.Kind != "next" {
-			continue
+// producers are the steps that run an agent nearest before a node: the walk back goes over everything else.
+func (m *M) producers(to string) (out []string) {
+	seen := map[string]bool{to: true}
+	for todo := []string{to}; len(todo) > 0; todo = todo[1:] {
+		for _, e := range m.g.Edges {
+			if e.To != todo[0] || e.Kind == "policy" || seen[e.From] {
+				continue
+			}
+			seen[e.From] = true
+			if n, ok := m.g.N(e.From); ok && (n.Type == "agent" || n.Type == "gate" && n.Gate == "agent" && n.Consumes == "") {
+				out = append(out, n.ID)
+			} else {
+				todo = append(todo, e.From)
+			}
 		}
+	}
+	return out
+}
+
+// publishBefore: the connector node whose read-only Live check this condition reads.
+func (m *M) publishBefore(cond rules.Node) (rules.Node, bool) {
+	for _, from := range m.producers(cond.ID) {
 		for _, up := range m.g.Edges {
-			if up.To == e.From && up.Kind == "next" {
+			if up.To == from && up.Kind == "next" {
 				if p, ok := m.g.N(up.From); ok && p.Type == "connector" && p.Action == "publish" {
-					if lc, ok := m.liveCheckAfter(p); ok && lc.ID == e.From {
+					if lc, ok := m.liveCheckAfter(p); ok && lc.ID == from {
 						return p, true
 					}
 				}

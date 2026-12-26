@@ -18,6 +18,7 @@ import (
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/progress"
 	"agent_orchestrator/pkg/ready"
+	"agent_orchestrator/pkg/runlimit"
 	"agent_orchestrator/pkg/store"
 )
 
@@ -239,7 +240,8 @@ func (e *eng) watch(x Tx, c *card, g *graph.Graph, n *graph.Node) {
 			st, err := e.d.Launcher.Inspect(ictx, r.Name)
 			l := look{st: st, at: at}
 			if err == nil && st.Exists && st.Status != "exited" { // the two limits of a run (pkg/progress): no progress for N minutes, or the horizon
-				if v, perr := progress.Check(ctx, e.pool, e.cfg.TimeoutUnit, r.ID); perr != nil {
+				clean := func(line string) (string, error) { return store.CleanQuote(ctx, e.d.Redact, e.d.Mask, r.Key, line) }
+				if v, perr := progress.Check(ctx, e.pool, e.cfg.TimeoutUnit, r.ID, clean); perr != nil {
 					e.lastErr.Store("progress: " + perr.Error()) // not knowing is not a reason to end a run: it is looked at again
 				} else if v.Hung {
 					l.hung, l.hungTag = v.Words, v.Tag
@@ -290,6 +292,9 @@ func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liv
 			}
 		}
 	}
+	if o.limit != nil && o.end != nil {
+		e.recordLimit(tx, r.ID, *o.limit)
+	}
 	o.hold = e.holdAfter(tx, r, st, o, asked)
 	return e.follow(tx, c, g, n, r, o, asked)
 }
@@ -307,12 +312,9 @@ func (e *eng) follow(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liveRun, 
 			tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now()+interval '2 seconds' WHERE id=$1`, c.ID)
 			return nil
 		}
-		e.block(tx, c, o.tag, o.why)
+		e.blockRun(tx, c, o)
 	case thenBlock:
-		e.block(tx, c, o.tag, o.why)
-		if o.fix != nil {
-			e.recordFix(tx, c, ready.Report{Problems: []ready.Problem{{Fix: o.fix}}})
-		}
+		e.blockRun(tx, c, o)
 	case thenNudge:
 		if e.nudgeLeft(tx, c, r.Key) {
 			e.histNudge(tx, c, r.ID, "ended its turn with no result submitted, asking once", "")
@@ -341,6 +343,39 @@ func (e *eng) follow(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liveRun, 
 		return e.enter(tx, c, g, to)
 	}
 	return nil
+}
+
+// blockRun blocks the card after a run, with the page that fixes the stop when the outcome names one.
+func (e *eng) blockRun(tx Tx, c *card, o outcome) {
+	e.block(tx, c, o.tag, o.why)
+	if o.fix != nil {
+		e.recordFix(tx, c, ready.Report{Problems: []ready.Problem{{Fix: o.fix}}})
+	}
+}
+
+// recordLimit stores the limit a run reached: its size from the run's own environment version, and the tool call with the run's secrets taken out once more (no call when that cannot be done).
+func (e *eng) recordLimit(tx Tx, run int64, h runlimit.Hit) {
+	var key, mem string
+	var pids int
+	tx.Q1(`SELECT r.run_key, v.memory, v.pids FROM ao.runs r JOIN ao.env_versions v ON v.id=r.env_version_id WHERE r.id=$1`, []any{run}, &key, &mem, &pids)
+	if h.Pids {
+		h.PidsMax = pids
+	}
+	if h.Memory {
+		h.MemoryMax = mem
+	}
+	if h.LastCall != "" {
+		call, err := store.CleanQuote(tx.ctx, e.d.Redact, e.d.Mask, key, h.LastCall)
+		if err != nil {
+			call = ""
+		}
+		h.LastCall = runlimit.OneLine(call)
+	}
+	raw, err := json.Marshal(h)
+	if err != nil {
+		panic(err)
+	}
+	tx.X(`UPDATE ao.runs SET limit_hit=$2::jsonb WHERE id=$1`, run, string(raw))
 }
 
 // sessionNote puts the harness's remark about the conversation on the card (slice-3 review, finding 1): a run woken to continue an earlier conversation that its harness did not hold started

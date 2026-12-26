@@ -71,6 +71,25 @@ func TestTheAdminSocketRunsTheProjectsConnectorWithItsSecretsOnly(t *testing.T) 
 	}
 }
 
+// PAR-207: a failed connector's whole reason reaches the caller through the app's own client, its secrets hidden.
+func TestALongConnectorReasonArrivesWholeWithItsSecretsHidden(t *testing.T) {
+	w, _ := connectorWorld(t, `{"secrets":{"FAKE_SSH_KEY":"demo-ssh"}}`)
+	root := t.TempDir()
+	os.Chmod(root, 0o755)
+	os.MkdirAll(filepath.Join(root, "fake"), 0o755)
+	os.WriteFile(filepath.Join(root, "fake", "connector"), []byte("#!/bin/sh\nprintf '%0900d token %s THE LAST WORDS' 0 \"$FAKE_SSH_KEY\" >&2\nexit 1\n"), 0o755)
+	sock := filepath.Join(t.TempDir(), "admin.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a := &Admin{B: w.b, Connectors: &connector.Runner{Root: root, WorkRoot: t.TempDir(), TrustUID: os.Getuid()}}
+	go a.Serve(ctx, sock)
+	waitSock(sock)
+	_, err := AdminClient{Sock: sock}.Call(ctx, "demo", "check", nil)
+	if err == nil || !strings.Contains(err.Error(), "THE LAST WORDS") || strings.Contains(err.Error(), "PROJECT-KEY") {
+		t.Fatalf("the reason is cut or holds the secret: %v", err)
+	}
+}
+
 // A verb that needs no secret does not read the vault or write a secret.used row: the manifest is asked every few minutes by the CI reader and by the settings page, and a hand-out row
 // for each would bury the history (8,600 a day). Every verb that touches the target still records its hand-out.
 func TestAVerbThatNeedsNoSecretReadsNoVaultAndWritesNoHandOut(t *testing.T) {

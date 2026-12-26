@@ -98,7 +98,9 @@
     var t = e.target, typing = t.matches && t.matches('input,textarea,select,[contenteditable]');
     if (e.key === 'Escape') { closeOv(); return; }
     if (!typing && !$('#ov') && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'c') { var n = $('#nav-new'); if (n) { e.preventDefault(); n.click(); } return; }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && t.matches && t.matches('textarea#comp-text, textarea[data-enter]')) {
+    // on a touch screen there is no Shift+Enter: Enter in a chat field is a new line there, and Send sends
+    var newline = t.matches && t.matches('textarea[data-enter]') && window.matchMedia('(pointer: coarse)').matches;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !newline && t.matches && t.matches('textarea#comp-text, textarea[data-enter]')) {
       var files = $('input[type=file]', t.form);
       if (t.value.trim() || (files && files.files.length)) { e.preventDefault(); t.form.requestSubmit(); }
     }
@@ -182,6 +184,65 @@
       box.appendChild(row);
     });
   }
+  // ---- chat composer: what was typed or picked stays until it is sent, and a request that failed says why beside the field ----
+  // The thread's own requests carry hx-status:4xx / 5xx = swap:none, so a refused one leaves the page as it is.
+  var keeps = function (el) { return el && el.hasAttribute && el.hasAttribute('hx-status:4xx') && el.closest('.thread'); };
+  function chatError(el, status, said) {
+    var form = $('form.comp', keeps(el)); if (!form) return;
+    var from = el.classList.contains('msgl') ? 'poll' : 'act', line = $('.chat-err', form);
+    if (status && status < 400) { if (line && (from === 'act' || line.getAttribute('data-from') === 'poll')) line.remove(); return; }
+    if (line && from === 'poll' && line.getAttribute('data-from') === 'act') return;
+    var text = status === 401 ? 'You are signed out. Your text is still here. Sign in, then send again. '
+      : !status || status === 502 || status === 503 || status === 504 ? 'The server did not answer. Your text is still here. Try again in a moment.'
+      : said && said.length < 300 && said.charAt(0) !== '<' ? said.trim() : 'The request failed (error ' + status + '). Your text is still here.';
+    if (!line) { line = document.createElement('div'); line.className = 'sm tiny-bad chat-err'; line.setAttribute('role', 'alert'); form.insertBefore(line, $('textarea', form)); }
+    line.setAttribute('data-from', from);
+    if (line.getAttribute('data-said') === text) return; // the same words are not announced again at every poll
+    line.setAttribute('data-said', text);
+    line.textContent = text;
+    if (status === 401) { var a = document.createElement('a'); a.href = '/login'; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Sign in'; line.appendChild(a); }
+  }
+  document.addEventListener('htmx:before:request', function (e) {
+    var ctx = e.detail.ctx, el = ctx.sourceElement, form = keeps(el) && $('form.comp', keeps(el));
+    if (form) ctx.aoSent = { text: $('textarea', form).value, files: fileList($('input[type=file]', form).files) };
+  });
+  document.addEventListener('htmx:after:request', function (e) {
+    var ctx = e.detail.ctx;
+    if (keeps(ctx.sourceElement)) chatError(ctx.sourceElement, ctx.response.status, ctx.text);
+  });
+  document.addEventListener('htmx:error', function (e) {
+    var ctx = e.detail.ctx;
+    if (ctx && !ctx.response && keeps(ctx.sourceElement)) chatError(ctx.sourceElement, 0);
+  });
+  // a note or proposal the reader folded away stays folded when the thread is drawn again
+  var folded = [];
+  document.addEventListener('htmx:before:swap', function (e) {
+    var t = e.detail.ctx.target, shut = t && t.querySelectorAll ? t.querySelectorAll('.chat-proposal > details:not([open])') : [];
+    folded = [].map.call(shut, function (d) { return d.parentNode.id; });
+  });
+  document.addEventListener('htmx:after:swap', function () {
+    folded.forEach(function (id) { var d = document.querySelector('#' + CSS.escape(id) + ' > details'); if (d) d.open = false; });
+  });
+  // a new thread brings an empty composer: what was in the old one and was not sent goes into it
+  var carried = null;
+  document.addEventListener('htmx:before:swap', function (e) {
+    var ctx = e.detail.ctx, old = ctx.target && ctx.target.classList && ctx.target.classList.contains('thread') && $('form.comp', ctx.target);
+    if (old && ctx.swap !== 'none') carried = { id: ctx.target.id, text: $('textarea', old).value, files: fileList($('input[type=file]', old).files), sent: ctx.aoSent };
+  });
+  document.addEventListener('htmx:after:process', function (e) {
+    var c = carried, thread = c && document.getElementById(c.id);
+    if (!thread || !thread.contains(e.target) && !e.target.contains(thread)) return;
+    carried = null;
+    var form = $('form.comp', thread), field = $('textarea', form), input = $('input[type=file]', form), files = c.files, text = c.text;
+    if (form.hasAttribute('data-sent') && c.sent) {
+      var id = function (f) { return [f.name, f.size, f.lastModified].join('/'); }, gone = c.sent.files.map(id);
+      files = files.filter(function (f) { return gone.indexOf(id(f)) < 0; });
+      if (text.trim() === c.sent.text.trim()) text = '';
+    }
+    if (text) field.value = text;
+    if (files.length) { input.value = ''; addToInput(input, files); }
+    if (field.value) { field.setSelectionRange(field.value.length, field.value.length); field.dispatchEvent(new Event('input', { bubbles: true })); }
+  });
   // the form under the pointer or with the focus takes the files: the pane's own, else the page's, else the open pane's
   function attachTarget(at) {
     var pane = $('#pane.show'), mine = pane && $('#pane-attach-file');

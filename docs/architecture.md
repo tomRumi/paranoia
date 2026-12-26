@@ -71,9 +71,10 @@ The researcher reads the open web, so its answer may hold text that tries to ste
 4. From the threshold up (0.5 unless the owner changes it) the answer is marked as suspect, in the chat and for the deputy-owner. Nothing is dropped.
 
 - **No score is never "clean".** When Clef does not answer, or no provider is chosen, the answer is marked unscreened and treated as suspect. Only the scorer "none" switches the screen off, and then there is no mark.
-- **What it does not cover.** Only research answers are scored. A page an agent opens itself, the answer of a tool server and a file in a repository are not. For those the walls hold: the run's own network list, the grant and the owner's gates.
+- **What it does not cover.** Only research answers and set-aside memory notes (below) are scored. A page an agent opens itself, the answer of a tool server and a file in a repository are not. For those the walls hold: the run's own network list, the grant and the owner's gates.
 - **The second line.** In a turn that has read a research answer, the deputy-owner's higher-impact changes and its calls to tool servers with a login wait for the owner, whatever the score was, unless the owner allowed them.
-- **It is outbound traffic.** The answer's text leaves the host for OpenRouter and whoever runs Clef for it. The question and the chat do not. `cmd/screen-eval` measures the screen against sample texts.
+- **Memory notes set aside.** A run that read the open web or research, or whose writes are held, cannot write memory, while `recall` does not wait and works as before: the broker stores its `learn` and `retire` as a note (`pkg/broker/attended.go`). The app's loop (`pkg/deputy/notes`) has clef score each, drops a suspect or unscored one, and gives the rest of a session to a run of the deputy-owner in a chat of its own that is granted `decide_notes` and nothing else; it writes the kept ones to memory as the run that wrote them. With the scorer "none" the notes go to the deputy-owner marked as not screened. The reason: memory is read by later runs that trust it, so it takes nothing from outside unchecked, and asking the owner about every note would make them the bottleneck.
+- **It is outbound traffic.** The text of an answer or a note leaves the host for OpenRouter and whoever runs Clef for it. The question and the chat do not. `cmd/screen-eval` measures the screen against sample texts.
 
 ## Signing in with Claude
 

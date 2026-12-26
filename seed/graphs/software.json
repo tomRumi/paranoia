@@ -123,6 +123,7 @@
      {
       "kind": "report",
       "label": "Proposal on the card",
+      "made_by": "n6",
       "required": true
      },
      {
@@ -273,6 +274,7 @@
      {
       "kind": "report",
       "label": "QA report",
+      "made_by": "n13",
       "required": true
      },
      {

@@ -1,61 +1,118 @@
 #!/usr/bin/env bash
 # Deploy, as root on the box, from a release (ops/release.sh: root's own copy and build of a commit, /usr/local/lib/paranoia/<commit>/; this script's own tree is that release).
 # Order (R37, R42): every step that can fail before the app runs the new code (the image pulls, migrate, the export role, the seeds, the imports, skills, seccomp) runs the release's OWN
-# bin/ao on the release's own seed tree and skills script, so a failed step leaves the running install as it was: its binaries, units, env files, trees, scripts and REVISION. Only then
-# the swap: the harness and seed trees, the scripts and connectors, bin/ao to ao_app (app), bin/ao-broker to ao_broker's root-owned dir, the env files (ops/instance.sh env_files,
-# rendered whole), the app's and the broker's units (each with the binary it runs), then the restart. Nothing is taken from the CI user's tree (LLD 3.2). The broker is its own binary (cmd/ao-broker, R38).
-# The binaries it replaces are kept as ao.prev and ao-broker.prev when the install has had a healthy deploy. AO_INST names the install (ops/instance.sh; empty = production, its paths as always).
+# bin/ao on the release's own seed tree. Everything the install runs is one version directory (ops/versions.sh): programs, scripts, seed, harness trees, connectors, settings files and
+# units are laid out whole before the first change, and the one link to the version in use is switched after the database is prepared, then the restart. So a failed step, a stop signal
+# or a killed update ends on the previous version (versions.sh go_back, ops/settle.sh). Nothing is taken from the CI user's tree (LLD 3.2). The broker is its own binary (cmd/ao-broker, R38).
+# AO_INST names the install (ops/instance.sh; empty = production, its paths as always).
 # Last, the health check (LLD 5.1 step 5, 5.2): /healthz is polled for up to 60 s, then the egress proxy must serve this release's helper. Healthy: $APP_HOME/REVISION is written, which is what "deployed" means (ops/instance.sh deployed).
-# A failed check rolls the binaries back by itself when the deploy applied only additive migrations (the old binary reads that schema); after a breaking one it also restores the
-# database from this deploy's backup, by itself (owner ruling 2026-11-14: no failure waits for a person). Either way it exits 1.
-# Exit 3: stopped before anything was changed (the proxy step, before migrate); exit 4: the new revision runs and is healthy, but its proxy check failed (no rollback).
-# AO_CONFIG_IMPORT: directories of vps_config files (`ao config export`), ':'-separated, imported after migrate and the seed's install phase and before the seed (R10, R29 a: import
+# A failed check puts the previous version back by itself; after a migration the previous binary cannot read it also restores the database from this update's backup, by itself
+# (owner ruling 2026-11-14: no failure waits for a person). Either way it exits 1.
+# Exit 3: stopped before anything was changed (a refusal, or a step before the egress proxy and migrate); exit 4: the new revision runs and is healthy, but its proxy check failed (no rollback).
+# AO_CONFIG_IMPORT: directories of owner-config files (`ao config export`), ':'-separated, imported after migrate and the seed's install phase and before the seed (R10, R29 a: import
 # only adds, the seed only adds, so the owner's versions are loaded first, onto this box's own servers); ops/install.sh passes the restored config and then the bootstrap settings it
 # writes once (R9).
-# AO_CONFIG_DIR (optional): the box's read-only checkout of the owner's vps_config (as ci/box/run.sh takes it); its connectors/ are installed beside Paranoia's own (ops/install-connectors.sh).
+# AO_CONFIG_DIR (optional): the box's read-only checkout of the owner's config repository (as ci/box/run.sh takes it); its connectors/ are installed beside Paranoia's own (ops/install-connectors.sh).
 # Without it only Paranoia's own are installed, and the owner's installed before are left as they are.
+# Every ending after the lock says what was found (ops/outcome.sh): printed, and for production written to the status file the Update Paranoia page reads.
 set -euo pipefail
-R=$(cd "$(dirname "$0")/.." && pwd); . "$R/ops/pins.txt"; . "$R/ops/instance.sh"; APP=$APP_HOME/bin; BRK=$BRK_HOME/bin
+R=$(cd "$(dirname "$0")/.." && pwd); . "$R/ops/pins.txt"; . "$R/ops/instance.sh"; umask 022
 # production takes only a release of main (ops/instance.sh MAIN_ONLY, ops/main-only.sh): refused in words before the backup and before anything is changed. An instance install
 # (AO_INST, the name ops/instance.sh gives every path of; it refuses a production name) is the throwaway path and takes any release.
-[ -z "$MAIN_ONLY" ] || { . "$R/ops/main-only.sh"; main_release_or_refuse "$R" deploy || exit 1; }
+[ -z "$MAIN_ONLY" ] || { . "$R/ops/main-only.sh"; main_release_or_refuse "$R" deploy || exit 3; }
 # one deploy at a time on the box (ops/autodeploy.sh holds the same lock for its tick and passes PARANOIA_DEPLOY_LOCKED); a second one waits, then refuses
 if [ -z "${PARANOIA_DEPLOY_LOCKED:-}" ]; then LD=${AO_DEPLOY_TEST_LOCKDIR:-/run/paranoia}; install -d -m 0755 "$LD"; exec 8>"$LD/deploy.lock"   # AO_DEPLOY_TEST_LOCKDIR: ci/harness-proof/P0h, which runs as the CI user
-  flock -n 8 || { echo "deploy: another deploy runs; waiting for it (up to 30 min)"; flock -w 1800 8 || { echo "deploy: REFUSED: another deploy still runs. Nothing was changed."; exit 1; }; }; fi
-# the first step after that, before anything is read or changed: the backup (ops/backup.sh). If it refuses or fails, the deploy stops here with nothing changed. There is no way to skip it.
-# note <text>: said, and kept for the deploy's status (ops/autodeploy.sh passes PARANOIA_DEPLOY_NOTES and shows the notes on the Update Paranoia page)
-note() { echo "deploy: $*"; [ -z "${PARANOIA_DEPLOY_NOTES:-}" ] || echo "$*" >> "$PARANOIA_DEPLOY_NOTES"; }
-# stop_reason: the last line a failed step said (stdin), without bash's "<file>: line N:" prefix: the reason the page shows
-stop_reason() { grep -v '^RESULT ' | sed '/^$/d' | tail -n 1 | sed -E 's/^[^ :]+: line [0-9]+: //; s/^squid: //'; }
-bout=$(bash "$(dirname "$0")/backup.sh") || { echo "$bout"; exit 1; }; echo "$bout"
+  flock -n 8 || { echo "deploy: another deploy runs; waiting for it (up to 30 min)"; flock -w 1800 8 || { echo "deploy: REFUSED: another deploy still runs.$([ -n "${PARANOIA_DEPLOY_REPLACED:-}" ] || echo ' Nothing was changed.')"; exit 3; }; }; fi
+. "$R/ops/outcome.sh"; . "$R/ops/versions.sh"
+# from here to the end no command this script runs inherits the lock's descriptor (bash keeps it, close-on-exec): a child that outlives a killed deploy does not keep the next one out
+{
+E= V= MIG=
+# once the mark is written, every ending but the healthy one puts the previous version back (ops/versions.sh go_back); before the migration started there is nothing but the
+# mark and the new version to drop
+on_exit() { local rc=$?; set +e; trap - EXIT; trap '' TERM INT HUP PIPE
+  if mark_mine; then
+    if [ -z "$MIG" ]; then rm -f "$MARK"; rm -rf "$V"
+    else [ "$rc" != 0 ] || rc=1; go_back; fi
+  elif [ -z "$CHANGED" ] && [ -n "$V" ] && [ "$(cur_name)" != "${V##*/}" ]; then rm -rf "$V"
+  fi
+  [ -z "$V" ] || rm -f "$MARK.new"
+  outcome_end "$rc"; [ -z "$E" ] || rm -rf "$E"; exit "$END_RC"; }
+trap on_exit EXIT; trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+rev=$(cat "$R/REVISION" 2>/dev/null || true)
+prevrev=$(head -c 40 $STATE/deployed.$APP_U 2>/dev/null || head -c 40 $APP_HOME/REVISION 2>/dev/null || true)
+# an update that stopped without a last word is settled first: the backup below is then of a whole version
+if [ -f "$MARK" ]; then
+  echo "deploy: an earlier update did not finish: putting its previous version back first"
+  bash "$R/ops/settle.sh" full 2>&1 || true
+  [ ! -f "$MARK" ] || { refuse "an earlier update did not finish and its previous version could not be put back (above). Fix that cause, then: bash $LIVE/settle.sh full"; exit 3; }
+  prevrev=$(head -c 40 $STATE/deployed.$APP_U 2>/dev/null || head -c 40 $APP_HOME/REVISION 2>/dev/null || true)
+fi
+# the running version is kept whole and gone back to under the commit on record: a record that does not name what answers would label it wrongly (the record stays the authority;
+# nothing answering says nothing)
+if [ -n "$prevrev" ] && deployed; then
+  answers=$(curl -s -m 2 "http://127.0.0.1:$APP_PORT/healthz" | jq -r '.revision // empty' 2>/dev/null || true)
+  if [[ $answers =~ ^[0-9a-f]{40}$ && $answers != "$prevrev" ]]; then
+    # an update killed between its mark's removal and its record: the current version, root's own, says it is the one that answers
+    [ "$(head -c 40 "$CUR/REVISION" 2>/dev/null)" = "$answers" ] || { refuse "the record of what runs ($STATE/deployed.$APP_U) names $prevrev, but revision $answers answers. Put the record right and deploy again: echo $answers | sudo tee $STATE/deployed.$APP_U"; exit 3; }
+    record_deployed "$answers"; prevrev=$answers; echo "deploy: the record of what runs named another revision than the current version, which answers: it now names $answers"
+  fi
+fi
+# the first step, before anything is changed: the backup (ops/backup.sh). If it refuses or fails, the deploy stops here with nothing changed. There is no way to skip it.
+bout=$(bash "$(dirname "$0")/backup.sh" 2>&1) || { echo "$bout"; refuse "the backup refused or failed: $(stop_reason <<<"$bout")"; exit 3; }; echo "$bout"
 dump=$(sed -n 's/^backup: \(.*\.dump\) [0-9]* bytes$/\1/p' <<<"$bout")   # this deploy's backup of the database (none on a first deploy)
 # the real site's hosts are the owner's, held outside the repository: no run may ever reach them (design 6.3). Without the file the never list would be empty (slice-3 review, finding 3).
 NEVER=$ETC/never-hosts
-[ -f "$NEVER" ] || { echo "deploy: $NEVER is missing. It lists the hosts no run may ever reach (the real site), one per line, # for comments; a file with only comments says there are none. The code holds no real name, so the owner creates it. Nothing was deployed."; exit 1; }
-[ -x "$R/bin/ao" ] && [ -x "$R/bin/ao-broker" ] || { echo "deploy: $R/bin/ao or $R/bin/ao-broker missing: deploy from a release (ops/release.sh builds it)"; exit 1; }
+[ -f "$NEVER" ] || { refuse "$NEVER is missing. It lists the hosts no run may ever reach (the real site), one per line, # for comments; a file with only comments says there are none. The code holds no real name, so the owner creates it"; exit 3; }
+[ -x "$R/bin/ao" ] && [ -x "$R/bin/ao-broker" ] || { refuse "$R/bin/ao or $R/bin/ao-broker missing: deploy from a release (ops/release.sh builds it)"; exit 3; }
 # this install's env files, rendered whole (ops/instance.sh env_files) into a scratch dir: every ao command below runs with exactly what the app will run with; they replace the
-# installed ones at the swap. One source for the database, ports and addresses (ops/instance.sh), not two. Until the swap the skills script is the release's own copy.
-E=$(mktemp -d); trap 'rm -rf "$E"' EXIT; env_files "$E" || exit 1
+# installed ones at the swap. One source for the database, ports and addresses (ops/instance.sh), not two. Until the switch the scripts are the new version's own.
+E=$(mktemp -d); env_files "$E" || { refuse "the env files could not be rendered (above)"; exit 3; }
 # the connector sources (Paranoia's connectors/, the owner's AO_CONFIG_DIR/connectors) must be root's and writable by no one else: checked here, before anything is changed, so an
 # unsafe source stops the deploy in words with the install as it was (ops/install-connectors.sh --check; the install at the swap runs the same check again)
 CONN_FROM=${AO_CONFIG_DIR:+$AO_CONFIG_DIR/connectors}
 TESTMODS=; [ "$TEST_MODULES" != yes ] || TESTMODS=--with-test-modules   # a test install (AO_TEST_MODULES, ops/install.sh --test-modules) also gets the test modules; production never
-bash "$R/ops/install-connectors.sh" --check $TESTMODS "$CONN_FROM" | sed 's/^/deploy: /' || { echo "deploy: a connector source is not safe (above); nothing was deployed"; exit 1; }
-mapfile -t AENV < <(grep -E '^[A-Z_]+=' "$E/app.env"); AENV+=("AO_SKILLS_SCRIPT=$R/ops/skills/skills.sh")
-ae() { sed -n "s/^$1=//p" "$E/app.env"; }
+bash "$R/ops/install-connectors.sh" --check $TESTMODS "$CONN_FROM" | sed 's/^/deploy: /' || { refuse "a connector source is not safe (above)"; exit 3; }
+memory_release_or_refuse "$R" "$MEMORY" deploy >/dev/null || { refuse "$MEMORY_REFUSAL"; exit 3; }
+mapfile -t AENV < <(grep -E '^[A-Z_]+=' "$E/app.env")
 AO=$R/bin/ao   # the release's own binary, run as the app's user (the release is root-owned and world-readable)
 aorun() { (cd $APP_HOME && sudo -u $APP_U -H env "${AENV[@]}" "$AO" "$@"); }
 # the step image and the builder image (pkg/imagebuild: a build's network is held by the step image, the build runs in the builder, podman in a container) are pulled once, by the
 # app's user, before any card needs them (a pull inside a transition could hang a card); recipes, logs, the build's base store and build contexts live in the builds directory
 for img in "$IMG_ALPINE" "$IMG_BUILDER"; do sudo -u $APP_U -H env XDG_RUNTIME_DIR=/run/user/$(id -u $APP_U) bash -c "cd $APP_HOME && { podman image exists '$img' || podman pull -q '$img'; } >/dev/null" && echo "deploy: image $img present for $APP_U"; done
 install -d -o $APP_U -g $APP_U -m 0700 $APP_HOME/builds
+# ---------- the new version, whole (ops/versions.sh), before anything is changed ----------
+[[ -z $prevrev || $prevrev =~ ^[0-9a-f]{40}$ ]] || { echo "deploy: the recorded revision is not a commit id: $prevrev"; exit 1; }
+STEP="laying out the new version"
+install -d -m 0755 "$LIVE" "$VERS"
+# room for it, before anything is written: the release and the recorded harness trees, and as much again
+need=$(du -skc "$R/bin" "$R/seed" "$R"/harness* "$APP_HOME/harness" 2>/dev/null | tail -n 1 | cut -f1 || true); need=$(( ${need:-0} * 2 + 51200 ))
+free=$(df -Pk "$LIVE" | awk 'NR==2 {print $4}')
+[ "${free:-0}" -ge "$need" ] || { refuse "too little disk space under $LIVE: $((free / 1024)) MB free, $((need / 1024)) MB needed"; exit 3; }
+# the version that runs now becomes a whole one too, when it is not (an install from before whole versions, or an older release deployed over one)
+if [ -n "$prevrev" ] && deployed && ! { on_layout && [ -f "$CUR/.complete" ]; }; then
+  [ -f "$RELEASES/$prevrev/REVISION" ] || { refuse "the release that runs now is not at $RELEASES/$prevrev, and it is needed to keep that version whole: receive it again (ops/release-recv.sh)"; exit 3; }
+  V=; ( ver_convert "$RELEASES/$prevrev" "$prevrev" ) || { refuse "the running version could not be laid out as a whole one (above)"; exit 3; }
+  echo "deploy: the running version ${prevrev:0:7} is now $(cur_name)"
+fi
+old=$(cur_name)
+ver_new "$rev" || { refuse "no new version directory could be made under $VERS"; exit 3; }
+vout=$( { ver_lay_out "$E" "$CONN_FROM" && ver_seal "$rev"; } 2>&1) || { sed 's/^/deploy: /' <<<"$vout"; refuse "the new version could not be laid out: $(stop_reason <<<"$vout")"; exit 3; }
+[ -z "$vout" ] || sed 's/^\(deploy: \)\?/deploy: /' <<<"$vout"
+sync
+settle_unit || { refuse "the settle unit could not be written"; exit 3; }
+AENV+=("AO_SKILLS_SCRIPT=$V/app/bin/skills.sh" "AO_GITSYNC_SCRIPT=$V/app/bin/gitsync.sh" "AO_CONFIG_SCRIPT=$V/app/bin/config-commit.sh")
+v0=$(apg -c "select coalesce(max(version),0) from ao.schema_version" 2>/dev/null || echo 0)   # the schema before: what this deploy applies is above it
+# the mark, before the first change (none on a first deploy: there is nothing to go back to)
+if [ -n "$old" ] && deployed; then mark_write "$old" "${V##*/}" "$prevrev" "$rev" "$dump" "$v0" || { refuse "the update's mark could not be written"; exit 3; }; fi
 # the egress proxy first (ops/squid/refresh.sh, the step install.sh runs; ci/gates/deploy-refreshes.sh), before migrate and the swap: a proxy that cannot be refreshed (an image that
 # cannot be pulled, a container that does not run) stops the deploy HERE, with the old proxy running and nothing else changed, so no rollback or database restore is ever about the
 # proxy. The new helper reads the lists the running app writes as well. Found 2026-12-16: the helper was install's alone, so production kept one that refused open egress.
-pout=$(bash "$R/ops/squid/refresh.sh" $APP_U $SQUID_PREFIX $INST_LABEL "$R" 2>&1) || { sed 's/^/deploy: squid: /' <<<"$pout"; note "nothing was deployed; the proxy step failed: $(stop_reason <<<"$pout")"; exit 3; }
+STEP="refreshing the egress proxy"; mark_step "$STEP"
+pout=$(bash "$R/ops/squid/refresh.sh" $APP_U $SQUID_PREFIX $INST_LABEL "$R" 2>&1) || { sed 's/^/deploy: squid: /' <<<"$pout"; refuse "the proxy step failed: $(stop_reason <<<"$pout")"; exit 3; }
 sed 's/^/deploy: squid: /' <<<"$pout"
-v0=$(pgsu "select coalesce(max(version),0) from ao.schema_version" -d $DB 2>/dev/null || echo 0)   # the schema before: what this deploy applies is above it
+mark_step "migrating the database"; CHANGED=1 MIG=1 STEP="migrating the database"
 aorun migrate
+STEP="preparing the database (export role, seeds, config import, skills, images)"
 # the export's read-only role after every migrate (R29 c): a config table a migration added gets its grant
 bash "$R/ops/config-export-role.sh" | sed 's/^/deploy: /'
 # R29 a, the order on a fresh database: the install phase (this box's own servers), then the owner's config laid on it (import), then the product's defaults (the seed). Each only
@@ -83,63 +140,46 @@ aorun admin seccomp-browser
 # network to the Debian snapshot) still deploys; the Health page shows each image under Box images with a Build button, and a card that needs a missing one Blocks with a link there.
 (cd $APP_HOME && timeout -k 10 1800 sudo -u $APP_U -H env "${AENV[@]}" XDG_RUNTIME_DIR=/run/user/$(id -u $APP_U) "$AO" box-images build --record) 2>&1 | sed 's/^/deploy: /' \
   || echo "deploy: the box images are not all built (above): Health, Box images, Build builds them; cards that need them Block until then"
-# ---------- the swap, just before the restart ----------
-# the harness and seed trees of this revision, in the app's own directories (the app reads nothing from the release or the build user's tree).
-# A release that carries harness trees (ops/release-build.sh, v3 M3 §4.6: harness-trees/<name>/<version>/ and PROOFS.json, checked against harness-trees/SHA256SUMS by release-recv)
-# gets each in $APP_HOME/harness/<name>/<version>/ with its modes kept (rsync -a; the owner becomes the app's, which the tree hash does not cover), recorded and made current by
-# `ao harness install --proof`: proven only when the release's CI proved exactly these bytes. CONTRACT_OK counts for nothing there; nothing is proven without a proof. --current
-# makes a tree current only when it is proven: an unproven tree never takes the mark from the proven version a run uses (it says which version it kept current).
+# ---------- the harness records ----------
+# the trees are in the new version already. A release that carries harness trees (ops/release-build.sh, v3 M3 §4.6: harness-trees/<name>/<version>/ and PROOFS.json, checked against
+# harness-trees/SHA256SUMS by release-recv) has each recorded and made current by `ao harness install --proof`: proven only when the release's CI proved exactly these bytes.
+# CONTRACT_OK counts for nothing there; nothing is proven without a proof. --current makes a tree current only when it is proven: an unproven tree never takes the mark from the
+# proven version a run uses (it says which version it kept current).
 # A release without them (a source release: ops/autodeploy.sh, ops/release.sh) is as before: the seed records harness/fake, usable only when its contract test passed for this tree
 # (CONTRACT_OK=1, set by the box's script after its CI ran ci/harness-contract).
-install -d -o $APP_U -g $APP_U $APP_HOME/harness $APP_HOME/seed
-rsync -a --delete "$R/seed/" $APP_HOME/seed/ && chown -R $APP_U:$APP_U $APP_HOME/seed
+STEP="recording the harness trees"; mark_step "$STEP"
+mine=" "
 if [ -f "$R/harness-trees/PROOFS.json" ]; then
-  # the seed's harness/fake of a release before trees (an M2 install) sat in $APP_HOME/harness/fake itself; its row moves to fake/<version>/, so the old files go
-  rm -f $APP_HOME/harness/fake/run $APP_HOME/harness/fake/manifest.json
-  for d in "$R"/harness-trees/*/*/; do d=${d%/}; v=${d##*/}; n=${d%/*}; n=${n##*/}
-    install -d -o $APP_U -g $APP_U $APP_HOME/harness/$n
-    rsync -a --delete "$d/" $APP_HOME/harness/$n/$v/ && chown -R $APP_U:$APP_U $APP_HOME/harness/$n/$v
-    aorun harness install $APP_HOME/harness/$n/$v --proof "$R/harness-trees/PROOFS.json" --current | sed 's/^/deploy: /'
+  for d in "$R"/harness-trees/*/*/; do d=${d%/}; v=${d##*/}; n=${d%/*}; n=${n##*/}; mine="$mine$n/$v "
+    aorun harness install $V/app/harness/$n/$v --proof "$R/harness-trees/PROOFS.json" --current | sed 's/^/deploy: /'
   done
 else
-  rsync -a --delete "$R/harness/fake/" $APP_HOME/harness/fake/ && chown -R $APP_U:$APP_U $APP_HOME/harness
-  aorun seed --seed-dir $R/seed --harness-dir $APP_HOME/harness/fake --never-hosts-file $NEVER ${CONTRACT_OK:+--contract-ok}
+  aorun seed --seed-dir $R/seed --harness-dir $V/app/harness-release/fake --never-hosts-file $NEVER ${CONTRACT_OK:+--contract-ok}
+  mine=" fake/$(jq -r '.version // empty' "$V/app/harness-release/fake/manifest.json" 2>/dev/null || true) "
 fi
-# the scripts the app runs: skills.sh owns skills.git; gitsync.sh moves work between agents through each project's bare repository (<AO_GIT_DIR>/<project>.git, slice 5, M5.3)
-install -o $APP_U -g $APP_U -m 0755 "$R/ops/skills/skills.sh" $APP/skills.sh
-install -o $APP_U -g $APP_U -m 0755 "$R/ops/git/gitsync.sh" $APP/gitsync.sh
-# config-commit.sh commits the Settings page's export in the config repository the owner sets there (config_repo; unset in production, whose /srv/vps_config is root's)
-install -o $APP_U -g $APP_U -m 0755 "$R/ops/config/commit.sh" $APP/config-commit.sh
-# the projects' connectors (design 4.6, M6.1, R3): root-owned copies in the broker's connectors directory of Paranoia's own (connectors/: the code hosts) and the owner's (AO_CONFIG_DIR)
+# the trees that came along from earlier versions are the same bytes: their rows name them here
+if [ -n "$(pgsu "select 1 from pg_tables where schemaname='ao' and tablename='harness_versions'" -d $DB)" ]; then
+  for d in "$V"/app/harness/*/*/; do d=${d%/}; [ -d "$d" ] || continue; v=${d##*/}; n=${d%/*}; n=${n##*/}
+    [[ $mine == *" $n/$v "* ]] || harness_repoint "$d"
+  done
+fi
+STEP="preparing the connectors"
 install -d -o $BRK_U -g $BRK_U -m 0700 $BRK_HOME/connector-work
-bash "$R/ops/install-connectors.sh" $TESTMODS "$CONN_FROM" $BRK_HOME/connectors $BRK_U
-# the way back: each binary that this deploy replaces is kept as <name>.prev (app_swap/brk_swap say it was), when the one it replaces passed a health check (deployed)
-# record_deployed: what runs, as root's own record (/var/lib/paranoia/deployed, production and instances alike: one line per $APP_HOME), never the app's copy, which the app user can rewrite;
-# the app's $APP_HOME/REVISION is written by the app user (root writes nothing into a directory the app owns)
-record_deployed() { install -d -m 0755 /var/lib/paranoia; printf '%s\n' "$1" > /var/lib/paranoia/deployed.$APP_U.new && mv -f /var/lib/paranoia/deployed.$APP_U.new /var/lib/paranoia/deployed.$APP_U
-  runuser -u $APP_U -- sh -c 'cat > "$1/REVISION.new" && mv -f "$1/REVISION.new" "$1/REVISION"' sh "$APP_HOME" < "$R/REVISION"; }
-app_swap=0 brk_swap=0 prevrev=$(head -c 40 /var/lib/paranoia/deployed.$APP_U 2>/dev/null || head -c 40 $APP_HOME/REVISION 2>/dev/null || true)
-[[ -z $prevrev || $prevrev =~ ^[0-9a-f]{40}$ ]] || { echo "deploy: the recorded revision is not a commit id: $prevrev"; exit 1; }
-if deployed && [ -f $APP/ao ] && ! cmp -s $APP/ao "$AO"; then cp -p $APP/ao $APP/ao.prev; app_swap=1; fi
-if deployed && [ -f $BRK/ao-broker ] && ! cmp -s $BRK/ao-broker "$R/bin/ao-broker"; then cp -p $BRK/ao-broker $BRK/ao-broker.prev; brk_swap=1; fi
-install -o $APP_U -g $APP_U -m 0755 "$AO" $APP/ao.new && mv -f $APP/ao.new $APP/ao
-for b in sockfwd; do [ -x "$R/bin/$b" ] && install -o $APP_U -g $APP_U -m 0755 "$R/bin/$b" $APP/$b || true; done
-install -o root -g $BRK_U -m 0755 "$R/bin/ao-broker" $BRK/ao-broker.new && mv -f $BRK/ao-broker.new $BRK/ao-broker
-for f in app.env broker.env; do cp "$E/$f" $ETC/$f.new; if put_new $ETC/$f 0644; then echo "deploy: $ETC/$f rendered anew"; fi; done
+STEP="applying the vault layout"; mark_step "$STEP"
 # the vault's policies follow the release (ops/openbao/layout.sh, idempotent; install.sh runs it too): a release that needs a new capability (a project's delete) has it before it runs
 bash "$R/ops/openbao/layout.sh" | sed 's/^/deploy: bao layout: /'
+STEP="updating the memory service"; mark_step "$STEP"
 # and the memory service follows the release's pin (ops/memory/install.sh, idempotent: it restarts hms only when its binary changed). Found at Task 3: a release with a new hms
 # (the purge tool) was deployed while the old hms ran on. A failed health check does not put the previous hms back; hms keeps its tools backward compatible.
 if [ "$MEMORY" = yes ]; then bash "$R/ops/memory/install.sh" | sed 's/^/deploy: memory: /'; else echo "deploy: memory: not connected (AO_MEMORY, ops/instance.sh)"; fi
-# the other parts ops/install.sh puts on the box follow the release too, each by the step install.sh runs, idempotent, restarting only what changed: ntfy, the watchdog, the CI
-# user's units, and on the dev box the CI runner's own proxy (ops/forgejo/runner.sh makes it under the user ci in /etc/forgejo-runner/squid; it reads the same helper). A step that
-# fails does not stop the swap half way: it is said, and named in the deploy's status (note).
-for s in install-ntfy install-watchdog install-ci-units install-backup install-boxcheck; do bash "$R/ops/$s.sh" 2>&1 | sed "s/^/deploy: $s: /" || note "ops/$s.sh did not finish: that part keeps its previous release"; done
-if [ -n "$CI_USER" ] && [ -d /etc/forgejo-runner/squid ] && id ci >/dev/null 2>&1; then
-  SQUID_DIR=/etc/forgejo-runner/squid SQUID_OWNER=root bash "$R/ops/squid/refresh.sh" ci ci ci "$R" 2>&1 | sed 's/^/deploy: ci proxy: /' || note "the CI runner's proxy could not be refreshed: it keeps its previous helper"
-fi
-# the app's and the broker's system units, rendered here with the binaries they run (a unit that names a binary not yet in place would loop on any restart); then the app restarts
-for t in "ao-broker.service:$U_BRK" "ao.service:$U_APP"; do if put_unit "$R/ops/units/${t%%:*}" ${t#*:}.service; then echo "deploy: /etc/systemd/system/${t#*:}.service rendered anew"; fi; done
+# ---------- the switch: the new version becomes the current one by one rename, then its units, then the restart ----------
+STEP="switching to the new version"; mark_step "$STEP"
+MIXED=1
+ver_switch "${V##*/}"
+link_paths
+STEP="writing the system units"; mark_step "$STEP"
+# the app's and the broker's system units, as the new version holds them
+ver_units "$CUR"
 # production's deploy of main (ops/autodeploy.sh): its units follow the release like the app's. The owner starts it from Settings → Update Paranoia (the app rewrites
 # $APP_HOME/run/deploy/request, root's paranoia-deploy-now.path sees it; the status goes to root's /var/lib/paranoia/deploy). The timer is installed, never enabled here.
 DN=paranoia-autodeploy.service:paranoia-autodeploy.timer:paranoia-deploy-now.service:paranoia-deploy-now.path
@@ -147,17 +187,18 @@ DN=paranoia-autodeploy.service:paranoia-autodeploy.timer:paranoia-deploy-now.ser
 systemctl daemon-reload; systemctl enable $U_BRK.service $U_APP.service >/dev/null 2>&1
 if [ -n "$MAIN_ONLY" ]; then
   systemctl disable --now paranoia-autodeploy.timer >/dev/null 2>&1 || true   # owner's order 2026-11-14: nothing deploys by itself
-  install -d -m 0755 /var/lib/paranoia/deploy
+  install -d -m 0755 $STATE/deploy
   # the request directory: the page's requests to root (Update Paranoia; Connect harness-memory), where root's path unit listens. Update Paranoia needs the read credential as well:
   # the app is told by the file "updates" in that directory, which the app user writes (root writes nothing into a directory the app owns)
   install -d -o $APP_U -g $APP_U -m 0755 $APP_HOME/run/deploy; systemctl enable --now paranoia-deploy-now.path >/dev/null 2>&1
   if [ -s /etc/credstore.encrypted/paranoia-forgejo-read.cred ]; then runuser -u $APP_U -- touch $APP_HOME/run/deploy/updates; echo "deploy: update button $(systemctl is-active paranoia-deploy-now.path)"
   else runuser -u $APP_U -- rm -f $APP_HOME/run/deploy/updates; echo "deploy: update button waits for the read credential (ops/autodeploy-cred.sh < token); requests $(systemctl is-active paranoia-deploy-now.path)"; fi
 fi
+STEP="restarting"; mark_step "$STEP"
 systemctl restart $U_APP.service && echo "deploy: restarted $U_APP.service"
 # the broker restarts only when no run is live (a restart cuts every in-flight stream and tool call, design 2.3); otherwise it keeps the old binary until someone restarts it
-live=$(sudo -u postgres psql -p $PG_PORT -d $DB -tAc "select count(*) from ao.runs where status in ('starting','running')" 2>/dev/null || echo 1)
-if [ "$live" = 0 ] || ! systemctl is-active --quiet $U_BRK.service; then systemctl restart $U_BRK.service && brk_restarted=1 && echo "deploy: (re)started $U_BRK.service"
+live=$(apg -c "select count(*) from ao.runs where status in ('starting','running')" 2>/dev/null || echo 1)
+if [ "$live" = 0 ] || ! systemctl is-active --quiet $U_BRK.service; then ! mark_mine || mark_set '.broker=true'; systemctl restart $U_BRK.service && echo "deploy: (re)started $U_BRK.service"
 else echo "deploy: $U_BRK.service NOT restarted: $live live run(s) would lose their sockets. Restart it by hand when they are done."; fi
 # memory (hms, M7.0): needs the broker with the memory address (AO_MEMORY_URL in the env files above; ops/memory/install.sh starts ao-hms.service; the broker reads it at start). The seed makes the shared, agent and project namespaces
 # complete and imports the curated notes as active notes by the owner; it is repeatable and touches no project outside this product's `ao-` names. If the broker was not restarted (a run is live) it says so and does not fail the deploy.
@@ -166,60 +207,50 @@ for _ in $(seq 1 60); do [ -S $APP_HOME/run/admin/broker.sock ] && break; sleep 
 if [ "$MEMORY" = yes ] && ! aorun memory seed --seed-dir $R/seed; then
   echo "deploy: ao memory seed did NOT finish (the broker may still run its old binary: restart ao-broker when no run is live, then run it again)"
 fi
-# ---------- health (LLD 5.1 step 5) and the rollback (5.2) ----------
-# healthy = /healthz answers ok and db, the revision expected, the schema the binary has (or ahead of it only by additive migrations, which the binary states) and, unless the app
-# runs no engine (AO_ENGINE=0), an engine loop younger than 60 s (the watchdog's limit). Polled every 2 s for up to 60 s.
-noeng=false; [ "$(ae AO_ENGINE)" != 0 ] || noeng=true
-healthy() {
-  local body="" i
-  for ((i = 0; i < 60; i += 2)); do
-    body=$(curl -s -m 2 "http://127.0.0.1:$APP_PORT/healthz" || true)
-    if jq -e --arg r "$1" --argjson noeng $noeng '.ok == true and .db == true and .revision == $r and (.schema == .binary_schema or (.schema > .binary_schema and (.schema_ahead_additive // 0) > 0))
-        and ($noeng or (.engine.loop_age_s // 1e9) < 60)' <<<"$body" >/dev/null 2>&1; then echo "deploy: healthy: $body"; return 0; fi
-    sleep 2
-  done
-  echo "deploy: NOT healthy after 60 s. Expected revision $1; the last /healthz answer: ${body:-none (no answer on 127.0.0.1:$APP_PORT)}"; return 1
-}
-rev=$(cat "$R/REVISION")
+# ---------- health (LLD 5.1 step 5, ops/versions.sh healthy) ----------
 # a deploy by hand of production holds ops/autodeploy.sh until main moves (a rollback is not undone by the next tick)
-held() { [ -n "$MAIN_ONLY" ] && [ -z "${PARANOIA_AUTODEPLOY:-}" ] || return 0; install -d -m 0700 /var/lib/paranoia/autodeploy
-  printf '%s %s\n' "$1" "$(git -C /var/lib/paranoia/src/agent-orchestrator.git rev-parse -q --verify refs/heads/main 2>/dev/null || true)" > /var/lib/paranoia/autodeploy/hold; }   # with main's tip as root's mirror last saw it
+held() { [ -n "$MAIN_ONLY" ] && [ -z "${PARANOIA_AUTODEPLOY:-}" ] || return 0; install -d -m 0700 $STATE/autodeploy
+  printf '%s %s\n' "$1" "$(git -C $STATE/src/agent-orchestrator.git rev-parse -q --verify refs/heads/main 2>/dev/null || true)" > $STATE/autodeploy/hold; }   # with main's tip as root's mirror last saw it
 # the template environment's image on the runtime stack (design v3 M4 §7): queued once the new binary is healthy, never waited for, so the install's time does not grow; the app's
 # own loop finishes the build (a transient unit) and the Health page shows it. `ao image template-build` checks the template's image (one walled start, at most 2 minutes) and
 # queues only when it lacks what a harness needs (a fresh install's alpine). It is bounded: a command that hangs is killed at 5 minutes and the deploy goes on, ok.
-template_image() { (cd $APP_HOME && timeout -k 10 300 sudo -u $APP_U -H env "${AENV[@]}" XDG_RUNTIME_DIR=/run/user/$(id -u $APP_U) $APP/ao image template-build) 2>&1 | sed 's/^/deploy: /' || true; }
+template_image() { (cd $APP_HOME && timeout -k 10 300 sudo -u $APP_U -H env "${AENV[@]}" XDG_RUNTIME_DIR=/run/user/$(id -u $APP_U) $CUR/app/bin/ao image template-build) 2>&1 | sed 's/^/deploy: /' || true; }
+# a release may ask one more right of a code host's bot token (read:issue, PAR-207): the bundled bot's token is renewed (ops/forgejo/bot.sh --renew), and of a host whose token
+# still lacks one the update says so in one sentence. Never the deploy's ending: the app is healthy.
+code_hosts() {
+  local renew=0 rc=0 out names
+  if [ -z "$N" ] && [ "$PROFILE" = product ] && [ "${FORGEJO:-no}" = yes ]; then timeout -k 10 300 bash "$R/ops/forgejo/bot.sh" --renew 2>&1 | sed 's/^forgejo-bot: /deploy: /' || renew=$?; fi
+  out=$(cd $APP_HOME && timeout -k 10 120 sudo -u $APP_U -H env "${AENV[@]}" $CUR/app/bin/ao codehost check 2>&1) || rc=$?
+  [ -z "$out" ] || sed 's/^/deploy: code host check: /' <<<"$out"
+  names=$(sed -n 's/^lacks \([^ ]*\):.*/\1/p' <<<"$out" | paste -sd, | sed 's/,/, /g')
+  if [ -n "$names" ]; then note "The bot token of code host $names may not read CI logs (read:issue): set a new one under Integrations, Code hosts, the host's card, Change the bot token."
+  elif [ $renew != 0 ] && [ $renew != 2 ]; then note "The new bot token of code host forgejo could not be made or confirmed: look at it under Integrations, Code hosts."
+  else case $rc in 0|3|4|5) ;; *) note "The update could not check whether the code hosts' bot tokens may read CI logs: look under Integrations, Code hosts.";; esac; fi
+}
 # and the egress proxy still serves this release's helper and squid.conf, attached to every run network (what the RUNNING proxy reads, not only the files). It was refreshed
 # before migrate; one that fails this check now does not roll the app back (the app is healthy and a rollback repairs no proxy): the deploy fails in words and the next one refreshes it
 proxy_serves() { bash "$R/ops/squid/refresh.sh" $APP_U $SQUID_PREFIX $INST_LABEL "$R" --check 2>&1 | sed 's/^/deploy: /'; }
-if healthy "$rev"; then record_deployed "$rev"; held "$rev"; template_image
-  proxy_serves || { note "the egress proxy does not serve its release; no rollback: the next deploy refreshes it"; exit 4; }
-  echo "deploy: ok revision $rev"; exit 0
-fi
-if [ $app_swap = 0 ]; then echo "deploy: FAILED, and there is nothing to roll back to: the binary that ran before is this one (or none passed a health check). Nothing was restored."; exit 1; fi
-nonadd=$(pgsu "select coalesce(string_agg(version::text, ', ' order by version), '') from ao.schema_version where version > $v0 and compat <> 'additive'" -d $DB 2>/dev/null) \
-  || nonadd="unknown (the database did not answer)"
-back() { cp -p $1.prev $1.new && mv -f $1.new $1; }   # a new file renamed into place: the running binary is never written to
-if [ -n "$nonadd" ]; then
-  # owner ruling 2026-11-14: no failure waits for a person. The previous binary cannot read this schema, so the database goes back to this deploy's backup, with the binaries.
-  # What changed since this deploy's backup (cards, runs, settings) is lost; the backup stays in place. Env files, units and trees stay the new release's (as the binary rollback).
-  echo "deploy: FAILED. This deploy applied migrations the previous binary cannot read (not additive: $nonadd): restoring by itself this deploy's backup ${dump:-none} and the previous binaries."
-  [ -n "$dump" ] && [ -s "$dump" ] || { echo "deploy: RESTORE IMPOSSIBLE: no backup of this deploy (a first deploy has none). The install is left as it is. Exit 1."; exit 1; }
-  systemctl stop $U_APP.service $U_BRK.service
-  sql=$(mktemp); { echo 'DROP SCHEMA ao CASCADE;'; pg_restore -f - "$dump"; } > "$sql" || { echo "deploy: pg_restore could not read $dump"; : > "$sql"; }   # whole, or not at all: a cut stream would commit half
-  if [ -s "$sql" ] && sudo -u postgres psql -p $PG_PORT -d $DB -1 -q -v ON_ERROR_STOP=1 -f "$sql" < /dev/null; then echo "deploy: database restored from $dump"
-  else echo "deploy: the database restore from $dump FAILED (the transaction left the database as it was); the previous binaries are put back anyway"; fi; rm -f "$sql"
-  back $APP/ao && echo "deploy: app binary back to the previous one (revision ${prevrev:-unknown})"
-  [ $brk_swap = 0 ] || { back $BRK/ao-broker && echo "deploy: broker binary back to the previous one"; }
-  systemctl reset-failed $U_APP.service $U_BRK.service 2>/dev/null || true; systemctl start $U_BRK.service $U_APP.service   # a unit that failed often meanwhile is held by its start limit
-  if healthy "$prevrev"; then echo "deploy: RESTORED: revision $rev failed its health check; revision $prevrev runs again on the database of $dump. Exit 1."
-  else echo "deploy: RESTORED, but revision $prevrev is not healthy either: look at journalctl -u $U_APP.service. Exit 1."; fi
+STEP="checking the health of the new release"; mark_step "$STEP"
+if ! healthy "$rev"; then
+  mark_mine || DONE_WORDS="Nothing was put back: no version ran here before that passed a health check."
   exit 1
 fi
-echo "deploy: FAILED. Rolling back by itself: this deploy applied no migration the previous binary cannot read (none, or only additive ones above $v0), so the data stays."
-back $APP/ao && echo "deploy: app binary back to the previous one (revision ${prevrev:-unknown})"
-[ $brk_swap = 0 ] || { back $BRK/ao-broker && echo "deploy: broker binary back to the previous one"; }
-systemctl reset-failed $U_APP.service 2>/dev/null || true; systemctl restart $U_APP.service && echo "deploy: restarted $U_APP.service"
-[ "${brk_restarted:-0}" = 0 ] || { systemctl restart $U_BRK.service && echo "deploy: restarted $U_BRK.service"; }
-if healthy "$prevrev"; then echo "deploy: ROLLED BACK: revision $rev failed its health check; revision $prevrev runs again, on the same data. Exit 1."
-else echo "deploy: ROLLED BACK, but revision $prevrev is not healthy either: look at journalctl -u $U_APP.service. Exit 1."; fi
-exit 1
+# the update is over: from here on nothing is put back
+rm -f "$MARK"; DONE_WORDS="The new version runs and is healthy; nothing was put back."
+record_deployed "$rev"; held "$rev"
+if [ "$MEMORY" = yes ] && [ -n "${PARANOIA_MEMORY:-}" ]; then
+  install -d -m 0755 "$ETC"; { grep -v '^AO_MEMORY=' "$MARKER" 2>/dev/null || true; echo AO_MEMORY=yes; } > "$MARKER.new"; mv -f "$MARKER.new" "$MARKER"
+fi
+template_image; code_hosts
+STEP="updating the other parts (notifications, watchdog, CI units, backup, box check)"
+# the other parts ops/install.sh puts on the box follow the release too, each by the step install.sh runs, idempotent, restarting only what changed: ntfy, the watchdog, the CI
+# user's units, and on the dev box the CI runner's own proxy (ops/forgejo/runner.sh makes it under the user ci in /etc/forgejo-runner/squid; it reads the same helper). A step that
+# fails does not stop the swap half way: it is said, and named in the deploy's status (note).
+for s in install-ntfy install-watchdog install-ci-units install-backup install-boxcheck; do bash "$R/ops/$s.sh" 2>&1 | sed "s/^/deploy: $s: /" || note "ops/$s.sh did not finish: that part keeps its previous release"; done
+if [ -n "$CI_USER" ] && [ -d /etc/forgejo-runner/squid ] && id ci >/dev/null 2>&1; then
+  SQUID_DIR=/etc/forgejo-runner/squid SQUID_OWNER=root bash "$R/ops/squid/refresh.sh" ci ci ci "$R" 2>&1 | sed 's/^/deploy: ci proxy: /' || note "the CI runner's proxy could not be refreshed: it keeps its previous helper"
+fi
+ver_clean
+proxy_serves || { note "the egress proxy does not serve its release; no rollback: the next deploy refreshes it"; exit 4; }
+echo "deploy: ok revision $rev"; exit 0
+} 8>&-

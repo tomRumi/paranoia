@@ -1,6 +1,6 @@
 // Package seed loads the generic seed data (the placeholder provider, harness, envs, install servers, agents, settings, workflows) and the generic example projects under
 // seed/projects/<slug>/project.json (the product ships none; fixture projects live in ci/fixtures/projects and load through Options.ProjectsDir). It is idempotent: running it twice changes nothing. The owner's own config (providers, models, agent versions, the owner's projects) is not
-// seed data: it is the vps_config export, laid on a fresh box by `ao config import` (pkg/configexport).
+// seed data: it is the owner-config export, laid on a fresh box by `ao config import` (pkg/configexport).
 package seed
 
 import (

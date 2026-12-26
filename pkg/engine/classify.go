@@ -14,6 +14,7 @@ import (
 	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/ready"
+	"agent_orchestrator/pkg/runlimit"
 )
 
 // What one look at a running container decides (design 4.3 "running", exit table 4.5): a pure function of what was seen, no database and no clock of its own, so a
@@ -43,6 +44,7 @@ type outcome struct {
 	note    string     // thenRetry: the history row when a retry follows
 	verdict string     // thenAdvance
 	summary string
+	limit   *runlimit.Hit // the container limit the run reached and ended badly on (PAR-231): told, never decides anything
 }
 
 // seen is everything a decision needs.
@@ -68,6 +70,43 @@ type seen struct {
 }
 
 func classify(s seen) outcome {
+	o := decide(s)
+	if o.limit = limitReached(s); o.limit != nil && s.tookBack == nil && o.fix == nil && runlimit.Href(s.slug) != "" { // a block then links to where the limits are set
+		o.fix = &ready.Fix{Href: runlimit.Href(s.slug), Label: runlimit.Label}
+	}
+	return o
+}
+
+// exitCode is the code a run is read by: what the agent handed in counts, whatever the model said after; a cap with a question open stays a cap.
+func exitCode(s seen) int {
+	st := s.st
+	if resultStands(st.ExitCode, st.Report) && (handedIn(st.Result) || s.question && st.ExitCode != 15) {
+		return 0
+	}
+	return st.ExitCode
+}
+
+// limitReached names a limit only for a run that ended badly: exit 13, 137, 143 or one the table does not know. An exit 13 with a cause of its own (a refused submit, an unknown model) keeps that cause.
+func limitReached(s seen) *runlimit.Hit {
+	if s.asked != nil || !s.st.Exists || s.st.Status == "running" || s.st.Status == "created" || s.st.Status == "stopping" || s.st.Status == "paused" {
+		return nil
+	}
+	switch code := exitCode(s); code {
+	case 0, 2, 10, 11, 12, 15:
+		return nil
+	case 13:
+		if s.refusal != nil || blockfix.SaidUnknownModel(s.st.Report) {
+			return nil
+		}
+	}
+	if h, ok := runlimit.Reached(s.st); ok {
+		return &h
+	}
+	return nil
+}
+
+// decide is the exit table.
+func decide(s seen) outcome {
 	r, st := s.run, s.st
 	switch {
 	case s.asked != nil:
@@ -86,10 +125,7 @@ func classify(s seen) outcome {
 		return outcome{then: thenPoll}
 	}
 	// exited
-	code := st.ExitCode
-	if resultStands(code, st.Report) && (handedIn(st.Result) || s.question && code != 15) { // what the agent handed in counts, whatever the model said after; a cap with a question open stays a cap
-		code = 0
-	}
+	code := exitCode(s)
 	stopped := func(status, tag, reason, why string) outcome {
 		return outcome{end: &ending{status, tag, reason}, exit: true, then: thenBlock, tag: tag, why: why}
 	}

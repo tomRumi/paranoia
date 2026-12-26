@@ -41,6 +41,7 @@ type RunView struct {
 	Received   *environment.Received // nil: nothing recorded (a run from before, or one not yet prepared)
 	Mismatches []environment.Mismatch
 	Ended      bool     // the run has ended
+	LogDeleted bool     // deleted with its session
 	Unknown    []string // recorded skills no skill source gives today: the run page says so in words, never as a problem (a run that succeeded does not grow one later)
 }
 
@@ -298,7 +299,7 @@ func (s *Service) RunPlan(ctx context.Context, run int64) (RunView, error) {
 	if err != nil {
 		return RunView{}, err
 	}
-	v := RunView{Run: run, Project: rec.Project, EnvVersion: rec.EnvVersion, Recorded: rec.Plan != nil, Ended: rec.Ended}
+	v := RunView{Run: run, Project: rec.Project, EnvVersion: rec.EnvVersion, Recorded: rec.Plan != nil, Ended: rec.Ended, LogDeleted: rec.LogDeleted}
 	if rec.Plan != nil {
 		v.Plan, v.Fixes = *rec.Plan, Fixes(rec.Project, *rec.Plan)
 		for _, f := range s.skillFixes(ctx, rec.Project, "", rec.Plan.Skills) {

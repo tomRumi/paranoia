@@ -74,3 +74,27 @@ func TestARunWhoseProjectImageIsMissingLinksToTheEnvironmentImagePage(t *testing
 		t.Errorf("the reason does not link to the project's image page: %s", box)
 	}
 }
+
+// PAR-231 A1, A3: the run page says the limit, its size and the last started call, links to the limits with the block's link recorded, and the call's words change neither.
+func TestARunPageSaysTheLimitAndTheLastCall(t *testing.T) {
+	s := newSite(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`UPDATE ao.runs SET status='failed', fail_tag='INFRA', reason='harness crash (exit 13)', ended_at=now(), limit_hit='{"pids":true,"pids_max":64,"last_call":"Bash {\"command\":\"<skill>\"}"}' WHERE id=$1`,
+		`UPDATE ao.cards c SET state='blocked', blocked_tag='INFRA', blocked_fix=jsonb_build_object('href','/projects/'||p.slug||'/container#env-limits','label','Open the limits') FROM ao.projects p WHERE p.id=c.project_id AND c.id=(SELECT card_id FROM ao.runs WHERE id=$1)`,
+	} {
+		if _, err := s.pool.Exec(ctx, q, s.run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, page := s.get(t, idPath(s, ""))
+	box := regexp.MustCompile(`(?s)id="run-reason">(.*?)</div>\s*(<details|</div>)`).FindString(page)
+	for _, want := range []string{"limit of 64 processes", `/container#env-limits`, "Last tool call that had started", "&lt;skill&gt;"} {
+		if !strings.Contains(box, want) {
+			t.Errorf("lacks %q: %s", want, box)
+		}
+	}
+	if strings.Contains(box, "exit 13") {
+		t.Errorf("the raw reason speaks first: %s", box)
+	}
+}

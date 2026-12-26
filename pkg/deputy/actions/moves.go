@@ -55,6 +55,24 @@ func moveActions(s Services) []Action {
 					return Done{Summary: "set the order of project " + in.Project + ": " + strings.Join(in.Cards, ", "), Path: "/projects/" + in.Project}, err
 				}
 			}),
+		act("projects_set_wait", "projects", "orders.SetWaitOf", "Let a card come after another one: the card is not started until every card it comes after is Done. remove true takes that away. Only when the owner asks for it in this chat.",
+			`{"type":"object","properties":{"project":{"type":"string"},"card":{"type":"string"},"after":{"type":"string"},"remove":{"type":"boolean"}},"required":["project","card","after"]}`,
+			func(in struct {
+				Project, Card, After string
+				Remove               bool
+			}) (Target, runFn) {
+				return Target{Kind: KindProject, Project: in.Project}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+					if !contract.OwnerAsked(ctx) {
+						return Done{}, contract.Refuse(403, "refused: what a card comes after is the owner's. It is set only when the owner asks for it in a chat")
+					}
+					err := s.Orders.SetWaitOf(ctx, in.Project, in.Card, in.After, in.Remove, by)
+					word := "comes after"
+					if in.Remove {
+						word = "no longer comes after"
+					}
+					return Done{Summary: in.Card + " " + word + " " + in.After, Path: "/projects/" + in.Project}, err
+				}
+			}),
 		one("block", "moves.Block", "Block a card.", "blocked", s.moveBlock),
 		one("unblock", "moves.Unblock", "Unblock a Blocked card: back to the stage it was blocked in.", "unblocked", s.moveUnblock),
 		one("rerun", "moves.Rerun", "Re-run the step a Blocked card stopped at.", "re-ran a step of", s.moveRerun),

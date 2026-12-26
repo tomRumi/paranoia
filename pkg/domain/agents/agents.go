@@ -3,10 +3,12 @@
 package agents
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/domain/integrations"
 )
 
 // Version is one saved version of an agent: its instructions and its Config.
@@ -53,10 +55,11 @@ type Harness struct {
 	Auth   []string
 }
 
-// HarnessOpt is one proven harness the Config form offers; Works says it accepts the chosen provider's sign-in kind, On that it is the one picked.
+// HarnessOpt is one proven harness the Config form offers; Works says it accepts the chosen provider's sign-in kind, Named that its manifest lists that kind (not merely any), On that
+// it is the one picked.
 type HarnessOpt struct {
-	Name, Version string
-	Works, On     bool
+	Name, Version    string
+	Works, Named, On bool
 }
 
 // VersionRow is one line of a version list.
@@ -109,23 +112,27 @@ func (v Version) Check(f Facts) error {
 	if !h.Proven {
 		return contract.Refuse(422, "Harness %s has not passed its contract test; an agent cannot use it yet.", v.Harness)
 	}
-	if len(h.Auth) == 0 || slices.Contains(h.Auth, f.Provider.Auth) {
+	if integrations.Accepts(h.Auth, f.Provider.Auth) {
 		return nil
 	}
 	return contract.Refuse(422, "Harness %s cannot use provider %s: it accepts %s, the provider uses %s. Pick another provider or harness.", v.Harness, f.Provider.Name, strings.Join(h.Auth, ", "), f.Provider.Auth)
 }
 
 // PickHarness marks the harness the form shows picked: keep, the one the form has now. With follow (the owner just picked a provider) the harness follows the provider: keep stays when it
-// works with the provider's sign-in kind, else the first harness that does is picked. A provider no harness works with leaves keep, and save says why.
+// works with the provider's sign-in kind, else the first harness that names it is picked, else the first that accepts any. A provider no harness works with leaves keep, and save says why.
 func PickHarness(all []HarnessOpt, keep string, follow bool) []HarnessOpt {
-	first, keepWorks := "", false
+	first, named, keepWorks := "", "", false
 	for _, x := range all {
 		if x.Works && first == "" {
 			first = x.Name
 		}
+		if x.Named && named == "" {
+			named = x.Name
+		}
 		keepWorks = keepWorks || (x.Works && x.Name == keep)
 	}
 	pick := keep
+	first = cmp.Or(named, first)
 	if follow && !keepWorks && first != "" {
 		pick = first
 	}

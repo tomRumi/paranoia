@@ -37,7 +37,7 @@ func TestTheThreadDrawsAnswersRunsAndTheSendKey(t *testing.T) {
 		{ID: 2, Role: "agent", Body: "The last run-all on 4f2c1 is green: 41 items, none red.\n\nI noted it in my notebook with the date.", RunID: 7},
 		{ID: 3, Role: "user", Body: "Triage the Backlog of demo-site.", RunID: 9},
 		{ID: 4, Role: "system", Body: "Not answered: the app restarted before this turn ended. Send it again.", RunID: 9},
-		{ID: 5, Role: "user", Body: "And check WPS-12 again.", RunID: 11, Pending: true},
+		{ID: 5, Role: "user", Body: "And check DEMO-12 again.", RunID: 11, Pending: true},
 	})
 	vm := ThreadVM{Agent: "deputy-owner", ChatID: 5, Model: "claude-opus-5-5 on anthropic-max", Key: "k-123", Msgs: ms, Pending: true, Awaiting: 2, CanCheckAll: true}
 	p := Page(tpl, vm)
@@ -59,7 +59,7 @@ func TestTheThreadDrawsAnswersRunsAndTheSendKey(t *testing.T) {
 }
 
 // An agent writes Markdown, so its answer is drawn as headings, lists and tables, a card's key as a link to the card, and what it writes as HTML stays words. The user's own message is
-// drawn as typed (Tom, 2026-12-23: the marks showed in every answer).
+// drawn as typed (the marks showed in every answer).
 func TestAnAgentsAnswerIsFormatted(t *testing.T) {
 	answer := "I filed **PAR-121**, see [the card](PAR-121).\n\n- one\n- two\n\n| # | Status |\n|---|---|\n| 1 | Met |\n\n<b onclick=x>no tag</b>"
 	body := string(Page(Templates(), ThreadVM{Agent: "deputy-owner", ChatID: 5, Key: "k", Msgs: Msgs([]pkgchat.Message{
@@ -78,7 +78,7 @@ func TestAnAgentsAnswerIsFormatted(t *testing.T) {
 // with unattended checks off, a Done card says so and offers Check now to the owner only. The board badge names the verdict.
 func TestTheCheckBlockAndTheBadge(t *testing.T) {
 	c := &C{tpl: Templates()}
-	pass := string(c.render("check", Decorate(CheckVM{Key: "WPS-12", Done: true, Started: true, Verdict: "fail", Summary: "The contact page still shows the old number.", Evidence: "opened https://site.example/contact\nscreenshot outbox/browser/contact.png", RunID: 44, RunStatus: "ok", Recorded: "2026-11-12 10:41"})))
+	pass := string(c.render("check", Decorate(CheckVM{Key: "DEMO-12", Done: true, Started: true, Verdict: "fail", Summary: "The contact page still shows the old number.", Evidence: "opened https://site.example/contact\nscreenshot outbox/browser/contact.png", RunID: 44, RunStatus: "ok", Recorded: "2026-11-12 10:41"})))
 	for _, want := range []string{`class="badge spill bad"`, `data-verdict="fail"`, "still shows the old number", "contact<br>screenshot", `href="/runs/44"`} {
 		if !strings.Contains(pass, want) {
 			t.Errorf("the check block lacks %s:\n%s", want, pass)
@@ -87,10 +87,10 @@ func TestTheCheckBlockAndTheBadge(t *testing.T) {
 	if strings.Contains(pass, "\n") || strings.Contains(pass, "check-now") {
 		t.Errorf("a recorded check has a newline or a Check now:\n%s", pass)
 	}
-	off := Decorate(CheckVM{Key: "WPS-13", Done: true})
+	off := Decorate(CheckVM{Key: "DEMO-13", Done: true})
 	owner, guest := off, off
 	owner.CanAct = true
-	if s := string(c.render("check", owner)); !strings.Contains(s, `id="check-off"`) || !strings.Contains(s, `action="/deputy/check/WPS-13"`) {
+	if s := string(c.render("check", owner)); !strings.Contains(s, `id="check-off"`) || !strings.Contains(s, `action="/deputy/check/DEMO-13"`) {
 		t.Errorf("off, owner:\n%s", s)
 	}
 	if s := string(c.render("check", guest)); strings.Contains(s, "check-now") {
@@ -103,7 +103,7 @@ func TestTheCheckBlockAndTheBadge(t *testing.T) {
 	}
 	// a board card as the board draws it (web/screens/work/templates/board.html "card"), with the badge as a chip, next to the side block
 	b := Badge("pass", false)
-	card := `<article class="cd" style="width:280px"><div class="top"><span>WPS-12</span></div><a class="ti" href="#">Contact page shows the new phone number</a><div class="ds">Done</div><div class="ch"><span class="chip ` + b.Class + `" title="` + template.HTMLEscapeString(b.Title) + `">` + b.Text + `</span></div><div class="ft"><span class="sp"></span><span class="num">2m</span></div></article>`
+	card := `<article class="cd" style="width:280px"><div class="top"><span>DEMO-12</span></div><a class="ti" href="#">Contact page shows the new phone number</a><div class="ds">Done</div><div class="ch"><span class="chip ` + b.Class + `" title="` + template.HTMLEscapeString(b.Title) + `">` + b.Text + `</span></div><div class="ft"><span class="sp"></span><span class="num">2m</span></div></article>`
 	shot(t, "card-check", `<div style="display:flex;gap:24px;padding:24px;align-items:flex-start;background:var(--bg)"><div class="bcol" style="width:300px">`+card+`</div><div class="side" style="width:320px">`+pass+string(c.render("check", owner))+`</div></div>`)
 }
 
@@ -120,7 +120,7 @@ func TestPendingFromChatAndAnEmptySlotAreSaid(t *testing.T) {
 	if b := Badge("fail", false); strings.Contains(b.Text, "chat") {
 		t.Errorf("a check run's verdict: %+v", b)
 	}
-	pend := string(c.render("check", Decorate(CheckVM{Key: "WPS-12", Done: true, Started: true, Claim: "pass", RunID: 44, RunStatus: "ok", CanAct: true})))
+	pend := string(c.render("check", Decorate(CheckVM{Key: "DEMO-12", Done: true, Started: true, Claim: "pass", RunID: 44, RunStatus: "ok", CanAct: true})))
 	if !strings.Contains(pend, `id="check-pending"`) || strings.Contains(pend, "check-verdict") || strings.Contains(pend, "check-now") {
 		t.Errorf("a claimed pass:\n%s", pend)
 	}
@@ -222,5 +222,31 @@ func TestAHeldWriteIsDrawnWithItsWholeArguments(t *testing.T) {
 	}
 	if !strings.Contains(string(css), ".chat-proposal pre") || !strings.Contains(string(css), "pre-wrap") || !strings.Contains(string(css), "overflow-wrap:anywhere") {
 		t.Errorf("the proposal block has no wrapping rule in chat.css")
+	}
+}
+
+// Why something failed is said above the field and nowhere among the messages, also by an answer that redraws the messages alone (PAR-189).
+func TestWhyItFailedIsSaidAboveTheField(t *testing.T) {
+	vm := ThreadVM{X: "pane-", Agent: "deputy-owner", ChatID: 5, Key: "k", Error: "REASON"}
+	page := string((&C{tpl: Templates()}).render("thread", vm))
+	if strings.Count(page, "REASON") != 1 || !strings.Contains(page, `<div class="chat-why" id="pane-chat-why"><div class="sm tiny-bad chat-err" role="alert">REASON</div></div><div class="chat-why" id="pane-chat-polled"></div><textarea`) {
+		t.Errorf("the thread does not say it once, above the field:\n%s", page)
+	}
+	msgs := func(why, reason string) string {
+		rec := httptest.NewRecorder()
+		vm.Error = reason
+		(&C{tpl: Templates()}).writeMsgs(rec, vm, why)
+		return rec.Body.String()
+	}
+	if got := msgs("why_oob", "REASON"); strings.Count(got, "REASON") != 1 || !strings.Contains(got, `id="pane-chat-why" hx-swap-oob="true"><div class="sm tiny-bad chat-err"`) {
+		t.Errorf("the messages alone do not send it to the place above the field:\n%s", got)
+	}
+	if got := msgs("why_oob", ""); !strings.Contains(got, `<div class="chat-why" id="pane-chat-why" hx-swap-oob="true"></div>`) {
+		t.Errorf("a button that worked does not take the reason before it away:\n%s", got)
+	}
+	for _, reason := range []string{"REASON", ""} {
+		if got := msgs("polled_oob", reason); strings.Contains(got, `id="pane-chat-why"`) || !strings.Contains(got, `id="pane-chat-polled" hx-swap-oob="true">`) {
+			t.Errorf("the poll (%q) has its own place and leaves a button's reason alone:\n%s", reason, got)
+		}
 	}
 }

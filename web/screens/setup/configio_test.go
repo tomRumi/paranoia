@@ -196,18 +196,21 @@ func TestConfigImportSaysWhichWorkflowKeepsARetiredKind(t *testing.T) {
 		t.Fatal("the export holds no template with gate evidence")
 	}
 	files["workflows/aged.json"] = regexp.MustCompile(`"kind": *"(report|screenshot|diff)"`).ReplaceAll(src, []byte(`"kind": "live_fact"`))
+	// and one with a step id a save refuses today
+	files["workflows/oddid.json"] = bytes.ReplaceAll(src, []byte(`"n3"`), []byte(`"n_3"`))
 	if bundle, err = configexport.Pack(files); err != nil {
 		t.Fatal(err)
 	}
 	code, page := s.upload(boss, bundle)
-	if code != 200 || !strings.Contains(page, `data-retired="workflow aged"`) {
+	if code != 200 || !strings.Contains(page, `data-retired="workflow oddid"`) || !strings.Contains(page, "may hold only small letters, digits and hyphens") || !strings.Contains(page, `data-retired="workflow aged"`) {
 		t.Fatalf("the preview does not name the workflow with a retired kind: %d %s", code, page)
 	}
 	code, page = s.post(boss, "/settings/config/import/confirm", map[string][]string{"token": {tokenRe.FindStringSubmatch(page)[1]}})
-	if code != 200 || !strings.Contains(page, `data-retired="workflow aged"`) || !strings.Contains(page, "cannot pass until Update from template") {
+	if code != 200 || !strings.Contains(page, `data-retired="workflow aged"`) || !strings.Contains(page, "this gate cannot pass until Update from template replaces it") ||
+		!strings.Contains(page, `data-retired="workflow oddid"`) || !strings.Contains(page, "may hold only small letters, digits and hyphens") {
 		t.Fatalf("the Imported bar does not name it: %d %s", code, page)
 	}
-	if n := s.count(`SELECT count(*) FROM ao.workflows WHERE slug='aged'`); n != 1 {
-		t.Fatalf("the workflow was not imported (%d)", n)
+	if n := s.count(`SELECT count(*) FROM ao.workflows WHERE slug IN ('aged','oddid')`); n != 2 {
+		t.Fatalf("the workflows were not imported (%d)", n)
 	}
 }

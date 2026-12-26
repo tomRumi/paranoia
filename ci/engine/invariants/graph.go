@@ -25,6 +25,9 @@ type gnode struct {
 		WIP      bool   `json:"wip"`
 		Action   string `json:"action"`
 		Retries  int    `json:"retries"`
+		Runs     string `json:"runs"`
+		Needed   string `json:"needed_when"`
+		With     bool   `json:"goes_with_step"`
 		Evidence []struct {
 			Kind     string          `json:"kind"`
 			Required bool            `json:"required"`
@@ -213,4 +216,38 @@ func (c *Graphs) get(ctx context.Context, tx pgx.Tx, id int64) (*G, error) {
 	}
 	c.m[id] = g
 	return g, nil
+}
+
+// gatesFor is the gates this card has to pass: all but those that go with a step the card runs without (PAR-56).
+func (g *G) gatesFor(ctx context.Context, tx pgx.Tx, card int64) ([]gnode, error) {
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT step_choice FROM ao.cards WHERE id=$1`, card).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var ch struct {
+		Off  []string          `json:"off"`
+		When map[string]string `json:"when"`
+	}
+	if raw != nil {
+		if err := json.Unmarshal(raw, &ch); err != nil {
+			return nil, err
+		}
+	}
+	over := map[string]bool{}
+	for _, id := range ch.Off {
+		if n := g.nodes[id]; n.Cfg.Runs == "per_card" && n.Cfg.Needed == ch.When[id] {
+			for _, e := range g.edges {
+				if e.From == id && e.Kind == "next" && g.nodes[e.To].Cfg.With {
+					over[e.To] = true
+				}
+			}
+		}
+	}
+	var out []gnode
+	for _, gt := range g.gates() {
+		if !over[gt.ID] {
+			out = append(out, gt)
+		}
+	}
+	return out, nil
 }

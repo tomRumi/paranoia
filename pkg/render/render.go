@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/contract"
@@ -30,7 +32,7 @@ import (
 // LocalPort is the loopback port sockfwd listens on inside a run (role.json local_port).
 const LocalPort = 8900
 
-// sessionLine is what every chat turn is told, first or resumed: the words its user's screen has for it.
+// sessionLine is what every chat turn a person typed is told, first or resumed: the words its user's screen has for it.
 const sessionLine = "You are talking with a person on the app's Chat page. Call this conversation a session, as the page does, and do not explain containers, folders or how you are run unless asked."
 
 // resumedLine tells a resumed run which kind of wake it is and where to look (rule 2 of the common rules).
@@ -67,6 +69,7 @@ type run struct {
 	Wire, BaseURL, Auth, Provider        string
 	CardID                               int64
 	Kind                                 string // ao.runs.kind: step, gate_review, consult, chat, check
+	Attended                             bool   // ao.runs.attended: a chat turn a person typed
 	WFV                                  *int64
 	GrantRaw                             []byte
 	SkillCommits                         map[string]string // by skill source: the commit the run was given (runs.skill_commits; local's also in skills_commit)
@@ -83,14 +86,14 @@ func (r *Renderer) load(ctx context.Context, runKey string) (*run, error) {
 	err := r.Pool.QueryRow(ctx, `SELECT r.id, coalesce(p.slug,''), coalesce(gv.body_md, p.goals, ''), coalesce(p.prefix||'-'||c.no,''), coalesce(c.title,''), coalesce(c.body_md,''), coalesce(c.scope_md,''),
 			coalesce(r.node_id,''), coalesce(r.stage_key,''), r.mode, a.name, av.instructions_md, av.instructions_sha, coalesce(cv.body_md,''), coalesce(cv.sha,''), coalesce(pv.body_md,''), coalesce(pv.sha,''),
 			r.effort, h.name, r.model, coalesce(av.subagent_model,''), av.max_turns, pm.context_tokens, pm.max_output_tokens, pm.vision, pr.wire, pr.base_url, pr.auth, pr.name, coalesce(c.id,0), r.workflow_version_id,
-			coalesce(r.grant_json,'{}'::jsonb), coalesce(r.skills_commit,''), coalesce(r.skill_commits,'{}'::jsonb), av.skill_write, coalesce(r.recall_status,''), coalesce(r.recall_md,''), r.kind
+			coalesce(r.grant_json,'{}'::jsonb), coalesce(r.skills_commit,''), coalesce(r.skill_commits,'{}'::jsonb), av.skill_write, coalesce(r.recall_status,''), coalesce(r.recall_md,''), r.kind, r.attended
 		FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id JOIN ao.agent_versions av ON av.id=r.agent_version_id JOIN ao.harness_versions h ON h.id=r.harness_version_id
 		JOIN ao.providers pr ON pr.id=r.provider_id JOIN ao.provider_models pm ON pm.provider_id=r.provider_id AND pm.model=r.model
 		LEFT JOIN ao.projects p ON p.id=r.project_id LEFT JOIN ao.cards c ON c.id=r.card_id
 		LEFT JOIN ao.goals_versions gv ON gv.id=r.goals_version_id LEFT JOIN ao.instruction_versions cv ON cv.id=r.common_version_id LEFT JOIN ao.instruction_versions pv ON pv.id=r.project_instr_ver_id
 		WHERE r.run_key=$1`, runKey).Scan(&x.ID, &x.Slug, &x.Goals, &x.Key, &x.Title, &x.Body, &x.Scope, &x.Node, &x.Stage, &x.Mode, &x.AgentName, &x.AgentMD, &x.AgentSHA, &x.CommonMD, &x.CommonSHA,
 		&x.ProjectMD, &x.ProjectSHA, &x.Effort, &x.Harness, &x.Model, &x.Subagent, &x.MaxTurns, &x.Context, &x.MaxOut, &x.Vision, &x.Wire, &x.BaseURL, &x.Auth, &x.Provider, &x.CardID, &wfv,
-		&x.GrantRaw, &local, &commits, &x.SkillWrite, &x.RecallStatus, &x.RecallMD, &x.Kind)
+		&x.GrantRaw, &local, &commits, &x.SkillWrite, &x.RecallStatus, &x.RecallMD, &x.Kind, &x.Attended)
 	x.WFV = wfv
 	if err != nil {
 		return &x, err
@@ -142,7 +145,7 @@ func (r *Renderer) Render(ctx context.Context, sp contract.WakeSpec) (map[string
 			return nil, err
 		}
 	}
-	readyMD, err := r.readyText(ctx, x, servers, grant.FactoryTools, mounts, files, prev != nil)
+	readyMD, err := r.readyText(ctx, x, servers, grant.FactoryTools, mounts, files, prev != nil, sp)
 	if err != nil {
 		return nil, err
 	}
@@ -194,12 +197,12 @@ func (r *Renderer) Render(ctx context.Context, sp contract.WakeSpec) (map[string
 	if err != nil {
 		return nil, err
 	}
-	text := r.wakeText(ctx, x, sp, prev != nil, note)
-	out := map[string][]byte{"config/role.json": role, "config/role.md": []byte(roleMD), "inbox/ready.md": []byte(readyMD)}
-	maps.Copy(out, inbox)
-	if prev != nil && !sp.Nudge {
-		text += " " + resumedLine
+	text, err := r.message(ctx, x, sp, prev != nil, note)
+	if err != nil {
+		return nil, err
 	}
+	out := map[string][]byte{"config/role.json": role, "config/role.md": []byte(roleMD), "inbox/ready.md": []byte(readyMD)}
+	maps.Copy(out, lookDelta(inbox, x, sp))
 	for rel, b := range pictures {
 		out[rel] = b
 	}
@@ -275,8 +278,11 @@ func roleText(x *run) string {
 	if x.AgentName == "deputy-owner" && !strings.Contains(x.AgentMD, "moves_move") {
 		part("Moving cards (this replaces any line above that says never to move a card)", movesNote)
 	}
+	if x.AgentName == "deputy-owner" && !strings.Contains(x.AgentMD, "/paranoia") {
+		part("Where the source is (this replaces any line above about the source in /work)", sourceNote)
+	}
 	part("Project instructions", x.ProjectMD)
-	if x.Kind == "chat" { // only here: a card run is in no session
+	if x.Kind == "chat" && x.Attended { // only here: a person typed it; a card, research or scheduled run is in no session
 		b.WriteString("\n\n" + sessionLine + "\n")
 	}
 	return b.String()
@@ -309,21 +315,18 @@ func (r *Renderer) gitText(x *run) string {
 }
 
 // readyText is /inbox/ready.md (design 9.1): what this run has and what it is refused, so the agent does not rediscover it. Facts only.
-func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []string, mounts map[string]mount, files []string, resumed bool) (string, error) {
+func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []string, mounts map[string]mount, files []string, resumed bool, sp contract.WakeSpec) (string, error) {
 	var b strings.Builder
+	chatResumed := x.CardID == 0 && sp.Verb == "deliver" && sp.Look != nil
 	if resumed {
 		b.WriteString("Wake: resumed. " + resumedLine + "\n\n")
+	} else if chatResumed {
+		b.WriteString("Wake: resumed. /inbox/delta.md says what /work holds now.\n\n")
 	} else {
 		b.WriteString("Wake: first on this card for you. Read this file, then recall; no delta is given.\n\n")
 	}
 	b.WriteString("# What you have in this run\n\n")
-	if x.Mode == "rw" {
-		b.WriteString("Mode: read-write. You may change files in /work.\n")
-	} else {
-		b.WriteString("Mode: read-only. /work cannot be written and write tools of connected servers are refused; say so in your result if the task needs a write.\n")
-	}
-	b.WriteString(r.gitText(x))
-	b.WriteString("Directories: /work is your project checkout and working directory. /state is yours and survives between your runs on this card. /outbox is where your answer and any evidence go (evidence under /outbox/evidence/).\n")
+	b.WriteString(placesText(x, sp.Look, r.gitText(x)))
 	b.WriteString("Network: only the model provider and the servers listed here. Everything else is refused.\n")
 	if len(files) > 0 { // the env's tool credentials (grant files, broker fileGrants): names only, the values are in the files
 		fmt.Fprintf(&b, "Secret files (read-only, for your tools, e.g. a login; use them, never print, paste or save their contents): %s\n", strings.Join(files, ", "))
@@ -429,11 +432,51 @@ func (r *Renderer) gateText(ctx context.Context, x *run) (string, error) {
 	if err := r.Pool.QueryRow(ctx, `SELECT coalesce((SELECT evidence->>'kind' FROM ao.projects WHERE id=(SELECT project_id FROM ao.cards WHERE id=$1)),'')`, x.CardID).Scan(&kind); err != nil {
 		return "", err
 	}
-	awaits, err := r.awaits(ctx, x, g)
+	left, err := r.leftOutText(ctx, x, g)
 	if err != nil {
 		return "", err
 	}
-	return evidence.Brief(g.GatesJudging(x.Node), x.Node, kind) + proposalText(g, x.Node, awaits), nil
+	return evidence.Brief(g.GatesJudging(x.Node), x.Node, kind) + proposalText(g, x.Node) + left, nil
+}
+
+// leftOutText tells a judging step which steps this card runs without and why (PAR-56): it alone can say that the change needs one of them after all.
+func (r *Renderer) leftOutText(ctx context.Context, x *run, g *graph.Graph) (string, error) {
+	words := g.VerdictsAfter(x.Node)
+	if words == nil {
+		return "", nil
+	}
+	var raw, choice []byte
+	err := r.Pool.QueryRow(ctx, `SELECT w.graph, c.step_choice FROM ao.cards c, ao.workflow_versions w WHERE c.id=$1 AND w.id=$2 AND c.step_choice IS NOT NULL`, x.CardID, *x.WFV).Scan(&raw, &choice)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	full, err := graph.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	ch := graph.ParseChoice(choice)
+	off := full.LeftOut(ch)
+	if len(off) == 0 {
+		return "", nil
+	}
+	b := strings.Builder{}
+	fmt.Fprintf(&b, "# Steps this card runs without\n\nWhy: %s\n", ch.Reason)
+	for _, id := range off {
+		n := full.Node(id)
+		fmt.Fprintf(&b, "- %s (%s)", n.Cfg.Name, n.Cfg.Agent)
+		if w := n.Cfg.NeededWhen; w != "" {
+			fmt.Fprintf(&b, ": needed when %q; answered: %s", w, ch.Answers[id])
+		}
+		b.WriteString("\n")
+	}
+	if slices.Contains(words, "escalate") {
+		b.WriteString("If this change needs one of them, escalate and name the step.\n\n")
+	} else {
+		b.WriteString("If this change needs one of them, do not pass it silently: say so in your result and name the step.\n\n")
+	}
+	return b.String(), nil
 }
 
 // recallText is what the starting brief says about memory (D17): the recall the product made for the card at the start, as this run's own agent, in the shape of `hms recall -format=context`. It is

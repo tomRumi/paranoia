@@ -107,6 +107,9 @@ func TestTheRoutesOfASession(t *testing.T) {
 	if code, page := submit(t, own, base, path+"/end", nil); code != 200 || !strings.Contains(page, `id="ended"`) || !strings.Contains(page, "by boss") || !strings.Contains(page, `id="archived" open`) {
 		t.Errorf("end: %d %s", code, page)
 	}
+	if code, _ := submit(t, own, base, "/settings/deputy/source", url.Values{"project": {"demo"}}); code != 404 {
+		t.Errorf("the save address of the retired source setting: %d", code)
+	}
 	// deleting the open session leads to the agent's empty chat
 	own.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	req, _ := http.NewRequest("POST", base+path+"/delete", strings.NewReader("on="+strconv.FormatInt(id, 10)))

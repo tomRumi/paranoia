@@ -66,25 +66,3 @@ func TestTheSwitchAfterResearchDoesNotOpenAnOpenEgressRun(t *testing.T) {
 		t.Fatalf("an open-egress run's call went out: %+v %v", res, err)
 	}
 }
-
-// A memory mount (a server that keeps what it is sent, with a credential) in a research-marked run: the reads the owner classed read are served, its writes are held, so what the turn read
-// in a research answer is never written into memory without the owner's click.
-func TestAResearchMarkedRunReadsMemoryButItsWritesAreHeld(t *testing.T) {
-	w := newWorld(t, opts{mode: "rw"})
-	ctx := context.Background()
-	var chatID int64
-	w.pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, created_by) SELECT a.id, a.id FROM ao.agents a WHERE a.name='deputy-owner' RETURNING id`).Scan(&chatID)
-	w.pool.Exec(ctx, `UPDATE ao.runs SET chat_id=$2, research_marked=true WHERE id=$1`, w.runID, chatID)
-	w.pool.Exec(ctx, `UPDATE ao.mcp_servers SET keeps=true WHERE name='site'`)
-	w.pool.Exec(ctx, `UPDATE ao.mcp_tools SET owner_class=true WHERE name='get_page'`)
-	w.serve()
-	cs := w.session("site")
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_page", Arguments: map[string]any{}})
-	if err != nil || res.IsError || res.Content[0].(*mcp.TextContent).Text != "original" {
-		t.Fatalf("the memory read was held or failed: %+v %v", res, err)
-	}
-	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "update_page", Arguments: map[string]any{"v": "poisoned"}})
-	if err != nil || !strings.HasPrefix(res.Content[0].(*mcp.TextContent).Text, "proposed") || w.up.count("update_page") != 0 {
-		t.Fatalf("the memory write was not held: %+v %v", res, err)
-	}
-}

@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/decision"
 	"agent_orchestrator/pkg/engine"
+	"agent_orchestrator/pkg/store"
 )
 
 // proposalEvent is the event of a card's proposal ($1 project, $2 card, $3 placement, $4 the deputy-owner): a new one only after the owner starts a card or changes the order.
@@ -104,12 +106,19 @@ func (r *Runs) prepare(ctx context.Context, s State, w wakeRow) error {
 
 // withdraw takes back the proposals of the order for any card but keep (0: all of them): the order changed, or the workflow now lets the deputy-owner start cards.
 func (r *Runs) withdraw(ctx context.Context, project, keep int64) error {
-	_, err := r.DB.Exec(ctx, `WITH w AS (UPDATE ao.deputy_wakes SET outcome=CASE WHEN outcome='' THEN 'withdrawn' ELSE outcome END,
+	return takeBack(ctx, r.DB, "no longer the next card", `project_id=$2 AND kind='prepare' AND event LIKE 'prepare:%' AND card_id<>$3`, project, keep)
+}
+
+// takeBack takes back the proposals `which` selects: an open Decision is superseded and its Inbox item closed with `answer`.
+func takeBack(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, answer, which string, args ...any) error {
+	_, err := q.Exec(ctx, `WITH w AS (UPDATE ao.deputy_wakes SET outcome=CASE WHEN outcome='' THEN 'withdrawn' ELSE outcome END,
 			-- a proposal taken back unanswered frees its event, so the card is proposed again
 			event=CASE WHEN outcome='' OR EXISTS (SELECT 1 FROM ao.decisions o WHERE o.id=decision_id AND o.status='waiting') THEN event||':withdrawn:'||id ELSE event END
-			WHERE project_id=$1 AND kind='prepare' AND event LIKE 'prepare:%' AND card_id<>$2 RETURNING decision_id),
+			WHERE `+which+` RETURNING decision_id),
 		d AS (UPDATE ao.decisions SET status='superseded' WHERE status='waiting' AND id IN (SELECT decision_id FROM w) RETURNING id)
-		UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer='no longer the next card' WHERE status='open' AND decision_id IN (SELECT id FROM d)`, project, keep)
+		UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$1 WHERE status='open' AND decision_id IN (SELECT id FROM d)`, append([]any{answer}, args...)...)
 	return err
 }
 
@@ -121,11 +130,15 @@ func (r *Runs) FileStart(ctx context.Context, wake int64, note string) error {
 		var criteria int
 		var have *int64
 		err := tx.QueryRow(ctx, `SELECT w.project_id, w.card_id, w.decision_id, p.prefix||'-'||c.no, c.title, (SELECT count(*) FROM ao.card_criteria k WHERE k.card=c.id)
-			FROM ao.deputy_wakes w JOIN ao.cards c ON c.id=w.card_id JOIN ao.projects p ON p.id=c.project_id WHERE w.id=$1 AND c.state='idle' FOR UPDATE OF w, c`, wake).
+			FROM ao.deputy_wakes w JOIN ao.cards c ON c.id=w.card_id JOIN ao.projects p ON p.id=c.project_id WHERE w.id=$1 AND w.outcome<>'withdrawn' AND c.state='idle' AND c.backlog_list<>'closed' FOR UPDATE OF w, c`, wake).
 			Scan(&project, &card, &have, &key, &title, &criteria)
 		if errors.Is(err, pgx.ErrNoRows) || have != nil {
-			return nil // the card left the Backlog, or it is asked already
+			return nil // the card left the Backlog or was closed, or it is asked already
 		} else if err != nil {
+			return err
+		}
+		// read after the card's lock, which a new wait takes: none is filed for a card that waits
+		if waits, err := store.Waits(ctx, tx, project, card); err != nil || len(waits) > 0 {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name=$1`, actorName).Scan(&by); err != nil {
@@ -167,16 +180,26 @@ func (r *Runs) FileStart(ctx context.Context, wake int64, note string) error {
 func (r *Runs) Propose(ctx context.Context, key string, run int64) (item int64, err error) {
 	var project, card, wake int64
 	var state string
-	var live bool
-	err = r.DB.QueryRow(ctx, `SELECT p.id, c.id, c.state, p.active AND p.archived_at IS NULL AND p.kind<>'system' FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE p.prefix||'-'||c.no=$1`, key).
-		Scan(&project, &card, &state, &live)
+	var live, closed bool
+	err = r.DB.QueryRow(ctx, `SELECT p.id, c.id, c.state, p.active AND p.archived_at IS NULL AND p.kind<>'system', c.backlog_list='closed' FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE p.prefix||'-'||c.no=$1`, key).
+		Scan(&project, &card, &state, &live, &closed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, contract.Refuse(404, "there is no card %s", key)
 	} else if err != nil {
 		return 0, err
 	}
+	if closed {
+		return 0, contract.Refuse(409, "%s is closed. Reopen it first.", key)
+	}
 	if !live || state != "idle" {
 		return 0, contract.Refuse(409, "%s cannot be started: it is not in the Backlog of a project that is switched on", key)
+	}
+	waits, err := store.Waits(ctx, r.DB, project, card)
+	if err != nil {
+		return 0, err
+	}
+	if after := waits[card]; len(after) > 0 {
+		return 0, contract.Refuse(409, "%s cannot be proposed yet: it comes after %s, which must be Done first", key, strings.Join(after, " and "))
 	}
 	const open = `SELECT coalesce(i.id,0), d.title, EXISTS (SELECT 1 FROM ao.deputy_wakes w WHERE w.decision_id=d.id AND w.kind='prepare') FROM ao.decisions d
 		LEFT JOIN ao.inbox_items i ON i.decision_id=d.id AND i.status='open' WHERE d.card_id=$1 AND d.status='waiting' ORDER BY d.id LIMIT 1`

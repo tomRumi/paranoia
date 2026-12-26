@@ -40,6 +40,9 @@ func TestAnAgentTakesATypedModelAndLatestOfAFamily(t *testing.T) {
 	if _, page = s.get(boss, "/agents/engineer/config"); !strings.Contains(page, `value="latest:opus" selected`) {
 		t.Fatalf("the form does not show the saved setting:\n%s", page)
 	}
+	if _, page = s.get(boss, "/agents/engineer/config/models?provider=anthropic-max&model=latest:titan"); strings.Contains(page, "latest:titan") {
+		t.Fatalf("a Latest picked on another provider is carried over to one with no such model:\n%s", page)
+	}
 	if _, page = s.get(boss, "/agents"); !strings.Contains(page, "claude-opus-5-10 (Latest Opus)") {
 		t.Fatalf("the agent list:\n%s", page)
 	}

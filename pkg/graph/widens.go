@@ -23,6 +23,7 @@ func Widens(g, next *Graph, role string) []string {
 			out = append(out, fmt.Sprintf("the %s may move a card from %s to %s", role, title(m[0]), title(m[1])))
 		}
 	}
+	out = append(out, widensPerCard(g, next)...)
 	for _, n := range g.Nodes {
 		if n.Type != Gate || n.Cfg.Gate != "owner" {
 			continue
@@ -103,4 +104,25 @@ func (g *Graph) openWithout(gate string) map[string]bool {
 		walk(t.ID)
 	}
 	return open
+}
+
+// widensPerCard: what next newly lets the card's triage leave out, or decide on other words.
+func widensPerCard(g, next *Graph) []string {
+	var out []string
+	for i := range next.Nodes {
+		n := &next.Nodes[i]
+		old := g.Node(n.ID)
+		if old == nil || old.Type != n.Type {
+			old = &Node{}
+		}
+		switch {
+		case n.Type == Agent && n.Cfg.Runs == PerCard && old.Cfg.Runs != PerCard:
+			out = append(out, fmt.Sprintf("the step %q may be left out per card", stepName(n)))
+		case n.Type == Agent && n.Cfg.Runs == PerCard && old.Cfg.NeededWhen != "" && old.Cfg.NeededWhen != n.Cfg.NeededWhen:
+			out = append(out, fmt.Sprintf("your words on when %q is needed are changed or removed", stepName(n)))
+		case n.Type == Gate && n.Cfg.GoesWithStep && !old.Cfg.GoesWithStep:
+			out = append(out, fmt.Sprintf("your gate %q is passed over when the step before it is left out", stepName(n)))
+		}
+	}
+	return out
 }

@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -326,8 +327,8 @@ func TestVerdictsAfterIsWhatTheGraphAcceptsAtAStep(t *testing.T) {
 	for id, want := range map[string]string{
 		"n20": "pass,fail", // the Live check: the next node reads the verdict, and its values are the vocabulary
 		"n13": "pass,bug",
-		"n8":  "", // leads to another agent: no condition, the role's own rules apply
-		"n10": "", // leads to a gate
+		"n8":  "",                           // leads to another agent: no condition, the role's own rules apply
+		"n10": "approve,send_back,escalate", // a gate reads it
 		"n3":  "",
 	} {
 		if got := strings.Join(g.VerdictsAfter(id), ","); got != want {
@@ -369,5 +370,45 @@ func TestEnvBelongsToTheProjectNotTheNode(t *testing.T) {
 	p.HasEnv = false
 	if errs := Bind(full, p); !strings.Contains(strings.Join(errs, "\n"), "no environment") {
 		t.Errorf("project without an env must be refused: %v", errs)
+	}
+}
+
+// An agent's gate reads approve, send_back and escalate: that is the step's vocabulary on every seeded graph, and nowhere else.
+func TestAStepAnAgentsGateReadsTakesTheGateWords(t *testing.T) {
+	for name, want := range map[string]string{"software.json": "n10,n7", "software-full.json": "n10,n7", "recurring-ops.json": "n6", "check.json": "", "skeleton.json": "", "deputy-job.json": ""} {
+		g := parse(t, name)
+		var got []string
+		for _, n := range g.Nodes {
+			if g.ReadByGate(n.ID) {
+				got = append(got, n.ID)
+				if w := g.VerdictsAfter(n.ID); !slices.Equal(w, GateWords) {
+					t.Errorf("%s %s: words %v", name, n.ID, w)
+				}
+			}
+		}
+		slices.Sort(got)
+		if s := strings.Join(got, ","); s != want {
+			t.Errorf("%s: steps read by an agent's gate %q, want %q", name, s, want)
+		}
+	}
+}
+
+// A step judges a proposal only while a gate that asks for a diff is still ahead: an agent gate without one placed after the Build gate judges a change that was made, so its grades are taken.
+func TestAGateWithoutADiffAfterTheBuildGateIsNoProposalGate(t *testing.T) {
+	g := mutate(t, "software.json", func(m map[string]any) {
+		cfg := map[string]any{"name": "Second look", "gate": "agent", "approver": "reviewer"}
+		m["nodes"] = append(m["nodes"].([]any), map[string]any{"id": "n30", "type": "gate", "x": 0, "y": 0, "cfg": cfg})
+		for _, e := range m["edges"].([]any) {
+			if e := e.(map[string]any); e["from"] == "n11" && e["kind"] == "next" {
+				e["to"] = "n30"
+			}
+		}
+		m["edges"] = append(m["edges"].([]any), map[string]any{"from": "n30", "to": "n12", "kind": "next"})
+	})
+	if _, ok := g.ProposalGate("n30"); ok {
+		t.Error("a gate after the Build gate was taken for a proposal gate")
+	}
+	if approver, ok := g.ProposalGate("n7"); !ok || !approver {
+		t.Error("Approve proposal is no longer a proposal gate")
 	}
 }

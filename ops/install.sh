@@ -7,10 +7,10 @@
 #   install.sh --uninstall-instance <name>               removes what --instance <name> made, and nothing else (refused without that instance's marker file)
 # Options:
 #   --port <base>        an instance's port block (app, +1 deputy tools, +2 OpenBao, +3 its cluster port, +4 hms, +5 ntfy, +6 Postgres, +7 the broker's webhook listener: ops/instance.sh PORT_OFFSETS); default the first free block of 8440..8490
-#   --restore <vps_config dir> <bao snapshot> <static seal key file>   a fresh install that then holds the saved config, vault and (with --wiki) memory: ao config import, raft snapshot restore
+#   --restore <owner-config dir> <bao snapshot> <static seal key file>   a fresh install that then holds the saved config, vault and (with --wiki) memory: ao config import, raft snapshot restore
 #   --bao-admin <dir>    with --restore: admin-role-id and admin-secret-id of the vault the snapshot is of (the snapshot brings its own logins; this is root's one into it)
 #   --seal-key-id <id>   the id the snapshot's vault knows its seal key by (default ao-static-1)
-#   --config <dir>       a vps_config directory to import without a restore
+#   --config <dir>       a owner-config directory to import without a restore
 #   --wiki <dir>         a checkout of the memory repository (hms memory/) to start a new memory home from
 #   --never-hosts <file> the never list (the hosts no run may ever reach), written to $ETC/never-hosts. Without it a new production install gets a file that says none was given,
 #                        a new instance a copy of the production one; a list that is there stays (the setting in AO is seeded from it at each deploy)
@@ -43,7 +43,7 @@ while [ $# -gt 0 ]; do
     --instance) N=${2:?--instance needs a name}; shift 2;;
     --uninstall-instance) UNINSTALL=${2:?--uninstall-instance needs a name}; shift 2;;
     --port) PORT=${2:?}; shift 2;;
-    --restore) RCFG=${2:?}; RSNAP=${3:?}; RKEY=${4:?--restore <vps_config dir> <bao snapshot> <static seal key file>}; shift 4;;
+    --restore) RCFG=${2:?}; RSNAP=${3:?}; RKEY=${4:?--restore <owner-config dir> <bao snapshot> <static seal key file>}; shift 4;;
     --bao-admin) RADM=${2:?}; shift 2;;
     --seal-key-id) export SEAL_KEY_ID=${2:?}; shift 2;;
     --config) CFG=${2:?}; shift 2;;
@@ -65,7 +65,7 @@ done
 if [ -n "$UNINSTALL" ]; then
   export AO_INST=$UNINSTALL; . "$R/ops/instance.sh"
   [ -n "$N" ] && [ -f "$MARKER" ] && grep -qx "AO_INSTANCE_OF=$N" "$MARKER" || { echo "uninstall: $ETC/instance.env does not mark '$UNINSTALL' as an instance install; nothing removed"; exit 1; }
-  for u in $U_APP $U_BRK $U_HMS $U_NTFY $U_BAO; do systemctl disable --now $u.service >/dev/null 2>&1 || true; rm -f /etc/systemd/system/$u.service; done
+  for u in $U_APP $U_BRK $U_HMS $U_NTFY $U_BAO paranoia-settle-$N; do systemctl disable --now $u.service >/dev/null 2>&1 || true; rm -f /etc/systemd/system/$u.service; done
   for u in $APP_U $BRK_U $HMS_U $NTFY_U $EXP_U; do
     id "$u" >/dev/null 2>&1 || continue
     loginctl disable-linger "$u" 2>/dev/null || true; loginctl terminate-user "$u" 2>/dev/null || true; pkill -KILL -u "$u" 2>/dev/null || true; sleep 1
@@ -73,6 +73,7 @@ if [ -n "$UNINSTALL" ]; then
   done
   pg_lsclusters -h | awk -v c="$PG_CLUSTER" '$2==c' | grep -q . && pg_dropcluster --stop "$POSTGRES_MAJOR" "$PG_CLUSTER" && echo "uninstall: Postgres cluster $PG_CLUSTER removed"
   for p in "$CRED" /srv/ao_$N /etc/ao_$N /root/ao_$N; do case $p in *ao_$N*) rm -rf "$p";; *) echo "uninstall: $p is not an instance path; left";; esac; done
+  case $LIVE in */paranoia-live/$N) rm -rf "$LIVE";; esac   # its versions (ops/versions.sh)
   systemctl daemon-reload; echo "RESULT uninstalled=$N"; exit 0
 fi
 
@@ -93,11 +94,17 @@ if [ -z "$N" ] && [ "$WANT_PROFILE" = devbox ]; then
   [ -n "$CI_KEY" ] || { echo "usage: install.sh [--profile product] [options] | install.sh --profile devbox <public key of the CI user> [options] | install.sh --instance <name> [options] | install.sh --uninstall-instance <name>"; exit 2; }
   printf '%s\n' "$CI_KEY" | ssh-keygen -l -f - >/dev/null 2>&1 && [ "$(printf '%s\n' "$CI_KEY" | wc -l)" = 1 ] || { echo "install: the argument is not one public key line"; exit 1; }
 else [ -z "$CI_KEY" ] || { echo "install: only the devbox profile has a CI user (--profile devbox); no key is taken"; exit 2; }; fi
+# the memory service this run will have connected (the recorded or given choice; --wiki brings it): the release must carry it, asked before anything is recorded or changed
+mem=${MEMORY_SET:-$MEMORY}; [ -z "$WIKI" ] || [ -n "$MEMORY_SET" ] || mem=yes; [ -z "$N" ] || mem=yes
+memory_release_or_refuse "$R" "$mem" install || exit 3
 # what the owner reads (journey 1.1): the whole output goes to a log, and the console gets it through ops/install-console.sh: one URL, the first-run link (access_url), not the
 # address of every service the steps start. The log keeps every line as it was said, except the vault keys' block (ops/install-keys.sh), which goes to the terminal only.
 LOG=/var/log/paranoia-install${N:+-$N}.log; { : >> "$LOG" && chmod 0600 "$LOG"; } 2>/dev/null || LOG=/dev/null
 exec 3>&1   # the terminal this install was started on: the vault keys' block goes to it and never through the tee into the log (below)
+# Ctrl-C, a closed terminal or a TERM reaches every process of this install: the ones that carry the output stay until their writers close, so the last words still get through
+trap '' INT TERM HUP PIPE   # inherited by the two that are started here
 exec > >(tee -a "$LOG" | bash "$R/ops/install-console.sh") 2>&1
+trap - INT TERM HUP PIPE
 echo "RESULT install_log=$LOG (every line of this install, with the addresses of the services it started)"
 T0=$(date +%s); phase() { echo "install: [$(date -u +%T) +$(($(date +%s) - T0))s] $*"; }   # the log's clock: one line per phase
 compgen -G '/etc/ao_*/app.env' >/dev/null || BOX=yes   # a fresh box (the box step's default, below): no install on it has an app.env yet, which every deploy writes
@@ -133,7 +140,9 @@ if [ -z "$N" ]; then
   OLLAMA=${OLLAMA_SET:-$OLLAMA} FORGEJO=${FORGEJO_SET:-$FORGEJO} MEMORY=${MEMORY_SET:-$MEMORY}
   [ -z "$WIKI" ] || [ -n "$MEMORY_SET" ] || MEMORY=yes   # a restore that brings memory notes (--wiki) attaches the memory service
   [ -z "$WIKI" ] || [ "$MEMORY" = yes ] || { echo "install: --wiki restores memory notes, and --memory no keeps the memory service out: give one of them"; exit 2; }
-  for kv in AO_OLLAMA=$OLLAMA AO_FORGEJO=$FORGEJO AO_MEMORY=$MEMORY; do o=$(rec_of ${kv%%=*}); [ "$o" = "${kv#*=}" ] || { [ -z "$o" ] || BOX=yes; record ${kv%%=*} ${kv#*=}; echo "install: ${kv} recorded in $MARKER"; }; done
+  # an upgrade that attaches the memory service tries it: ops/deploy.sh records it once the new version is healthy
+  [ "$MEMORY" != yes ] || [ "$(rec_of AO_MEMORY)" = yes ] || [ "$PROFILE" != product ] || ! deployed || [ "$(head -c 40 $APP_HOME/REVISION)" = "$(cat "$R/REVISION")" ] || export PARANOIA_MEMORY=yes
+  for kv in AO_OLLAMA=$OLLAMA AO_FORGEJO=$FORGEJO ${PARANOIA_MEMORY:-AO_MEMORY=$MEMORY}; do [[ $kv == *=* ]] || continue; o=$(rec_of ${kv%%=*}); [ "$o" = "${kv#*=}" ] || { [ -z "$o" ] || BOX=yes; record ${kv%%=*} ${kv#*=}; echo "install: ${kv} recorded in $MARKER"; }; done
   . "$R/ops/instance.sh"; [ -z "$SERVE_PORT" ] || SERVE_PORT=${SERVE_SET:-$SERVE_PORT}
   echo "RESULT profile=$PROFILE ollama=$OLLAMA forgejo=$FORGEJO memory=$MEMORY"
 fi
@@ -146,13 +155,42 @@ if [ -n "$RCFG" ]; then
   [ -n "$RADM" ] || { echo "install: --restore needs --bao-admin <dir>: the restored vault answers only its own logins"; exit 1; }
 fi
 
+# ---------- an upgrade by hand replaces parts of the release before ops/deploy.sh runs: its ending is told like a deploy's (ops/outcome.sh) ----------
+UPG= APPDONE= dout=
+prev=$(head -c 40 $STATE/deployed.$APP_U 2>/dev/null || head -c 40 $APP_HOME/REVISION 2>/dev/null || true)
+step() { [ -z "$UPG" ] || { STEP=$1; [ "${2:-}" = check ] || CHANGED=1; }; }   # what is being done; "check": it changes nothing
+part() { [ -z "$UPG" ] || { step "updating the $1"; REPLACED="${REPLACED:+$REPLACED, }$1"; }; }   # said before the step: one that stops half way has changed it
+on_exit() {
+  local rc=$?; set +e; trap - EXIT; trap '' TERM INT HUP PIPE   # a second Ctrl-C, or a reader of the output that is gone, does not stop the status from being written
+  # a deploy that was killed left its mark (ops/versions.sh): the previous version is put back from here, and that run says how it ended
+  local settled=
+  if [ -n "$dout" ] && [ -f "$LIVE/mark" ]; then settled=1; PARANOIA_DEPLOY_REPLACED=${REPLACED:-} bash "$R/ops/settle.sh" full; fi
+  # a deploy that wrote how it ended has told it, unless a step after it stopped
+  if [ -n "$UPG" ] && [ -z "$settled" ] && [ "$rc" != 0 ] && { [ -n "$APPDONE" ] || [ -z "$dout" ] || [ ! -s "$dout.outcome" ]; }; then
+    if [ -n "$APPDONE" ]; then NOTES=" ops/install.sh stopped while $STEP (exit $rc): run it again once the cause is fixed."; outcome_end 4
+    else
+      # deploy.sh was started, did not refuse (3) and left no words (killed, or they could not be written): what it changed is known only to it, so nothing is claimed
+      [ -z "$dout" ] || [ "$rc" = 3 ] || { STEP="running ops/deploy.sh"; DONE_WORDS="ops/deploy.sh left no words about how it ended: the programs may already be this release's and the database may be migrated (docs/install.md, section 5)."; }
+      outcome_end "$rc"; rc=$END_RC; fi
+  fi
+  [ -z "$dout" ] || rm -f "$dout" "$dout.outcome"
+  exit "$rc"
+}
+trap on_exit EXIT; trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+if deployed && [ "$prev" != "$(cat "$R/REVISION")" ]; then . "$R/ops/outcome.sh"; UPG=1 rev=$(cat "$R/REVISION") prevrev=$prev; fi
+# VERSIONED: this run's deploy switches the whole version (ops/versions.sh), so what belongs to the version is left to it: a part put in place here would not go back with it
+VERSIONED=; [ -z "$UPG" ] || [ "$PROFILE" != product ] || VERSIONED=1
+
 # ---------- the box (ops/box.sh): run first with --box, the default on a fresh box (above); else only checked, so an instance never changes it ----------
 phase box
+step "checking the box" check
+[ -z "$BOX" ] || part "box setup"
 ACCESS=$ACCESS TS_KEY=$TS_KEY BOX_CHECK=$([ -n "$BOX" ] || echo 1) bash "$R/ops/box.sh"
 [ "$ACCESS" = local ] || TS_HOST=$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')
 
 # ---------- users: linger on (rootless podman and user units need no login); subordinate ids from the table's start, else useradd's from /etc/login.defs, never overlapping ----------
 phase users
+step "preparing users and directories"
 [ -d "${APP_HOME%/*}" ] || install -d -o root -g root -m 0755 "${APP_HOME%/*}"   # an instance's /srv/ao_<name>
 mkuser() { # name home [subuid start]
   id "$1" >/dev/null 2>&1 || useradd -m -d "$2" -s "$USER_SHELL" ${3:+-K SUB_UID_MIN=$3 -K SUB_UID_MAX=$(($3+65535)) -K SUB_GID_MIN=$3 -K SUB_GID_MAX=$(($3+65535))} "$1"
@@ -186,6 +224,7 @@ if [ -n "$CI_USER" ]; then
   # Go: one copy, root's (ops/build.sh installs it at the pin with the release). The CI user runs it and cannot change it; there is no Go of its own for root to run.
   echo "RESULT ci_go=$(cd / && sudo -u ao_ci /usr/local/lib/paranoia/go/bin/go version 2>&1)"
   # the CI user units of ao_ci (ops/install-ci-units.sh; ops/deploy.sh runs the same step)
+  part "CI units"
   bash "$R/ops/install-ci-units.sh"
 fi
 
@@ -202,6 +241,7 @@ fi
 
 # ---------- Postgres: the box's main cluster (production), or a cluster of the install's own (an instance: its roles cannot reach another install's database) ----------
 phase postgres
+step "preparing the database"
 if [ "$PG_CLUSTER" != main ]; then
   pg_lsclusters -h | awk -v c="$PG_CLUSTER" '$2==c' | grep -q . || { pg_createcluster "$POSTGRES_MAJOR" "$PG_CLUSTER" -p "$PG_PORT" >/dev/null; echo "install: Postgres cluster $POSTGRES_MAJOR/$PG_CLUSTER on port $PG_PORT"; }
   # peer login with a map: only this install's users, as the roles the migrations grant to
@@ -223,31 +263,34 @@ pgsu "GRANT CONNECT ON DATABASE $DB TO ao_app, ao_broker"
   || pgsu 'GRANT ao_owner TO ao_app WITH INHERIT FALSE, SET TRUE'
 
 # the watchdog (backlog I1.1): a user timer of ao_app, production only (ops/install-watchdog.sh; ops/deploy.sh runs the same step)
-bash "$R/ops/install-watchdog.sh"
+[ -n "$VERSIONED" ] || { part "watchdog"; bash "$R/ops/install-watchdog.sh"; }
 # the nightly backup (ops/nightly-backup.sh): a root timer, production only (ops/install-backup.sh; ops/deploy.sh runs the same step)
-bash "$R/ops/install-backup.sh"
+[ -n "$VERSIONED" ] || { part "nightly backup"; bash "$R/ops/install-backup.sh"; }
 # the box check (ops/box-check.sh): a root timer at boot and hourly, production only (ops/install-boxcheck.sh; ops/deploy.sh runs the same step)
-bash "$R/ops/install-boxcheck.sh"
+[ -n "$VERSIONED" ] || { part "box check"; bash "$R/ops/install-boxcheck.sh"; }
 echo "RESULT ao_app_journal=$(id -nG $APP_U | tr ' ' '\n' | grep -qx systemd-journal && echo yes || echo no)"
 
 # ---------- OpenBao: its own vault (bootstrap: made, or restored from a snapshot), then the layout AO needs ----------
 phase openbao
+if [ -n "$VERSIONED" ]; then step "checking the vault" check; else part "vault layout"; fi
 BAO_RESTORE_SNAPSHOT=$RSNAP BAO_RESTORE_KEY=$RKEY BAO_RESTORE_ADMIN=$RADM bash "$R/ops/openbao/bootstrap.sh"
-bash "$R/ops/openbao/layout.sh" | sed 's/^/bao layout: /'
+[ -n "$VERSIONED" ] || bash "$R/ops/openbao/layout.sh" | sed 's/^/bao layout: /'
 
 # ---------- memory (hms) ----------
 phase memory
-if [ "$MEMORY" = yes ]; then HMS_WIKI=$WIKI bash "$R/ops/memory/install.sh"; else echo "RESULT memory=not connected (--memory yes, or later the Memory page's Connect)"; fi
+[ "$MEMORY" != yes ] || [ -n "$VERSIONED" ] || part "memory service"
+if [ -n "$VERSIONED" ]; then export HMS_WIKI=$WIKI; echo "RESULT memory=left to the deploy"
+elif [ "$MEMORY" = yes ]; then HMS_WIKI=$WIKI bash "$R/ops/memory/install.sh"; else echo "RESULT memory=not connected (--memory yes, or later the Memory page's Connect)"; fi
 
 # ---------- the egress proxy (squid) of the app's user: its files, its unit, and the running proxy serving them (ops/deploy.sh runs the same step) ----------
-bash "$R/ops/squid/refresh.sh" $APP_U $SQUID_PREFIX $INST_LABEL "$R"
+[ -n "$VERSIONED" ] || { part "egress proxy"; bash "$R/ops/squid/refresh.sh" $APP_U $SQUID_PREFIX $INST_LABEL "$R"; }
 echo "RESULT squid=$(asu $APP_U "systemctl --user is-active $SQUID_PREFIX-squid.service" 2>&1)"
 
 # ---------- ntfy: its own server, user and data; the broker's publish token goes into the vault ----------
 phase ntfy
 # its address (R41 b, ops/instance.sh ntfy_base) is ntfy's base-url and the ntfy_url written once into AO's settings (below)
 NTFY_BASE=$(ntfy_base)
-bash "$R/ops/install-ntfy.sh"   # the server, its binary and unit (ops/deploy.sh runs the same step)
+[ -n "$VERSIONED" ] || { part "notification server"; bash "$R/ops/install-ntfy.sh"; }   # the server, its binary and unit (ops/deploy.sh runs the same step)
 nt() { sudo -u $NTFY_U env NTFY_AUTH_FILE=$NTFY_DIR/auth.db "$ROOTBIN/ntfy" "$@"; }
 # The publish token is made with the publisher, once. A vault that already holds a token has an ntfy server already (the first box's runs elsewhere): its token is never replaced,
 # except by a restore, whose new ntfy is not the one the restored token was made for.
@@ -265,6 +308,7 @@ fi
 echo "RESULT ntfy=$(systemctl is-active $U_NTFY.service) port=$NTFY_PORT"
 
 # ---------- settings written ONCE into AO (R9): the import writes a setting only where no one has set it, so the owner's GUI value, or a restored one, stands ----------
+step "writing the first settings"
 install -d -m 0755 $ETC/bootstrap
 jq -n --arg n "$NTFY_BASE" --arg f "$FORGEJO_URL_SET" '{ntfy_url: $n, backup_max_age_hours: 26} + (if $f == "" then {} else {forgejo_url: $f} end)' > $ETC/bootstrap/settings.json.new
 put_new $ETC/bootstrap/settings.json 0644 || true
@@ -282,8 +326,9 @@ if deployed && [ -z "$imp" ] && [ $acc_changed = no ] && [ -z "$upgrade" ]; then
   echo "RESULT deploy=skipped (deployed at $(cat $APP_HOME/REVISION): ops/deploy.sh deploys a release; the settings above are for a fresh install only)"
 else
   [ -z "$upgrade" ] || echo "install: upgrade from $upgrade to $(cat "$R/REVISION"): ops/deploy.sh backs up first"
-  dout=$(mktemp); trap 'rm -f "$dout"' EXIT
-  AO_CONFIG_IMPORT=${imp:+$imp:}$ETC/bootstrap bash "$R/ops/deploy.sh" 2>&1 | tee "$dout"; [ "${PIPESTATUS[0]}" = 0 ] || exit 1
+  dout=$(mktemp); step "starting the deploy"
+  AO_CONFIG_IMPORT=${imp:+$imp:}$ETC/bootstrap PARANOIA_DEPLOY_REPLACED=${REPLACED:-} PARANOIA_DEPLOY_OUTCOME=$dout.outcome bash "$R/ops/deploy.sh" 2>&1 | (trap '' INT TERM HUP PIPE; exec tee "$dout") || exit $?   # pipefail: the deploy's own exit (3 nothing changed)
+  APPDONE=1
   [ -z "$imp" ] || date -u +%FT%TZ > $ETC/imported
   echo "RESULT deploy=done"
   if [ -n "$upgrade" ]; then
@@ -292,6 +337,7 @@ else
     echo "RESULT rollback=bash /usr/local/lib/paranoia/$upgrade/ops/deploy.sh (the previous release, kept by ops/release-recv.sh; it reads this schema when every migration since was additive). Otherwise first restore ${dump:-the backup} (docs/install.md, Rollback)"
   fi
 fi
+step "setting up what follows the deploy (code host, export role, units, access)"
 # ---------- the bundled Forgejo as a code host (design v3 M3 §5.3): a product install with Forgejo gets the bot paranoia-bot, its token in the vault and the code host forgejo
 # registered and checked (ops/forgejo/bot.sh, idempotent). A dev box keeps its own accounts (ops/forgejo/accounts.sh); an instance shares its box's Forgejo and registers it by hand.
 if [ -z "$N" ] && [ "$PROFILE" = product ] && [ "${FORGEJO:-no}" = yes ]; then bash "$R/ops/forgejo/bot.sh" | sed 's/^forgejo-bot: /install: /'

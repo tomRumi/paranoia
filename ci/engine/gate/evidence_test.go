@@ -98,22 +98,22 @@ func TestAReviewerThatReadsWhenAskedPassesTheGate(t *testing.T) {
 	}
 }
 
-// The reviewer's own entry of the build gate (the artifact it produced when it ran the checks) must come from the check run the gate consumes. An artifact the implementer
-// produced in the same placement is not the reviewer's.
-func TestTheBuildGateWantsTheReviewersOwnArtifact(t *testing.T) {
+// The reviewer's own entry of the build gate (the check Paranoia ran for it) must come from the check run the gate consumes. A check the implementer's run had run in the
+// same placement is not the reviewer's.
+func TestTheBuildGateWantsTheReviewersOwnCheck(t *testing.T) {
 	w := NewWorld(t, Options{})
 	w.CheckEvery = true
-	id := w.NewCard("borrowed artifact")
+	id := w.NewCard("borrowed check")
 	w.WalkTo(id, "n8", "running")
-	w.GiveEvidence(id, EvArtifact)   // produced by the implementer's run, not by the reviewer
-	w.GiveEvidence(id, EvScreenshot) // a screenshot is a stored file, so the one who takes it has produced an artifact (evidence.Typed): the implementer's, here, so the reviewer's run holds none
+	w.GiveEvidence(id, EvStep) // produced by the implementer's run, not by the reviewer
+	w.GiveEvidence(id, EvScreenshot)
 	w.Finish(id, fakes.Exit{Result: PassResult("pass")})
 	w.WalkTo(id, "n10", "running")
 	w.GiveEvidence(id, EvDiff) // the reviewer's run produces only the diff
 	w.Finish(id, fakes.Exit{Result: PassResult("approve")})
 	w.Settle()
 	if v := w.View(id); v.Node != "n8" || v.State != "running" {
-		t.Fatalf("the reviewer's check run has no artifact of its own: the gate must send the work back to Implement, not pass it: %s", v)
+		t.Fatalf("the reviewer's check run has no check of its own: the gate must send the work back to Implement, not pass it: %s", v)
 	}
 	if n := w.Int(`SELECT count(*) FROM ao.decisions WHERE card_id=$1 AND gate_node_id='n11' AND chosen='approve'`, id); n != 0 {
 		t.Fatalf("%d approvals of the build gate on borrowed evidence", n)
@@ -220,7 +220,7 @@ func TestAnApprovalFromTheAgentThatDidTheWorkIsRefused(t *testing.T) {
 	w.WalkTo(id, "n10", "running")
 	// the rw run of the implementer is, in the data, the reviewer's own
 	w.X(`UPDATE ao.runs SET agent_id=(SELECT id FROM ao.agents WHERE name='reviewer') WHERE card_id=$1 AND node_id='n8'`, id)
-	for _, it := range []string{EvScreenshot, EvDiff, EvArtifact} {
+	for _, it := range []string{EvScreenshot, EvDiff, EvStep} {
 		w.GiveEvidence(id, it)
 	}
 	w.Finish(id, fakes.Exit{Result: PassResult("approve")})

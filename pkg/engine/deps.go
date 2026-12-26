@@ -75,8 +75,9 @@ type Deps struct {
 	Branches  Branches  // may be nil: no project keeps its work in git, so there is no CI to wait for before a review
 	Evidence  Evidence
 	Notify    Notify
-	Redact    store.Redactor // may be nil (an instance without a broker): takes the run's own secrets out of what the harness says it received
-	Ready     Readiness      // may be nil: no readiness check (the slice-1 runner has no broker, no provider and no proxy to prove)
+	Redact    store.Redactor      // may be nil (an instance without a broker): takes the run's own secrets out of what the harness says it received
+	Mask      func([]byte) []byte // masks secret shapes in an agent's text before it is quoted; nil: nothing is quoted
+	Ready     Readiness           // may be nil: no readiness check (the slice-1 runner has no broker, no provider and no proxy to prove)
 	// Sweep is the app's cleanup (owner rule 2026-11-23: a card is Done only when what it made is gone; cmd/ao cleaner). card is "" for everything (every SweepEvery) or the uid of a card that
 	// has just reached Done. May be nil: nothing is swept.
 	Sweep func(ctx context.Context, card string)

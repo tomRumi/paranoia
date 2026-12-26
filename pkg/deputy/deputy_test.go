@@ -441,6 +441,34 @@ func TestAFilesPassRestsOnTheRunsOwnReading(t *testing.T) {
 	}
 }
 
+// PAR-41: list_cards leaves closed cards out unless asked, and get_card says why a card is closed.
+func TestTheToolsSayWhatIsClosed(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	cards := &store.Cards{DB: f.pool, Files: t.TempDir()}
+	key, err := cards.CreateCard(ctx, store.NewCard{Project: "demo", Title: "not wanted", By: contract.ActorID(f.owner())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cards.Close(ctx, key, "unwanted", "", "asked twice", contract.ActorID(f.owner()), "owner"); err != nil {
+		t.Fatal(err)
+	}
+	chatID, _, err := f.checks.R.Insert(ctx, chat.Turn{Kind: "chat", RunKey: "chat:1:m1", Agent: deputy.Agent, Mode: "rw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]int{`{"project":"demo"}`: 0, `{"project":"demo","closed":true}`: 1} {
+		list, err := f.tools.Call(ctx, chatID, "list_cards", args)
+		if err != nil || strings.Count(compactJSON(list), `"Key":"`+key+`"`) != want {
+			t.Errorf("list_cards %s: %v %s", args, err, list)
+		}
+	}
+	card, err := f.tools.Call(ctx, chatID, "get_card", `{"card":"`+key+`"}`)
+	if err != nil || !strings.Contains(compactJSON(card), `"Closed":"no longer wanted, by `) || !strings.Contains(card, "asked twice") {
+		t.Errorf("get_card: %v %s", err, card)
+	}
+}
+
 // B1 fix2 item 3: the tools read the newest attempt: list_cards one row per card, get_card the latest attempt's verdict.
 func TestTheToolsReadTheLatestAttempt(t *testing.T) {
 	ctx := context.Background()

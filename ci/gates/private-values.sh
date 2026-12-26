@@ -6,7 +6,7 @@
 #   - a tailnet name: <word>-<word>.ts.net or tail<hex>.ts.net (MagicDNS), unless it holds "example";
 #   - an address at a personal mail service (gmail, outlook, proton and the like);
 #   - a home directory other than the containers' /home/agent: /home/<user>, /Users/<user>;
-#   - a private name or address: a word (a run of [a-z0-9], lower-cased) or an IPv4 literal whose sha256 starts with a line of HASHES below (the box's public address too). The list holds hashes, not the names, so this public file does not
+#   - a private name or address: a word (a run of [a-z0-9], lower-cased), two of them joined by - or _, or an IPv4 literal whose sha256 starts with a line of HASHES below (the box's public address too). The list holds hashes, not the names, so this public file does not
 #     list what it keeps out (a short name can be guessed from its hash: this hides nothing secret, it only keeps the names out of plain sight). To add a name: bash ci/gates/private-values.sh --hash <word or address>, and paste the line it prints.
 # Shown able to fail: each rule must refuse a planted sample before the tree is read (samples are built at run time, so this file holds none).
 set -euo pipefail; cd "$(dirname "$0")/../.."
@@ -16,7 +16,9 @@ import hashlib, os, re, subprocess, sys
 HASHES = set('''
 b6a553d7f598f85d 6a4356cf87f691fe e66a3114f6a5ae39 ec05006f2f38f719 d7fbc18cce916cd9
 bf305920d6b05abd fb509b02fa6426db 53a78fd01663f292 64dfdb3f341ccb81 9790b8f4a5994bc8
-112d4599f392c7bc e4b831c0e62bba8b
+112d4599f392c7bc e4b831c0e62bba8b e1608f75c5d7813f 8e429e00afc945fc 8e49285de34ec22a
+b0e91ff3701a6071 c49dac59d12f7a99 481a35cf80310904 553fcecaba79c44b 8fbd985d2368c3a1
+f8f03d63ece00f54 c8025dc4534e0f87 9a89e46db1503caf
 '''.split())
 RULES = [
     ('tailnet address', re.compile(r'(?<![\d.])100\.(?!100\.)(6[5-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d])')),
@@ -30,17 +32,17 @@ def scan(name, text):
     for i, line in enumerate(text.splitlines(), 1):
         for what, rx in RULES:
             if rx.search(line): out.append(f'{name}:{i}: {what}')
-        for w in set(re.findall(r'[a-z0-9]+', line.lower())) | set(re.findall(r'(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])', line)):
+        for w in set(re.findall(r'[a-z0-9]+', line.lower())) | set(re.findall(r'(?<![a-z0-9])(?=([a-z0-9]+[-_][a-z0-9]+))', line.lower())) | set(re.findall(r'(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])', line)):
             if h(w) in HASHES: out.append(f'{name}:{i}: private name (hash {h(w)})')
     return out
 # shown able to fail: one sample per rule, and a hashed name (with its hash put in for the test)
-s = {'100.' + '95.1.2', 'box.' + 'red-blue.ts' + '.net', 'someone@' + 'gmail.com', '/ho' + 'me/someone/x', 'sample' + 'private'}
-HASHES.add(h('sample' + 'private'))
+s = {'100.' + '95.1.2', 'box.' + 'red-blue.ts' + '.net', 'someone@' + 'gmail.com', '/ho' + 'me/someone/x', 'sample' + 'private', 'x-pair' + '_private.y'}
+HASHES |= {h('sample' + 'private'), h('pair' + '_private')}
 for x in sorted(s):
     if not scan('sample', x): sys.exit(f'private-values: the sample {x!r} passed: a rule is broken')
 for x in ('100.64.0.1', '100.100.100.100', 'box.example-net.ts.net', 'bot@example.org', '/home/agent/x', '192.0.2.10'):
     if scan('sample', x): sys.exit(f'private-values: the allowed sample {x!r} was refused: a rule is too wide')
-HASHES.discard(h('sample' + 'private'))
+HASHES -= {h('sample' + 'private'), h('pair' + '_private')}
 try: files = subprocess.run(['git', 'ls-files', '-z'], capture_output=True, check=True).stdout.decode().split('\0')
 except Exception: files = [os.path.relpath(os.path.join(d, f)) for d, _, fs in os.walk('.') if '/.git' not in d + '/' for f in fs]
 bad = []

@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/graph"
 )
 
@@ -34,7 +34,7 @@ type check struct {
 	ServerNot      string `json:"server_not"` // a read of the target system: a call on a server other than this one AND on no server that keeps notes (the start recall and an agent's own notebook are reads too)
 	Class          string `json:"class"`
 	ArtifactOrStep bool   `json:"artifact_or_step"`
-	OrStep         bool   `json:"or_step"` // with server_not: an own look of the run (a command that ended ok, or a read under /work that ended ok: OwnLook) counts as the look too (ownLookFor)
+	OrStep         bool   `json:"or_step"` // with server_not: a command Paranoia ran for the run (Looked) counts as the look too (ownLookFor)
 }
 
 // Typed names the kinds whose file must be of a content type, and says in words what the kind is. The importer (pkg/agentfs) judges the BYTES of the file once, when it stores it, and stores no artifact for a file
@@ -58,7 +58,7 @@ func Asked(kind, projectKind string) bool {
 
 // ownLookFor is the gate's entry as THIS project is asked it (the evidence kind a project declares decides what a gate can ask, as Asked does for the screen). The reviewer's own look at the target is a read-class
 // call on a tool server that keeps no notes: a project that declares files (code with no screen) may have no such server to read, so its reviewer's own look is that read OR a command or a read it made on the
-// repository with its own tools (a tool step of its own). Every other entry, and every other kind of project, is asked as the gate is written.
+// repository that Paranoia ran for it (Looked). Every other entry, and every other kind of project, is asked as the gate is written.
 func ownLookFor(ev graph.Evidence, projectKind string) graph.Evidence {
 	if ev.Kind != ownKind || strings.ToLower(strings.TrimSpace(projectKind)) != "files" {
 		return ev
@@ -73,7 +73,7 @@ func ownLookFor(ev graph.Evidence, projectKind string) graph.Evidence {
 }
 
 // LabelFor is the gate entry's label as THIS project is asked it: the label the workflow wrote says what the entry asks of a project that has a target system (a read of a tool server); for a project that
-// declares files the gate asks the own look the way ownLookFor words it (a read of the repository or a command of its own, a tool server's read counts too), so the label says that, from the same
+// declares files the gate asks the own look the way ownLookFor words it (a command of its own that Paranoia ran, a tool server's read counts too), so the label says that, from the same
 // rule, never a read of a system the project has none of. Every other entry keeps its label.
 func LabelFor(ev graph.Evidence, projectKind string) string {
 	if strings.ToLower(strings.TrimSpace(projectKind)) != "files" {
@@ -96,14 +96,19 @@ func lookOf(ev graph.Evidence) (l look, ok bool) {
 	}
 	switch {
 	case ck.ServerNot != "" && ck.OrStep:
-		return look{"Reviewer looked at the change itself (read the repository or ran a command)", "your own look, in this run: read the repository or run a command with your tools (a read of a tool server counts too)", "own-check"}, true
+		return look{"Reviewer looked at the change itself (had Paranoia run a check, or read a tool server)", "your own look, in this run: " + runCheckHow + " (a read of a tool server counts too)", ownCheck}, true
 	case ck.ServerNot != "":
 		return look{"", fmt.Sprintf("your own look, in this run: call a %s tool of an MCP server other than %s (the notes server does not count)", ck.Class, ck.ServerNot), "read-other:" + ck.ServerNot}, true
-	case ck.ArtifactOrStep:
-		return look{"Reviewer ran a command or attached a file of its own", "your own check, in this run: run a command with your tools (or attach a file you made); reading another agent's report does not count", "own-check"}, true
+	case ck.ArtifactOrStep || (ev.Kind == ownKind && (len(ev.Check) == 0 || string(ev.Check) == "null")):
+		return look{"Reviewer had Paranoia run a check (run_check)", "your own check, in this run: " + runCheckHow + "; reading another agent's report does not count", ownCheck}, true
 	}
 	return look{}, false
 }
+
+// ownCheck is the marker of an entry that only a command run by Paranoia meets (or, for a files project's reviewer, a tool server's read).
+const ownCheck = "own-check"
+
+const runCheckHow = "call the factory tool run_check with a command that looks at the change (its diff, its tests) and ends with exit code 0; a command in your own shell is not recorded as the look, and an attached file is not one"
 
 // projectKindOf is the evidence kind the card's project declares ("" when none).
 func projectKindOf(ctx context.Context, q interface {
@@ -227,7 +232,8 @@ type scope struct {
 // placementOf is the part of a run key that names the card and its placement (card:<uid>:p<n>:).
 const placementOf = `substring(%s from '^card:[^:]+:p[0-9]+:')`
 
-// scopeOf: the approver's session at its placement for the reviewer's own entries (ok=false while there is none), else any run of the card's current placement.
+// scopeOf: the approver's session at its placement for the reviewer's own entries (ok=false while there is none), else any run of the card's current placement, or with "made by" the runs of that
+// step only.
 func scopeOf(ev graph.Evidence, approver int64) (s scope, ok bool) {
 	if ev.Kind == ownKind {
 		if approver == 0 {
@@ -235,7 +241,12 @@ func scopeOf(ev graph.Evidence, approver int64) (s scope, ok bool) {
 		}
 		return scope{sql: `r.agent_id = (SELECT agent_id FROM ao.runs WHERE id=$2) AND ` + fmt.Sprintf(placementOf, "r.run_key") + ` = (SELECT ` + fmt.Sprintf(placementOf, "run_key") + ` FROM ao.runs WHERE id=$2)`, args: []any{approver}}, true
 	}
-	return scope{sql: `r.run_key LIKE 'card:' || (SELECT uid::text FROM ao.cards WHERE id=$1) || ':p' || (SELECT placement_seq FROM ao.cards WHERE id=$1) || ':%'`}, true
+	s = scope{sql: `r.run_key LIKE 'card:' || (SELECT uid::text FROM ao.cards WHERE id=$1) || ':p' || (SELECT placement_seq FROM ao.cards WHERE id=$1) || ':%'`}
+	if ev.MadeBy != "" {
+		s.sql += ` AND split_part(r.run_key, ':', 4) = $2`
+		s.args = []any{ev.MadeBy}
+	}
+	return s, true
 }
 
 // Check returns the labels of the required entries that are missing. approver is the run the reviewer's own entries are judged by (0: none yet, they are skipped).
@@ -259,10 +270,16 @@ func (Checker) Check(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Nod
 			return nil, err
 		}
 		if !ok {
-			missing = append(missing, fmt.Sprintf("%s (%s)", ev.Label, ev.Kind))
+			want := ev.Kind
+			if l, own := lookOf(ev); own && l.marker == ownCheck {
+				want += ": no command of this run's through " + contract.RunCheckTool + " ended with exit code 0"
+			}
+			missing = append(missing, fmt.Sprintf("%s (%s)", ev.Label, want))
 		} else if ev.Kind == "diff" {
 			// a file of kind diff is the run's word; the change itself is the product's record of the branch (changed)
-			state, err := branchState(ctx, tx, card, sc)
+			ev.MadeBy = "" // the record of the branch is the product's, whichever step's run it was taken at
+			all, _ := scopeOf(ev, approver)
+			state, err := branchState(ctx, tx, card, all)
 			if err != nil {
 				return nil, err
 			}
@@ -296,6 +313,24 @@ func AwaitsChange(ctx context.Context, q reader, g *graph.Graph, card int64) (bo
 		return false, nil
 	}
 	return NothingChanged(ctx, q, card)
+}
+
+// Why a run's step takes no grades (GradesHeld).
+const (
+	HeldProposal = "this step judges a proposal"
+	HeldNoChange = "the card's branch has no change yet"
+)
+
+// GradesHeld is the one rule for brief and broker: no grades at the gate that judges a proposal, and none while AwaitsChange. "" means the step grades.
+func GradesHeld(ctx context.Context, q reader, g *graph.Graph, node string, card int64) (string, error) {
+	if approver, ok := g.ProposalGate(node); approver && ok {
+		return HeldProposal, nil
+	}
+	waiting, err := AwaitsChange(ctx, q, g, card)
+	if err != nil || !waiting {
+		return "", err
+	}
+	return HeldNoChange, nil
 }
 
 type recordState int
@@ -348,19 +383,11 @@ func present(ctx context.Context, tx pgx.Tx, card int64, gateID string, ev graph
 		err := tx.QueryRow(ctx, `SELECT count(*) FROM ao.tool_calls t JOIN ao.runs r ON r.id=t.run_id WHERE r.card_id=$1 AND `+sc.sql+` AND t.allowed AND t.status='ok' AND t.server <> `+next+` AND NOT EXISTS (SELECT 1 FROM ao.mcp_servers k WHERE k.name=t.server AND k.removed_at IS NULL AND k.keeps) AND t.class = `+fmt.Sprintf("$%d", len(args)+2),
 			append(args, ck.ServerNot, ck.Class)...).Scan(&n)
 		if err == nil && n == 0 && ck.OrStep {
-			var ok bool
-			ok, err = OwnLookIn(ctx, tx, `r.card_id=$1 AND `+sc.sql, args...)
-			return ok, err
+			return Looked(ctx, tx, `r.card_id=$1 AND `+sc.sql, args...)
 		}
 		return n > 0, err
-	case ck.ArtifactOrStep: // a file of the run's own, or a step that did real work (OwnLookIn: the one reading of "own look", a settled ok command or a read under /work), never any tool line
-		err := tx.QueryRow(ctx, `SELECT count(*) FROM ao.evidence e JOIN ao.runs r ON r.id=e.run_id WHERE e.card_id=$1 AND e.artifact_id IS NOT NULL AND `+sc.sql, args...).Scan(&n)
-		if err == nil && n == 0 {
-			var ok bool
-			ok, err = OwnLookIn(ctx, tx, `r.card_id=$1 AND `+sc.sql, args...)
-			return ok, err
-		}
-		return n > 0, err
+	case ck.ArtifactOrStep || (ev.Kind == ownKind && (len(ev.Check) == 0 || string(ev.Check) == "null")):
+		return Looked(ctx, tx, `r.card_id=$1 AND `+sc.sql, args...)
 	case len(ev.Check) > 0 && string(ev.Check) != "null":
 		return false, nil // a check this build does not know fails closed
 	}
@@ -381,7 +408,7 @@ func present(ctx context.Context, tx pgx.Tx, card int64, gateID string, ev graph
 // approver's run (the gate itself, or the step whose result it consumes); every other entry only to a work step: a reviewer is never told to supply what it judges, a worker never told the
 // reviewer's own look. Empty: nothing is asked. The harness-agnostic reader is the agent (ready.md) and the fake harness (a contract double) routes on the marker that ends each line:
 // "- KIND "LABEL": how [MARKER]", under the heading, up to the blank line. Markers: [kind:K] attach_evidence of kind K; [read-other:SERVER] one read-class tool call on an MCP server other than
-// SERVER; [own-check] one command run with the run's tools.
+// SERVER; [own-check] one command Paranoia runs (run_check).
 func Brief(gates []*graph.Node, node, projectKind string) string {
 	var lines []string
 	seen := map[string]bool{}
@@ -389,6 +416,9 @@ func Brief(gates []*graph.Node, node, projectKind string) string {
 		approver := gn.ID == node || (gn.Cfg.Consumes != "" && gn.Cfg.Consumes == node)
 		for _, ev := range gn.Cfg.Evidence {
 			if !ev.Required || ev.Kind == "restore_point" || !Asked(ev.Kind, projectKind) || (ev.Kind == ownKind) != approver {
+				continue
+			}
+			if ev.MadeBy != "" && ev.Kind != ownKind && ev.MadeBy != node {
 				continue
 			}
 			text, marker := how(ownLookFor(ev, projectKind))
@@ -421,7 +451,7 @@ func how(ev graph.Evidence) (text, marker string) {
 type Settled struct{ Name, Args, Out string }
 
 // SettledCalls reads the calls of a run, in order, from its tool lines: "<name> <args>" opens a call, and a line that is only "ok" or "failed" (after "result", or after the tool's name)
-// settles the call still open. Only a call that settled ok is returned. The files rule (OwnLook) and the visitor read it: one reading of the record.
+// settles the call still open. Only a call that settled ok is returned. The visitor reads it (what a tester saw of a page); no gate takes it as proof that something ran.
 func SettledCalls(lines []string) []Settled {
 	type open struct {
 		Settled
@@ -456,65 +486,27 @@ func SettledCalls(lines []string) []Settled {
 	return out
 }
 
-// commandTools are the names under which the harnesses record a call that runs a command (the Claude CLI's Bash, Pi's bash, the scripted harness's shell). Reading a file or calling a factory tool is not running one.
-var commandTools = map[string]bool{"bash": true, "shell": true, "sh": true, "exec": true}
-
-// readTools are the names under which the harnesses record a read of a file (the Claude CLI's Read, Pi's read).
-var readTools = map[string]bool{"read": true, "view": true}
-
-var workPath = regexp.MustCompile(`"(?:file_path|path)"\s*:\s*"(/work(?:/[^"]*)?)"`)
-
-// IsCommand says whether a settled call ran a command.
-func IsCommand(c Settled) bool { return commandTools[strings.ToLower(c.Name)] }
-
-// IsOwnLook says whether a settled call is the run's own look at the repository: a command, or a read of a file under /work (not a path that climbs out of it). A bare tool line, a call that did not end ok,
-// a read of /inbox, and the result call itself are none of these.
-func IsOwnLook(c Settled) bool {
-	if IsCommand(c) {
-		return true
-	}
-	if !readTools[strings.ToLower(c.Name)] {
-		return false
-	}
-	m := workPath.FindStringSubmatch(c.Args)
-	return m != nil && !strings.Contains(m[1], "..")
-}
-
-// OwnLook says whether the tool lines of one run hold a call that settled ok and is an own look (IsOwnLook).
-func OwnLook(lines []string) bool {
-	for _, c := range SettledCalls(lines) {
-		if IsOwnLook(c) {
-			return true
-		}
-	}
-	return false
-}
-
-// OwnLookIn reads the tool lines of the runs a condition names (SQL over ao.log_lines l and ao.runs r), run by run, and says whether any run's lines hold an own look. The gate and the invariant call it: one rule.
-func OwnLookIn(ctx context.Context, q interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, where string, args ...any) (bool, error) {
-	rows, err := q.Query(ctx, `SELECT l.run_id, l.text FROM ao.log_lines l JOIN ao.runs r ON r.id=l.run_id WHERE l.kind='tool' AND `+where+` ORDER BY l.run_id, l.seq`, args...)
+// Looked is the one reading of "it ran something": a command Paranoia itself ran for the run (the run_check tool, ao.run_checks) that ended with exit code 0. The run's log lines are the agent's to
+// write and its files are its own words, so neither is one. where is SQL over runs r. The gate, the tester's pass (pkg/proof) and the invariant call it.
+func Looked(ctx context.Context, q Querier, where string, args ...any) (bool, error) {
+	rows, err := q.Query(ctx, `SELECT EXISTS (SELECT 1 FROM ao.run_checks c JOIN ao.runs r ON r.id=c.run_id WHERE c.state='`+contract.RunCheckDone+`' AND c.exit_code=0 AND `+where+`)`, args...)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
-	by := map[int64][]string{}
+	var ok bool
 	for rows.Next() {
-		var id int64
-		var t string
-		if err := rows.Scan(&id, &t); err != nil {
+		if err := rows.Scan(&ok); err != nil {
 			return false, err
 		}
-		by[id] = append(by[id], t)
 	}
-	if err := rows.Err(); err != nil {
-		return false, err
+	return ok, rows.Err()
+}
+
+// WantsRunCheck is the one rule for which run of a card is given run_check: one whose step a gate asks for an own look (what Brief tells it), or a tester of a files project (its pass needs it).
+func WantsRunCheck(g *graph.Graph, node, projectKind, role string) bool {
+	if role == "tester" && strings.EqualFold(strings.TrimSpace(projectKind), "files") {
+		return true
 	}
-	for _, lines := range by {
-		if OwnLook(lines) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return g != nil && strings.Contains(Brief(g.GatesJudging(node), node, projectKind), "["+ownCheck+"]")
 }

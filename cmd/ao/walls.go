@@ -66,6 +66,7 @@ func newWalls(pool *pgxpool.Pool, runDir, instance string) *launcher.Walls {
 		return basecache.Choose(ctx, pool, runDir, sp.RunKey, sp.Image)
 	}
 	gs := gitStore()
+	w.Look = (&looker{pool: pool, gs: gs, life: lookLife, releases: releaseDir, revision: revision, wait: lookWait}).look
 	if gs != nil {
 		gs.Remote = gitRemote(pool) // a code connector's project: its repository is on the code host (gitremote.go)
 		rd.CardBranch = func(project, cardKey string) string {
@@ -74,7 +75,7 @@ func newWalls(pool *pgxpool.Pool, runDir, instance string) *launcher.Walls {
 			}
 			return gitsync.Branch(cardKey)
 		}
-		w.Work, w.WorkBack = workOf(gs, sourceProject(pool), revision), workBack(pool, gs, &w.Step, w.Broker.(*broker.Opener))
+		w.Work, w.WorkBack = workOf(gs), workBack(pool, gs, &w.Step, w.Broker.(*broker.Opener))
 	}
 	op := w.Broker.(*broker.Opener)
 	w.Record = func(ctx context.Context, sp contract.WakeSpec) error { return recordChange(ctx, pool, gs, op, sp) } // once the grant is open: the broker cleans the file list
@@ -190,6 +191,9 @@ func openEgress(ctx context.Context, pool *pgxpool.Pool, sp contract.WakeSpec) (
 		if err != nil || tag.RowsAffected() > 0 {
 			return false, err
 		}
+	}
+	if sp.Look != nil && sp.Look.Project != "" { // a project's code is mounted: it never meets the open web, whatever the switches say
+		return false, nil
 	}
 	if _, err := pool.Exec(ctx, `UPDATE ao.runs SET open_egress=true WHERE id=$1`, runID); err != nil {
 		return false, err

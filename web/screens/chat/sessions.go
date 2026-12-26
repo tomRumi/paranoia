@@ -151,7 +151,7 @@ func (c *C) blank(w http.ResponseWriter, r *http.Request, u *core.User) {
 	c.Core.Render(w, r, u, 200, Page(c.tpl, vm))
 }
 
-// writeThread answers with the thread and, out of band, the list of sessions: the Chat page's, or the head of the pane. What went wrong is said above it, and text that was not sent stays
+// writeThread answers with the thread and, out of band, the list of sessions: the Chat page's, or the head of the pane. What went wrong is said above the field, and text that was not sent stays
 // in the field.
 func (c *C) writeThread(w http.ResponseWriter, r *http.Request, u *core.User, agent string, chatID int64, serr error, did threadDid) {
 	vm, err := c.threadVM(r.Context(), u, agent, chatID, false, prefix(r))
@@ -166,7 +166,7 @@ func (c *C) writeThread(w http.ResponseWriter, r *http.Request, u *core.User, ag
 	if !vm.Sent {
 		vm.Draft = r.PostFormValue("text")
 	}
-	vm.ToField = did.toField
+	vm.ToField = true // whatever was pressed is gone with the old thread: the keyboard goes on in the field
 	list, beside := "sessions", any(&vm.List)
 	if vm.X != "" {
 		vm.At = c.pageRef(r.Context(), r.FormValue("page"), r.FormValue("title"))
@@ -182,8 +182,8 @@ func (c *C) writeThread(w http.ResponseWriter, r *http.Request, u *core.User, ag
 	w.Write([]byte(c.render("thread", vm) + c.render(list, beside)))
 }
 
-// threadDid is what the request did: it sent a message (the field is empty after it), that message started the session, or the focus goes to the field.
-type threadDid struct{ send, start, toField bool }
+// threadDid is what the request did: it sent a message (the field is empty after it), or that message started the session.
+type threadDid struct{ send, start bool }
 
 // start is the first message of a new session: the session is made with it.
 func (c *C) start(w http.ResponseWriter, r *http.Request, u *core.User) {
@@ -327,6 +327,9 @@ func (c *C) delete(w http.ResponseWriter, r *http.Request, u *core.User) {
 }
 
 func (c *C) stop(w http.ResponseWriter, r *http.Request, u *core.User) {
+	if c.gone(w, r, u) {
+		return
+	}
 	agent, chatID, ok := c.one(w, r, u)
 	if !ok {
 		return
@@ -340,6 +343,9 @@ func (c *C) stop(w http.ResponseWriter, r *http.Request, u *core.User) {
 }
 
 func (c *C) end(w http.ResponseWriter, r *http.Request, u *core.User) {
+	if c.gone(w, r, u) {
+		return
+	}
 	agent, chatID, ok := c.one(w, r, u)
 	if !ok {
 		return
@@ -349,7 +355,7 @@ func (c *C) end(w http.ResponseWriter, r *http.Request, u *core.User) {
 		refuse(w, r, err)
 		return
 	}
-	c.writeThread(w, r, u, agent, chatID, err, threadDid{toField: err == nil}) // the button is gone: the keyboard goes on in the field, where writing opens the session again
+	c.writeThread(w, r, u, agent, chatID, err, threadDid{})
 }
 
 const sessionTplText = `

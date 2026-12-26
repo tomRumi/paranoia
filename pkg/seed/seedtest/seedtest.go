@@ -1,4 +1,4 @@
-// Package seedtest lays an owner's config on a seeded test database: what the owner sets in the GUI, or a box restores from its vps_config export, and the product seed no longer
+// Package seedtest lays an owner's config on a seeded test database: what the owner sets in the GUI, or a box restores from its owner-config export, and the product seed no longer
 // brings (the seed split). Two providers with secret names (a key provider for the pi harness, an OAuth provider for the claude harness), their models, the providers' hosts on the tool
 // environments, and the deputy-owner on the OAuth provider in its home environment. The providers are public services, by name; no value is a credential.
 package seedtest

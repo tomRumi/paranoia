@@ -18,20 +18,21 @@ import (
 // user, user-403-scope, user-401, user-repos, hooks, hooks-403; host names replaced). Its token rule is Forgejo's as seen live: an unknown token is a 401 even on /version, a
 // token without read:user a 403 that names the scope on /user and /user/repos, and only an admin of a repository may list or make its hooks.
 type stubHost struct {
-	t        *testing.T
-	srv      *httptest.Server
-	mu       sync.Mutex
-	tokens   map[string]string // token -> "full" (write:repository, read:user) or "repo" (write:repository only)
-	admin    map[string]bool   // repositories the bot is an admin of
-	hooks    map[string][]map[string]any
-	repos    []map[string]any // what /user/repos lists (default: the captured page)
-	created  []map[string]any // the bodies POST /user/repos took
-	calls    []string
-	lastBody map[string]any
+	t         *testing.T
+	srv       *httptest.Server
+	mu        sync.Mutex
+	tokens    map[string]string // token -> "full" (write:repository, read:user, read:issue), "noissue" (no read:issue) or "repo" (write:repository only)
+	admin     map[string]bool   // repositories the bot is an admin of
+	hooks     map[string][]map[string]any
+	repos     []map[string]any // what /user/repos lists (default: the captured page)
+	created   []map[string]any // the bodies POST /user/repos took
+	calls     []string
+	lastBody  map[string]any
+	issueCode int
 }
 
 func newStubHost(t *testing.T) *stubHost {
-	h := &stubHost{t: t, tokens: map[string]string{"tok-full": "full", "tok-repo": "repo"}, admin: map[string]bool{"acme/app": true}, hooks: map[string][]map[string]any{}}
+	h := &stubHost{t: t, issueCode: 200, tokens: map[string]string{"tok-full": "full", "tok-repo": "repo", "tok-noissue": "noissue"}, admin: map[string]bool{"acme/app": true}, hooks: map[string][]map[string]any{}}
 	var page []map[string]any
 	readFixture(t, "user-repos", &page)
 	h.repos = page
@@ -79,7 +80,7 @@ func (h *stubHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case p == "/version":
 		say(200, "version", nil)
-	case (p == "/user" || p == "/user/repos") && kind != "full":
+	case (p == "/user" || p == "/user/repos") && kind == "repo":
 		say(403, "user-403-scope", nil)
 	case p == "/user":
 		say(200, "user", nil)
@@ -107,6 +108,14 @@ func (h *stubHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			page = h.repos[lo:min(lo+50, len(h.repos))]
 		}
 		say(200, "", append([]map[string]any{}, page...))
+	case p == "/repos/search":
+		say(200, "", map[string]any{"ok": true, "data": h.repos[:min(1, len(h.repos))]})
+	case p == "/repos/issues/search" || strings.HasSuffix(p, "/issues/comments"):
+		if kind == "noissue" {
+			say(403, "", map[string]any{"message": "token does not have at least one of required scope(s): [read:issue]"})
+			return
+		}
+		say(h.issueCode, "", []any{})
 	case strings.HasPrefix(p, "/repos/"):
 		rest := strings.TrimPrefix(p, "/repos/")
 		parts := strings.SplitN(rest, "/", 4) // owner, name, "hooks", id
@@ -207,7 +216,7 @@ func TestHostCheckSaysWhoTheBotIsAndWhatTheTokenLacks(t *testing.T) {
 		t.Fatalf("ok token: %v %v", err, m)
 	}
 	m, _ = hostCall(t, r, h, "host_check", "tok-repo", nil, nil)
-	if m["ok"] != false || !strings.Contains(fmt.Sprint(m["problems"]), "read:user") || !strings.Contains(fmt.Sprint(m["text"]), "write:repository, read:user and write:user") {
+	if m["ok"] != false || !strings.Contains(fmt.Sprint(m["problems"]), "read:user") || !strings.Contains(fmt.Sprint(m["text"]), "write:repository, read:issue, read:user and write:user") {
 		t.Fatalf("no read:user: %v", m)
 	}
 	m, _ = hostCall(t, r, h, "host_check", "tok-wrong", nil, nil)
@@ -215,9 +224,39 @@ func TestHostCheckSaysWhoTheBotIsAndWhatTheTokenLacks(t *testing.T) {
 		t.Fatalf("unknown token: %v", m)
 	}
 	for _, c := range h.calls {
-		if strings.Contains(c, "/repos/") {
-			t.Fatalf("host_check touched a repository: %v", h.calls)
+		if strings.Contains(c, "/hooks") || !strings.HasPrefix(c, "GET ") {
+			t.Fatalf("host_check did more than look: %v", h.calls)
 		}
+	}
+}
+
+// PAR-207: a token that may not read comments still works as a host's token, and the check names the right it lacks. When it cannot be told, nothing is claimed.
+func TestHostCheckNamesAMissingReadIssueAndKeepsTheHostWorking(t *testing.T) {
+	h := newStubHost(t)
+	r := installExe(t, forgejoExe, "forgejo")
+	check := func(tok string) map[string]any {
+		t.Helper()
+		m, err := hostCall(t, r, h, "host_check", tok, nil, nil)
+		if err != nil || m["ok"] != true {
+			t.Fatalf("%s: %v %v", tok, err, m)
+		}
+		return m
+	}
+	for _, repos := range []bool{true, false} {
+		if !repos {
+			h.repos = nil
+		}
+		if m := check("tok-full"); fmt.Sprint(m["lacks"]) != "[]" || strings.Contains(fmt.Sprint(m["text"]), "read:issue") {
+			t.Fatalf("a token with the right: %v", m)
+		}
+		m := check("tok-noissue")
+		if fmt.Sprint(m["lacks"]) != "[read:issue]" || !strings.Contains(fmt.Sprint(m["text"]), "The bot token lacks read:issue: set a new one under") {
+			t.Fatalf("a token without the right: %v", m)
+		}
+	}
+	h.issueCode = 500
+	if m := check("tok-full"); m["lacks"] != nil {
+		t.Fatalf("claimed although it cannot be told: %v", m)
 	}
 }
 
@@ -273,7 +312,7 @@ func TestRepoCreateMakesAPrivateRepositoryWithItsBaseBranch(t *testing.T) {
 		t.Fatalf("invalid: %v %v", err, m)
 	}
 	m, err = hostCall(t, r, h, "repo_create", "tok-repo", map[string]any{"name": "other"}, nil)
-	if err != nil || m["ok"] != false || !strings.Contains(fmt.Sprint(m["detail"]), "write:repository, read:user and write:user") || strings.Contains(fmt.Sprint(m["detail"]), "pick it") {
+	if err != nil || m["ok"] != false || !strings.Contains(fmt.Sprint(m["detail"]), "write:repository, read:issue, read:user and write:user") || strings.Contains(fmt.Sprint(m["detail"]), "pick it") {
 		t.Fatalf("a token without the scope: %v %v", err, m)
 	}
 	if _, err := hostCall(t, r, h, "repo_create", "tok-full", map[string]any{}, nil); !errors.Is(err, ErrRequest) {

@@ -3,17 +3,19 @@
 # Named ao-broker (the design's factory-broker.service predates the product name). A system unit like ao.service, so `systemctl status ao-broker` shows it.
 [Unit]
 Description=Agent Orchestrator broker (secrets, MCP gateway, factory tools)
+Requires=@SETTLE@.service
 Wants=@PG_UNIT@
+After=@SETTLE@.service
 After=network.target @PG_UNIT@
 
 [Service]
 User=@BRK_U@
 Group=@BRK_U@
-EnvironmentFile=@ETC@/broker.env
+EnvironmentFile=@CUR@/etc/broker.env
 WorkingDirectory=@BRK_HOME@
 # the projects' connectors (design 4.6): installed root-owned by ops/install-connectors.sh, run by this process with a working directory of their own
-Environment=AO_CONNECTOR_DIR=@BRK_HOME@/connectors AO_CONNECTOR_WORK=@BRK_HOME@/connector-work
-ExecStart=@BRK_HOME@/bin/ao-broker
+Environment=AO_CONNECTOR_DIR=@CUR@/broker/connectors AO_CONNECTOR_WORK=@BRK_HOME@/connector-work
+ExecStart=@CUR@/broker/bin/ao-broker
 Restart=always
 RestartSec=1
 TimeoutStopSec=10

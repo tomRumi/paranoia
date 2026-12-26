@@ -34,7 +34,13 @@ func TestOnlyATypedChatTurnIsAttendedAndItsNextTurnReadsTheOwnersDecisions(t *te
 	if res, err := cs.Fire(ctx, fired, system, "schedule:1:1", "Check."); err != nil || res.Status != "ok" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	for chatID, want := range map[int64]bool{typed: true, fired: false} {
+	// nor is the run that decides memory notes (PAR-178), which no person typed
+	var decides int64
+	pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, title, created_by, decides_notes, notes_of) SELECT id, 'Memory notes', $1, true, $2 FROM ao.agents WHERE name='deputy-owner' RETURNING id`, system, typed).Scan(&decides)
+	if res, err := cs.Fire(ctx, decides, system, "memory-notes:1", "Decide."); err != nil || res.Status != "ok" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for chatID, want := range map[int64]bool{typed: true, fired: false, decides: false} {
 		var got bool
 		if err := pool.QueryRow(ctx, `SELECT attended FROM ao.runs WHERE chat_id=$1`, chatID).Scan(&got); err != nil || got != want {
 			t.Errorf("chat %d: attended %v (%v), want %v", chatID, got, err, want)

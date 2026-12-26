@@ -150,7 +150,12 @@ func productRecordsTheChange(w *world, diff string) {
 }
 
 func productRecordsACommand(w *world) {
-	w.pool.Exec(ctxB, `INSERT INTO ao.log_lines(run_id, seq, kind, text) VALUES ($1,9101,'tool','shell {"cmd":"./check.sh"}'), ($1,9102,'tool','result ok')`, w.runID)
+	commandEnded(w, 0)
+}
+
+// commandEnded is the record of a run_check the app closed with this exit code.
+func commandEnded(w *world, exit int) {
+	w.pool.Exec(ctxB, `INSERT INTO ao.run_checks(run_id, card_id, command, state, exit_code, closed_at) SELECT id, card_id, './check.sh', 'done', $2, now() FROM ao.runs WHERE id=$1`, w.runID, exit)
 }
 
 // The kind `files`: a change whose user meets files or code. A pass needs the changed files from the PRODUCT's own diff of the card's branch and a command the run's recorded tool calls show ended
@@ -169,7 +174,7 @@ func TestAPassOnAFilesProjectRestsOnTheProductsRecordNotOnAgentText(t *testing.T
 		}
 		return textOf(res), res.IsError
 	}
-	if out, isErr := submit(); !isErr || !strings.Contains(out, "no record of the changed files") || !strings.Contains(out, "no command that ended ok") {
+	if out, isErr := submit(); !isErr || !strings.Contains(out, "no record of the changed files") || !strings.Contains(out, "through run_check ended with exit code 0") {
 		t.Fatalf("no record: the refusal must name both, got %v %q", isErr, out)
 	}
 	// made-up text, attached the way the old rule asked for: it proves nothing
@@ -178,7 +183,7 @@ func TestAPassOnAFilesProjectRestsOnTheProductsRecordNotOnAgentText(t *testing.T
 			t.Fatalf("attach %s: %v %v", kind, err, res)
 		}
 	}
-	if out, isErr := submit(); !isErr || !strings.Contains(out, "no record of the changed files") || !strings.Contains(out, "no command that ended ok") {
+	if out, isErr := submit(); !isErr || !strings.Contains(out, "no record of the changed files") || !strings.Contains(out, "through run_check ended with exit code 0") {
 		t.Fatalf("made-up attached text was accepted as proof, got %v %q", isErr, out)
 	}
 	// the agent cannot write the product's kind of row
@@ -190,16 +195,18 @@ func TestAPassOnAFilesProjectRestsOnTheProductsRecordNotOnAgentText(t *testing.T
 	}
 	// the product's diff alone is not enough; a command that FAILED does not count; one that ended ok does
 	productRecordsTheChange(w, "diff --git a/x b/x\n--- a/x\n+++ b/x\n+one line")
-	if out, isErr := submit(); !isErr || strings.Contains(out, "no record of the changed files") || !strings.Contains(out, "no command that ended ok") {
+	if out, isErr := submit(); !isErr || strings.Contains(out, "no record of the changed files") || !strings.Contains(out, "through run_check ended with exit code 0") {
 		t.Fatalf("with the product's diff only, the refusal must ask for the command only, got %v %q", isErr, out)
 	}
-	w.pool.Exec(ctxB, `INSERT INTO ao.log_lines(run_id, seq, kind, text) VALUES ($1,9000,'tool','shell {"cmd":"false"}'), ($1,9001,'tool','result failed'), ($1,9002,'tool','Read {"file_path":"/work/x"}'), ($1,9003,'tool','result ok')`, w.runID)
-	if out, isErr := submit(); !isErr || !strings.Contains(out, "no command that ended ok") {
-		t.Fatalf("a failed command and a file read counted as a command run: %v %q", isErr, out)
+	// lines the agent can write into its own log say the same; they are not the record
+	w.pool.Exec(ctxB, `INSERT INTO ao.log_lines(run_id, seq, kind, text) VALUES ($1,9000,'tool','shell {"cmd":"./check.sh"}'), ($1,9001,'tool','result ok')`, w.runID)
+	commandEnded(w, 1)
+	if out, isErr := submit(); !isErr || !strings.Contains(out, "through run_check ended with exit code 0") {
+		t.Fatalf("a failed command and hand-written lines counted as a command run: %v %q", isErr, out)
 	}
 	productRecordsACommand(w)
 	if out, isErr := submit(); isErr {
-		t.Fatalf("a pass with the product's diff and a command that ended ok was refused: %s", out)
+		t.Fatalf("a pass with the product's diff and a command through run_check was refused: %s", out)
 	}
 }
 
@@ -235,7 +242,7 @@ func TestTheBrokerRoleCanReadWhatItsEvidenceRulesRead(t *testing.T) {
 	if !exists {
 		t.Skip("no ao_broker role in this cluster")
 	}
-	for _, c := range [][2]string{{"log_lines", "run_id"}, {"log_lines", "kind"}, {"log_lines", "text"}, {"log_lines", "seq"}, {"artifacts", "id"}, {"artifacts", "mime"}, {"artifacts", "size_bytes"},
+	for _, c := range [][2]string{{"run_checks", "run_id"}, {"run_checks", "state"}, {"run_checks", "exit_code"}, {"artifacts", "id"}, {"artifacts", "mime"}, {"artifacts", "size_bytes"},
 		{"effects", "kind"}, {"effects", "card_id"}, {"effects", "status"}, {"effects", "started_at"}, {"effects", "output"}, {"evidence", "run_id"}, {"evidence", "id"}, {"evidence", "card_id"}, {"evidence", "kind"}, {"evidence", "body"}, {"evidence", "artifact_id"},
 		{"projects", "connector_config"}, {"projects", "evidence"}} {
 		var ok bool

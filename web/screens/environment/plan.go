@@ -179,7 +179,7 @@ func (s *S) runSection(ctx context.Context, _ *core.User, key string) (template.
 		return "", err
 	}
 	v, err := s.Env.RunPlan(ctx, run)
-	if err != nil {
+	if err != nil || v.LogDeleted { // deleted with its session: its plan and grant are gone, so nothing is said about them
 		return "", err
 	}
 	return s.body("run_plan", map[string]any{"R": v, "View": viewOf(v.Project, "", v.Plan, v.Fixes, v.Unknown...), "Got": receivedOf(v)}), nil

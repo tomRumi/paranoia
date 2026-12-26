@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"agent_orchestrator/pkg/blockfix"
+	"agent_orchestrator/pkg/runlimit"
 )
 
 // Journey 4, step 4.5: "Why it ended" is one plain sentence and a link to the page that fixes it, never the raw log; Re-run is the primary action only when a re-run can help.
@@ -120,5 +121,24 @@ func TestARunThatLacksAProgramPointsToTheImage(t *testing.T) {
 	in.Reason, in.FixHref, in.FixLabel, in.ImageChanged = "container vanished: exit 137", "", "", false
 	if w := explain(in); w.Href != "/projects/jr1/environment/plan" || strings.Contains(w.Words, "same image") {
 		t.Errorf("another setup stop is not read as an image gap: %+v", w)
+	}
+}
+
+// PAR-231: a run that reached a limit says it first and links to the limits, with the block's own link to them recorded and whatever words the quoted call holds; work that was not
+// taken back keeps its cause first.
+func TestALimitIsSaidFirstAndLinksToTheLimits(t *testing.T) {
+	h := &runlimit.Hit{Pids: true, PidsMax: 64, LastCall: `Bash {"command":"skill no environment"}`}
+	limits := runlimit.Href("jr1")
+	for _, in := range []whyIn{
+		{Reason: "harness crash (exit 13)"}, {Reason: "harness crash (exit 13)", FixHref: limits, FixLabel: runlimit.Label}, {Reason: "unknown exit 254", FixHref: limits},
+	} {
+		in.Status, in.Tag, in.Project, in.Card, in.Limit = "failed", "INFRA", "jr1", "JR-1", h
+		if w := explain(in); w.Words != h.Words() || w.Href != limits || !w.RerunHelps {
+			t.Errorf("%q: %+v", in.Reason, w)
+		}
+	}
+	w := explain(whyIn{Status: "failed", Tag: "INFRA", Project: "jr1", Card: "JR-1", Reason: "work not taken back: x", FixHref: limits, Limit: h})
+	if strings.HasPrefix(w.Words, h.Words()) || !strings.HasSuffix(w.Words, h.Words()) || w.Href == limits {
+		t.Errorf("take-back: %+v", w)
 	}
 }

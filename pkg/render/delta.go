@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"agent_orchestrator/pkg/proof"
 	"agent_orchestrator/pkg/store"
 )
 
@@ -28,19 +29,22 @@ type prevRun struct {
 	DoneAt       time.Time // because a run that died may never have read what it was given
 }
 
-// startedRun is the one rule for "resumed" and for the delta's anchor: the agent's latest earlier run on the card that STARTED, whatever its outcome (ok, failed, nudged, timed out). The engine
-// makes every run after an agent's first started run a deliver (pkg/engine/launch.go readLaunch) and the launcher downgrades it to a start when /state holds no session (pkg/launcher/step.go);
-// the one case the verb does not cover is a harness change, which previousRun compares. A wake is resumed if and only if verb is deliver and previousRun finds such a run.
-const startedRun = `p.started_at IS NOT NULL`
+// hadInstructions is the one rule for "resumed" and for the delta's anchor: an earlier run of the agent on the card that STARTED and either ended well, or called a tool (its log), or was nudged. A run
+// that died before doing anything may never have read its instructions, whatever session file it left. It reads ao.log_lines, not ao.tool_calls: the start's recall writes a tool_calls row for every run.
+// The engine makes every run after an agent's first started run a deliver (pkg/engine/launch.go readLaunch) and the launcher downgrades it to a start when /state holds no session
+// (pkg/launcher/step.go); a harness change is compared by previousRun. A wake is resumed if and only if verb is deliver and previousRun finds such a run.
+const hadInstructions = `p.started_at IS NOT NULL AND (p.status IN ('ok','parked')
+	OR EXISTS (SELECT 1 FROM ao.log_lines l WHERE l.run_id=p.id AND l.kind='tool')
+	OR EXISTS (SELECT 1 FROM ao.history h WHERE h.card_id=p.card_id AND h.run_id=p.id AND h.action='run.nudge'))`
 
-// previousRun finds this agent's latest earlier started run on the card. nil, nil is a first wake: there is no such run, or it ran on another harness (a deliver after a card moved
+// previousRun finds this agent's latest earlier run that had its instructions on the card. nil, nil is a first wake: there is no such run, or it ran on another harness (a deliver after a card moved
 // between harnesses keeps the session marker, but the new harness starts a new conversation). Any database error is an error.
 func (r *Renderer) previousRun(ctx context.Context, x *run) (*prevRun, error) {
 	var p prevRun
 	var prevHarness, harness, local string
 	var commits []byte
 	err := r.Pool.QueryRow(ctx, `SELECT p.id, p.created_at, p.mode, coalesce(p.skills_commit,''), coalesce(p.skill_commits,'{}'::jsonb), coalesce(p.grant_json,'{}'::jsonb), ph.name, ch.name
-		FROM ao.runs c JOIN ao.runs p ON p.card_id=c.card_id AND p.agent_id=c.agent_id AND p.id<c.id AND `+startedRun+`
+		FROM ao.runs c JOIN ao.runs p ON p.card_id=c.card_id AND p.agent_id=c.agent_id AND p.id<c.id AND `+hadInstructions+`
 		JOIN ao.harness_versions ph ON ph.id=p.harness_version_id JOIN ao.harness_versions ch ON ch.id=c.harness_version_id
 		WHERE c.id=$1 ORDER BY p.id DESC LIMIT 1`, x.ID).Scan(&p.ID, &p.Created, &p.Mode, &local, &commits, &p.GrantRaw, &prevHarness, &harness)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && prevHarness != harness {
@@ -52,7 +56,7 @@ func (r *Renderer) previousRun(ctx context.Context, x *run) (*prevRun, error) {
 	if p.SkillCommits, err = skillCommits(local, commits); err != nil {
 		return nil, fmt.Errorf("render: the agent's previous run %d: %w", p.ID, err)
 	}
-	err = r.Pool.QueryRow(ctx, `SELECT p.id, p.created_at FROM ao.runs c JOIN ao.runs p ON p.card_id=c.card_id AND p.agent_id=c.agent_id AND p.id<c.id AND `+startedRun+`
+	err = r.Pool.QueryRow(ctx, `SELECT p.id, p.created_at FROM ao.runs c JOIN ao.runs p ON p.card_id=c.card_id AND p.agent_id=c.agent_id AND p.id<c.id AND `+hadInstructions+`
 		WHERE c.id=$1 AND p.status IN ('ok','parked') ORDER BY p.id DESC LIMIT 1`, x.ID).Scan(&p.DoneID, &p.DoneAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("render: the agent's last run that ended well: %w", err)
@@ -294,7 +298,12 @@ func (r *Renderer) stepRules(ctx context.Context, x *run) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return verdictText(words) + r.ownerNameText(ctx) + duty + grade + gate + r.proofText(ctx, x), nil
+	g, err := r.graphOf(ctx, x)
+	if err != nil {
+		return "", err
+	}
+	gateStep := g != nil && g.ReadByGate(x.Node)
+	return verdictText(words, gateStep) + r.ownerNameText(ctx) + duty + grade + gate + proof.Reword(r.proofText(ctx, x), gateStep), nil
 }
 
 // skillList names the skills in force now (the agent's and the project's), in every delta: the record keeps no earlier project list, so which are new cannot be told, and none is left unnamed.

@@ -86,7 +86,7 @@ func scrubCmd(ctx context.Context, args []string) int {
 	return rc
 }
 
-// scrubLogLines replaces each value in the text of log lines (a value is a bind parameter, never part of the statement text).
+// scrubLogLines replaces each value in the text of log lines and in the commands and output of run_check (a value is a bind parameter, never part of the statement text).
 func scrubLogLines(ctx context.Context, vals []string, project string) (int, error) {
 	pool, err := store.Open(ctx, os.Getenv("AO_DSN"))
 	if err != nil {
@@ -97,6 +97,13 @@ func scrubLogLines(ctx context.Context, vals []string, project string) (int, err
 	for _, v := range vals {
 		tag, err := pool.Exec(ctx, `UPDATE ao.log_lines SET text = replace(text, $1::text, $3::text)
 			WHERE strpos(text, $1::text) > 0 AND ($2::text = '' OR run_id IN (SELECT r.id FROM ao.runs r JOIN ao.projects p ON p.id=r.project_id WHERE p.slug=$2::text))`, v, project, redact.Mask)
+		if err != nil {
+			return n, err
+		}
+		n += int(tag.RowsAffected())
+		tag, err = pool.Exec(ctx, `UPDATE ao.run_checks SET command = replace(command, $1::text, $3::text), output = replace(output, $1::text, $3::text), why = replace(why, $1::text, $3::text)
+			WHERE (strpos(command, $1::text) > 0 OR strpos(output, $1::text) > 0 OR strpos(why, $1::text) > 0)
+			AND ($2::text = '' OR run_id IN (SELECT r.id FROM ao.runs r JOIN ao.projects p ON p.id=r.project_id WHERE p.slug=$2::text))`, v, project, redact.Mask)
 		if err != nil {
 			return n, err
 		}

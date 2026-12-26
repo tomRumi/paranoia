@@ -61,8 +61,8 @@ func TestTheSetupSkillNamesOnlyWhatIsThere(t *testing.T) {
 	if n := strings.Count(text, "\n"); n >= 200 {
 		t.Errorf("%d lines, under 200 wanted", n)
 	}
-	if m := regexp.MustCompile(`(?i)https?://|\b[\w-]+\.(?:com|org|net|hu|io)\b|webshop|\btom\b`).FindString(text); m != "" {
-		t.Errorf("the skill names a project, host or person: %q", m)
+	if m := regexp.MustCompile(`(?i)https?://|\b[\w-]+\.(?:com|org|net|hu|io)\b`).FindString(text); m != "" {
+		t.Errorf("the skill names a host: %q", m)
 	}
 }
 

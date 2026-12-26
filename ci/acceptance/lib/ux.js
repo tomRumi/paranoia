@@ -104,9 +104,9 @@ function attach(page, { outDir, prefix = 'ux', base = 'light', measure = overflo
         await page.setViewportSize({ width: w, height: h });
         for (const scheme of SCHEMES) {
           await page.emulateMedia({ colorScheme: scheme });
-          await page.waitForTimeout(150);
+          const hard = await readable.look(page); // waits for the fades: the overflow and the picture below are of the settled page too
           if (scheme === SCHEMES[0]) rec.overflow[w] = capped(await page.evaluate(measure));
-          rec.readable[`${w}px ${scheme}`] = (await page.evaluate(readable.measure, readable.RULES)).slice(0, MAX_FOUND);
+          rec.readable[`${w}px ${scheme}`] = hard.slice(0, MAX_FOUND);
           const hgt = Math.min(MAX_H, await page.evaluate(() => document.documentElement.scrollHeight));
           const shot = `${prefix}-${String(rec.n).padStart(2, '0')}-${slug}-${w}-${scheme}.png`;
           await page.screenshot({ path: path.join(outDir, shot), fullPage: true, clip: { x: 0, y: 0, width: w, height: Math.max(hgt, h) } });

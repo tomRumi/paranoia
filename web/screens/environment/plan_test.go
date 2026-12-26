@@ -71,6 +71,16 @@ func TestTheRunSectionSaysARunFromBeforePlans(t *testing.T) {
 	}
 }
 
+// A run whose session was deleted has no plan any more: the section draws nothing, not "started before plans".
+func TestTheRunSectionIsLeftOutOfADeletedRun(t *testing.T) {
+	s := newSite(t)
+	scr := newS(Deps{Env: s.env}, func(http.ResponseWriter, *http.Request, *core.User, int, core.Page) {})
+	s.st.PutRecorded(6, environment.Recorded{EnvVersion: 2, Project: "demo", LogDeleted: true})
+	if got, err := scr.runSection(context.Background(), nil, "6"); err != nil || got != "" {
+		t.Fatalf("a deleted run: %v\n%s", err, got)
+	}
+}
+
 // The run section shows what the run received beside the plan: the launcher's half, the harness's (with its source), and either "Matches the plan" or each difference in words.
 func TestTheRunSectionShowsWhatTheRunReceived(t *testing.T) {
 	s := newSite(t)

@@ -3,6 +3,7 @@ package egress
 import (
 	"agent_orchestrator/pkg/cut"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -284,8 +285,16 @@ func storeLine(ctx context.Context, tx pgx.Tx, o Owner, l Line) error {
 	if l.BytesOut >= 0 {
 		out, in = &l.BytesOut, &l.BytesIn
 	}
+	var forgotten bool // the run's words were deleted with its session: its refused addresses are not kept again. FOR SHARE waits for a delete under way.
+	if l.Refused && o.Run != 0 {
+		if err := tx.QueryRow(ctx, `SELECT log_deleted_at IS NOT NULL FROM ao.runs WHERE id=$1 FOR SHARE`, o.Run).Scan(&forgotten); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
 	if l.Refused {
 		refused = 1
+	}
+	if l.Refused && !forgotten {
 		if _, err := tx.Exec(ctx, `INSERT INTO ao.egress_refusals(run_id, build_id, at, method, target, result) SELECT $1,$8,$2,$3,$4,$5
 			WHERE (SELECT count(*) FROM ao.egress_refusals WHERE run_id=$1 AND build_id=$8 AND ($1<>0 OR $8<>0 OR (at >= $7 AND at < $7 + interval '1 day'))) < $6`,
 			o.Run, l.At, l.Method, l.Target, fmt.Sprintf("%s/%d", l.Result, l.Status), RefusalCap, day, o.Build); err != nil {

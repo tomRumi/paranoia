@@ -3,7 +3,7 @@
 #   1. ops/sync.sh is refused, in words, while a CI run holds the lock; the tree is untouched; once the lock is free it syncs. `--work` (ops/gt.sh, ops/fmt.sh) needs no lock and cannot reach the gate's tree.
 #   2. ci/run-all: a run whose REVISION changes while it runs is not ok, and says why; it is stamped with the revision it started on.
 #   3. ci/run-all: green is "ITEM RESULT: ALL PASS" in the item's log, not exit 0: an item that ends 0 without it is red; a SKIPPED item is red unless every skipped part names a root half that
-#      `ci/box/run.sh all` runs (then last-run.json says which covers it); a half that run.sh leaves to a person (M3.1) does not cover.
+#      `ci/box/run.sh all` runs (then its result is "not-run", last-run.json and the end of the output say so, and the run stays ok); a half that run.sh leaves to a person (M3.1) does not do that.
 # The real ops/sync.sh, ci/run-all, ci/lock.sh, ci/lib.sh and ci/box/run.sh are used; the stand-in tree holds stub items. CI_LOCK_FILE gives the proof its own lock (the real one is held by the run running this).
 set -uo pipefail; cd "$(dirname "$0")/../.."; . ci/lib.sh
 unset CI_LOCKED; export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -48,7 +48,7 @@ item zz-za '. ci/lib.sh; skip "a part"; finish'
 rc=$(runall); [ "$(j 'd["ok"]')" = False ] && [ "$(j 'd["results"]["zz-za"]')" = False ] && grep -q 'not covered' < <(j 'd["skipped"]["zz-za"]') && pass "an item printing SKIPPED makes run-all not ok, and last-run.json says it is not covered" || fail "SKIPPED counted as green"
 echo '#!/bin/bash' > $S/ci/box/M6.3.sh
 item zz-za '. ci/lib.sh; skip_covered M6.3 "the live half"; finish'
-rc=$(runall); [ "$(j 'd["ok"]')" = True ] && grep -q 'ci/box/M6.3.sh' < <(j 'd["skipped"]["zz-za"]') && pass "a skip covered by a root half that run.sh all runs stays ok and names it: $(j 'd["skipped"]["zz-za"]' | cut -c1-90)" || fail "covered skip: $(j 'd["skipped"]')"
+rc=$(runall); [ "$(j 'd["ok"]')" = True ] && [ "$(j 'd["results"]["zz-za"]')" = not-run ] && grep -q 'ci/box/M6.3.sh' < <(j 'd["skipped"]["zz-za"]') && grep -q '^NOT RUN in part (see skipped): zz-za' $T/ra.err && pass "a skip for a root half that run.sh all runs is not-run, never true, stays ok and names the half: $(j 'd["skipped"]["zz-za"]' | cut -c1-90)" || fail "covered skip: $(j 'd["skipped"]')"
 echo '#!/bin/bash' > $S/ci/box/M3.1.sh
 item zz-za '. ci/lib.sh; skip_covered M3.1 "the real-model half"; finish'
 rc=$(runall); [ "$(j 'd["ok"]')" = False ] && pass "a half that a person starts (run.sh skips it) does not cover" || fail "M3.1 counted as covering"

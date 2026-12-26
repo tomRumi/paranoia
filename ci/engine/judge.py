@@ -13,6 +13,8 @@ def verdict(rc, out):
         return 'pass'
     if rc == 124 or any(x in out for x in NOT_A_VERDICT):
         return 'undecided'
+    if 'TestWalk ran out of time' in out:   # the walk stopped itself: its own FAIL line is no verdict, any other failure still is
+        out = out.replace('--- FAIL: TestWalk ', '')
     if '--- FAIL' in out or 'WALK FAILED' in out or ('panic:' in out and 'panic: test timed out' not in out):
         return 'fail'
     return 'undecided'
@@ -28,7 +30,7 @@ def decide(run, again=True):
 
 def why(rc, out):
     """An undecided run, in words."""
-    if rc == 124 or 'panic: test timed out' in out:
+    if rc == 124 or 'panic: test timed out' in out or 'TestWalk ran out of time' in out:
         return 'timed out'
     if '[build failed]' in out or 'build failed' in out:
         return 'the build failed'

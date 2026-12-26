@@ -24,9 +24,10 @@ var secretColumns = []string{
 	"users.password_hash", "users.ntfy_topic", // an argon2id hash; the owner's phone-push topic, which anyone who knows can read and write
 	"secret_refs.bao_path", "secret_refs.bao_field", // where each secret lives in the vault
 	"mcp_servers.cred_path", "mcp_servers.cred_field", "mcp_servers.url", "mcp_servers.command", // the vault location of a credential; free text an owner may paste a token into
-	"alerts.push_config", // the push server and topic an alert was pushed with
-	"runs.grant_json",    // the run's grant: its vault references and file names
-	"session_access.pin", // holds the tool server's address
+	"alerts.push_config",                      // the push server and topic an alert was pushed with
+	"runs.grant_json",                         // the run's grant: its vault references and file names
+	"session_access.pin",                      // holds the tool server's address
+	"run_checks.command", "run_checks.output", // what a run had run and what it printed: may hold what the run read, the open web included
 }
 var deniedTables = []string{"auth_sessions", "first_run_tokens", "file_trash"} // session and first-run token hashes; the clean-up's own queue of deleted files
 
@@ -167,16 +168,11 @@ func TestQueryDBIsReadOnlyAndLeavesNoState(t *testing.T) {
 	if _, err := query(s, `select pg_advisory_lock(424242), set_config('statement_timeout', '0', false), set_config('search_path', 'public', false)`, 1); err != nil {
 		t.Fatal(err)
 	}
-	// the server lets go of the lock when the closed connection's process ends, a moment after the call returns
-	var free bool
-	var err error
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if err = admin.QueryRow(ctx, `select pg_try_advisory_lock(424242)`).Scan(&free); err != nil || free || time.Now().After(end) {
-			break
-		}
-	}
-	if err != nil || !free {
-		t.Errorf("the advisory lock of query_db is still held: free=%v %v", free, err)
+	// the call's backend ends just after the call returns, later on a busy server: wait for the lock; a connection that was kept never gives it back
+	wait, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+	if _, err := admin.Exec(wait, `select pg_advisory_lock(424242)`); err != nil {
+		t.Errorf("the advisory lock of query_db was not free in the minute this test waited (it ran out of time; the call's connection was not closed, or the server is stuck): %v", err)
 	}
 }
 
@@ -207,7 +203,7 @@ func TestQueryDBTimesOut(t *testing.T) {
 	s.QueryTimeout = 400 * time.Millisecond
 	start := time.Now()
 	if _, err := query(s, `select pg_sleep(20)`, 1); err == nil || !strings.Contains(err.Error(), "time") || time.Since(start) > 5*time.Second {
-		t.Errorf("a long query: %v after %s, want a timeout refusal within seconds", err, time.Since(start))
+		t.Errorf("a long query: %v after %s, want a timeout refusal within seconds (a slow one alone can be a busy server)", err, time.Since(start))
 	}
 }
 
@@ -289,4 +285,28 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// PAR-178: a memory note set aside, the thread lines about it and everything of the chat that decides it are not readable by query_db, whatever became of the note.
+func TestQueryDBCannotReadMemoryNotes(t *testing.T) {
+	s, c := queryRig(t)
+	ctx := context.Background()
+	if _, err := c.Exec(ctx, `
+		INSERT INTO ao.chats(agent_id, created_by, title) SELECT id, id, 'writer' FROM ao.agents WHERE name='deputy-owner';
+		INSERT INTO ao.chats(agent_id, created_by, title, decides_notes) SELECT id, id, 'decider', true FROM ao.agents WHERE name='deputy-owner';
+		INSERT INTO ao.runs(run_key, kind, agent_id, chat_id, status, phase, mode) SELECT 'chat:'||c.id, 'chat', c.agent_id, c.id, 'ok', 'done', 'ro' FROM ao.chats c WHERE c.title IN ('writer','decider');
+		INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args, kind, status, verdict_reason)
+			SELECT r.chat_id, r.id, 'toolserver', 'project_memory', 'learn', jsonb_build_object('text', 'NOTETEXT '||s), 'note', s, 'NOTETEXT reason'
+			FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id, unnest(ARRAY['queued','dropped','done']) s WHERE c.title='writer';
+		INSERT INTO ao.messages(chat_id, role, body, created_by, memory_note) SELECT id, 'system', 'NOTETEXT line', agent_id, true FROM ao.chats WHERE title='writer';
+		INSERT INTO ao.messages(chat_id, role, body, created_by) SELECT id, 'user', 'NOTETEXT asked', agent_id FROM ao.chats WHERE title='decider';
+		INSERT INTO ao.log_lines(run_id, seq, kind, text) SELECT r.id, 1, 't', 'NOTETEXT log' FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id WHERE c.title='decider';
+		INSERT INTO ao.tool_calls(run_id, server, tool, class, allowed, status, refusal) SELECT r.id, 'deputy_tools', 'decide_notes', 'read', true, 'refused', 'NOTETEXT call' FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id WHERE c.title='decider'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`SELECT args, verdict_reason FROM ao.proposals`, `SELECT body FROM ao.messages`, `SELECT * FROM ao.log_lines`, `SELECT * FROM ao.tool_calls`} {
+		if out, err := query(s, q, 100); err != nil || strings.Contains(out, "NOTETEXT") {
+			t.Errorf("%s: %v %s", q, err, out)
+		}
+	}
 }

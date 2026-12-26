@@ -270,7 +270,7 @@ func TestReadinessAsksAboutThePinnedImage(t *testing.T) {
 	}
 }
 
-// Q1 (design M3 §4.5): a run reaches its own model provider's host without its environment listing it, for either mode (TV-1, 2026-11-12, was an empty env list that
+// Q1 (design M3 §4.5): a run reaches its own model provider's host without its environment listing it, for either mode (seen on 2026-11-12, was an empty env list that
 // refused every model call), so an env that lists the host for the other mode only, or nothing at all, is no finding. The never list still wins: a provider host on it, or
 // under a never domain, is a configuration finding whose words name the provider, its module and the host, and say where the list is; it no longer sends the owner to the env.
 func TestARunReachesItsOwnProviderUnlessTheNeverListRefusesIt(t *testing.T) {

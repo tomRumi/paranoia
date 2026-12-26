@@ -304,6 +304,7 @@ func (s *CodeHosts) Check(ctx context.Context, name string) (integrations.Check,
 		}
 		c = integrations.Failed(integrations.KindCodeHost, name, integrations.ParseClass(a.Class), raw, c)
 	}
+	c.Lacks = a.Lacks
 	hc := h.HostConfig
 	if m, err := s.module(ctx, h.Module); err != nil {
 		if note := " (The host's settings are as registered: " + err.Error() + ")"; c.OK {

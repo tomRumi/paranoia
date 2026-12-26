@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const githubExe = "../../connectors/github/connector"
@@ -37,12 +38,16 @@ type fakeGitHub struct {
 	merges     []map[string]any
 	pullsFail  int // from the Nth listing of pull requests on, GitHub answers 500 (0: never)
 	pullsSeen  int
-	protect    []string  // the status checks the base branch's protection requires (none: unprotected)
-	workflows  []string  // workflow files in the repository (".github/workflows/ci.yml"): what GET /contents/<dir> lists
-	autoGreen  bool      // a new request's head gets a green run
-	lieOnMerge bool      // a merge answers 200 but leaves the base where it was
-	log        string    // the log of every failed job
-	logAuth    string    // the Authorization header the log's download address was sent
+	protect    []string // the status checks the base branch's protection requires (none: unprotected)
+	workflows  []string // workflow files in the repository (".github/workflows/ci.yml"): what GET /contents/<dir> lists
+	autoGreen  bool     // a new request's head gets a green run
+	lieOnMerge bool     // a merge answers 200 but leaves the base where it was
+	log        string   // the log of every failed job
+	logAuth    string   // the Authorization header the log's download address was sent
+	logGone    bool     // the log's store refuses the download
+	logSlow    string   // the log's store never answers ("hang"), or sends the first log byte by byte ("drip")
+	downloads  atomic.Int32
+	noJobs     int       // the run that has no jobs
 	jobs       []fakeJob // the check runs: a job of a workflow run, as the check-runs of a commit list them
 }
 
@@ -53,6 +58,24 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	f.srv = httptest.NewServer(f)
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// slowLog serves a download the way logSlow says, without the lock: the other calls go on beside it.
+func (f *fakeGitHub) slowLog(w http.ResponseWriter, r *http.Request) bool {
+	if f.logSlow == "" || f.logSlow == "drip" && f.downloads.Add(1) > 1 {
+		return false
+	}
+	for r.Context().Err() == nil {
+		if f.logSlow == "drip" {
+			w.Write([]byte("."))
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return true
 }
 
 // pushTo moves a branch to a new commit whose parent is the branch's head.
@@ -89,11 +112,18 @@ func (f *fakeGitHub) prJSON(p *fakePR) map[string]any {
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/download/") && f.slowLog(w, r) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
 	if strings.HasPrefix(r.URL.Path, "/download/") { // the signed address a job's log redirects to
 		f.logAuth = r.Header.Get("Authorization")
+		if f.logGone {
+			w.WriteHeader(403)
+			return
+		}
 		w.Write([]byte(f.log))
 		return
 	}
@@ -219,6 +249,10 @@ func (f *fakeGitHub) repoPath(r *http.Request, p string, in map[string]any, say 
 		var n int
 		fmt.Sscanf(p, "/actions/runs/%d/jobs", &n)
 		_, concl, _ := strings.Cut(f.runs[n-1].state, "/")
+		if n == f.noJobs {
+			say(200, map[string]any{"jobs": []any{}})
+			return
+		}
 		say(200, map[string]any{"jobs": []any{map[string]any{"id": n * 10, "name": "quick", "conclusion": concl, "html_url": fmt.Sprintf("https://github.example/o/r/actions/runs/%d/job/%d", n, n*10)}}})
 	case p == "/actions/runs":
 		out := []map[string]any{}

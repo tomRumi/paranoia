@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"agent_orchestrator/pkg/connector"
@@ -49,7 +50,11 @@ func (c AdminClient) postFor(ctx context.Context, path string, in any, cap time.
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != 200 {
-		return nil, &AdminError{Status: resp.StatusCode, Path: path, Body: cut.Short(string(bytes.TrimSpace(b)), 400)}
+		keep := 400
+		if strings.HasPrefix(path, "/connector/") { // a connector's reason reaches the engineer whole, as long as the runner keeps it
+			keep = 4000
+		}
+		return nil, &AdminError{Status: resp.StatusCode, Path: path, Body: cut.Short(string(bytes.TrimSpace(b)), keep)}
 	}
 	return b, nil
 }

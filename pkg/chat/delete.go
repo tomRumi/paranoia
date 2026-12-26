@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,6 +95,11 @@ func (c *Chats) remove(ctx context.Context, chatID, by, expired int64) error {
 	if err := tx.QueryRow(ctx, busy, chatID).Scan(&work); err != nil {
 		return err
 	}
+	if !work { // the run that is deciding its memory notes has a copy of them
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.runs r JOIN ao.chats d ON d.id=r.chat_id WHERE d.notes_of=$1 AND r.status IN ('starting','running'))`, chatID).Scan(&work); err != nil {
+			return err
+		}
+	}
 	if work {
 		return ErrBusy
 	}
@@ -109,11 +115,32 @@ func (c *Chats) remove(ctx context.Context, chatID, by, expired int64) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	return c.trashFiles(context.WithoutCancel(ctx))
+	// the session is deleted: a picture's file that cannot be moved stays queued (ao.file_trash, tried again by Tick) and does not make the delete fail
+	if err := c.trashFiles(context.WithoutCancel(ctx)); err != nil {
+		log.Printf("chat: session %d is deleted, but a picture's file was not moved to the trash: %v", chatID, err)
+	}
+	return nil
 }
 
-// Forget removes what was said in a session, before its row goes: its runs' words, log and tool calls, its messages and pictures. A project's delete calls it too.
+// Forget removes what was said in a session, before its row goes: its runs' words, log, tool calls and refused web addresses, its messages and pictures. A project's delete calls it too.
 func Forget(ctx context.Context, tx pgx.Tx, chatID int64) error {
+	// the chats that decided its memory notes hold a copy of them: they go with it
+	copies, err := tx.Query(ctx, `SELECT id FROM ao.chats WHERE notes_of=$1 ORDER BY id FOR UPDATE`, chatID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(copies, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := Forget(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM ao.chats WHERE id=$1`, id); err != nil {
+			return err
+		}
+	}
 	// before the session's row (and with it the runs' chat_id) goes
 	rows, err := tx.Query(ctx, `SELECT id FROM (`+sessionRuns+`) s`, chatID)
 	if err != nil {
@@ -142,14 +169,15 @@ func ForgetCardResearch(ctx context.Context, tx pgx.Tx, projectID int64) error {
 	return clearRuns(ctx, tx, runs, "what it said was deleted with its project")
 }
 
-// clearRuns removes the words, log and tool calls of the runs; why becomes the reason of one that did not end ok.
+// clearRuns removes the words, log, tool calls and check commands of the runs; why becomes the reason of one that did not end ok.
 func clearRuns(ctx context.Context, tx pgx.Tx, runs []int64, why string) error {
 	// the mark first: the log collector reads it under this row lock, so no line is collected after the lines are deleted
 	if _, err := tx.Exec(ctx, `UPDATE ao.runs SET log_deleted_at=now(), result=NULL, recall_md=NULL, plan=NULL, received=NULL, grant_json=NULL, stop_reason=NULL,
 		reason=CASE WHEN status='ok' THEN NULL ELSE $2 END WHERE id=ANY($1)`, runs, why); err != nil {
 		return err
 	}
-	for _, q := range []string{`DELETE FROM ao.log_lines WHERE run_id=ANY($1)`, `DELETE FROM ao.tool_calls WHERE run_id=ANY($1)`} {
+	for _, q := range []string{`DELETE FROM ao.log_lines WHERE run_id=ANY($1)`, `DELETE FROM ao.tool_calls WHERE run_id=ANY($1)`, `DELETE FROM ao.egress_refusals WHERE run_id=ANY($1)`,
+		`DELETE FROM ao.run_checks WHERE run_id=ANY($1)`} {
 		if _, err := tx.Exec(ctx, q, runs); err != nil {
 			return err
 		}

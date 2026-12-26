@@ -179,6 +179,14 @@ type evRow struct {
 	At                   string
 }
 
+// checkRow is one command of run_check: Paranoia ran it and saw how it ended (ao.run_checks).
+type checkRow struct {
+	ID                          int64
+	Command, Output, Ended, Run string
+	At                          string
+	OK                          bool
+}
+
 type runNet struct {
 	ID                       int64
 	Agent                    string
@@ -194,6 +202,8 @@ type cardEvidence struct {
 	Missing  []string
 	Product  []evRow
 	Agent    []evRow
+	Checks   []checkRow // the newest commands
+	Older    []checkRow // every one before them, folded
 	Runs     []runNet
 }
 
@@ -205,6 +215,72 @@ func kindWords(kind string) string {
 	return proof.Describe(kind)
 }
 
+// CheckCount is all the commands the card holds, folded ones included.
+func (x cardEvidence) CheckCount() int { return len(x.Checks) + len(x.Older) }
+
+const checksUnfolded = 12
+
+// loadRunChecks fills x.Checks and x.Older; ended is the newest command with exit code 0, which can change what the rule says of an ended run.
+func (h *H) loadRunChecks(ctx context.Context, cardID int64, x *cardEvidence) (ended int64, err error) {
+	rows, err := h.DB.Query(ctx, `SELECT id, run_id, command, state, exit_code, coalesce(output,''), coalesce(why,''), created_at FROM ao.run_checks WHERE card_id=$1 ORDER BY id DESC`, cardID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r checkRow
+		var run int64
+		var state, why string
+		var exit *int
+		var at time.Time
+		if err := rows.Scan(&r.ID, &run, &r.Command, &state, &exit, &r.Output, &why, &at); err != nil {
+			return 0, err
+		}
+		r.Run, r.At = "R-"+strconv.FormatInt(run, 10), h.clock(at)
+		switch {
+		case exit != nil:
+			r.Ended, r.OK = "exit code "+strconv.Itoa(*exit), *exit == 0
+		case state == contract.RunCheckUnfinished:
+			r.Ended = "no exit code"
+			r.Output = strings.TrimSpace(why + "\n" + r.Output)
+		default:
+			r.Ended = "running"
+		}
+		if r.OK {
+			ended = max(ended, r.ID)
+		}
+		if len(x.Checks) < checksUnfolded {
+			x.Checks = append(x.Checks, r)
+		} else {
+			x.Older = append(x.Older, r)
+		}
+	}
+	return ended, rows.Err()
+}
+
+// applyRule applies the rule to the latest run that recorded a result (the tester's verdict goes through submit_result), once per ended run and state of the card's records.
+func (h *H) applyRule(ctx context.Context, x *cardEvidence, cardID int64, raw []byte, latest, ended int64) {
+	d := proof.Parse(raw)
+	var live bool
+	if h.DB.QueryRow(ctx, `SELECT id, status IN ('starting','running') FROM ao.runs WHERE card_id=$1 AND result IS NOT NULL ORDER BY id DESC LIMIT 1`, cardID).Scan(&x.CheckRun, &live) == nil {
+		var touched []string
+		var out []byte
+		if h.DB.QueryRow(ctx, `SELECT output FROM ao.effects WHERE card_id=$1 AND kind='publish' AND status='done' ORDER BY started_at DESC LIMIT 1`, cardID).Scan(&out) == nil {
+			touched = visitor.Touched(out)
+		}
+		ck := fmt.Sprintf("%d|%x|%s|%d|%d", x.CheckRun, md5.Sum(raw), strings.Join(touched, "\x00"), latest, ended)
+		rule, err := h.rules.get(ck, !live, func() (proof.Rule, error) { return h.check(ctx, h.DB, x.CheckRun, d, touched) })
+		switch {
+		case err != nil:
+			x.Check = "The rule could not be applied: " + oneLine(err.Error())
+		case len(rule.Missing) == 0:
+			x.Check = "complete: the product's record of the run shows what the project's kind of proof needs"
+		default:
+			x.Check, x.Missing = "not complete: the product's record of the run does not show", rule.Missing
+		}
+	}
+}
+
 func (h *H) loadCardEvidence(ctx context.Context, key string) (*cardEvidence, error) {
 	x := &cardEvidence{Key: key}
 	var cardID int64
@@ -212,8 +288,7 @@ func (h *H) loadCardEvidence(ctx context.Context, key string) (*cardEvidence, er
 	if err := h.DB.QueryRow(ctx, `SELECT c.id, coalesce(p.evidence,'{}'::jsonb) FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id WHERE p.prefix||'-'||c.no=$1`, key).Scan(&cardID, &raw); err != nil {
 		return nil, err
 	}
-	d := proof.Parse(raw)
-	x.Kind = kindWords(d.Kind)
+	x.Kind = kindWords(proof.Parse(raw).Kind)
 	rows, err := h.DB.Query(ctx, `SELECT e.id, e.kind, coalesce(e.title,''), a.name, a.kind='system', coalesce(e.run_id,0), f.n, coalesce(f.files,'{}'), coalesce(e.url,''),
 		coalesce(ar.sha256,''), coalesce(ar.file_name,''), e.created_at, max(e.id) OVER ()
 		FROM ao.evidence e JOIN ao.actors a ON a.id=e.created_by LEFT JOIN ao.artifacts ar ON ar.id=e.artifact_id LEFT JOIN ao.evidence_files f ON f.evidence_id=e.id
@@ -260,25 +335,11 @@ func (h *H) loadCardEvidence(ctx context.Context, key string) (*cardEvidence, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// the rule, applied to the latest run that recorded a result (the tester's verdict goes through submit_result); once per ended run and state of the card's records
-	var live bool
-	if h.DB.QueryRow(ctx, `SELECT id, status IN ('starting','running') FROM ao.runs WHERE card_id=$1 AND result IS NOT NULL ORDER BY id DESC LIMIT 1`, cardID).Scan(&x.CheckRun, &live) == nil {
-		var touched []string
-		var out []byte
-		if h.DB.QueryRow(ctx, `SELECT output FROM ao.effects WHERE card_id=$1 AND kind='publish' AND status='done' ORDER BY started_at DESC LIMIT 1`, cardID).Scan(&out) == nil {
-			touched = visitor.Touched(out)
-		}
-		ck := fmt.Sprintf("%d|%x|%s|%d", x.CheckRun, md5.Sum(raw), strings.Join(touched, "\x00"), latest)
-		rule, err := h.rules.get(ck, !live, func() (proof.Rule, error) { return h.check(ctx, h.DB, x.CheckRun, d, touched) })
-		switch {
-		case err != nil:
-			x.Check = "The rule could not be applied: " + oneLine(err.Error())
-		case len(rule.Missing) == 0:
-			x.Check = "complete: the product's record of the run shows what the project's kind of proof needs"
-		default:
-			x.Check, x.Missing = "not complete: the product's record of the run does not show", rule.Missing
-		}
+	ended, err := h.loadRunChecks(ctx, cardID, x)
+	if err != nil {
+		return nil, err
 	}
+	h.applyRule(ctx, x, cardID, raw, latest, ended)
 	rows, err = h.DB.Query(ctx, `SELECT r.id, a.name, (SELECT count(DISTINCT host) FROM ao.egress_hosts WHERE run_id=r.id), (SELECT coalesce(sum(requests),0) FROM ao.egress_hosts WHERE run_id=r.id),
 		(SELECT coalesce(sum(refused),0) FROM ao.egress_hosts WHERE run_id=r.id), (SELECT count(*) FROM ao.tool_calls WHERE run_id=r.id AND `+contract.AgentRefusedSQL+`)
 		FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id WHERE r.card_id=$1 ORDER BY r.id DESC LIMIT 12`, cardID)

@@ -54,21 +54,3 @@ func (c *C) delegationSave(w http.ResponseWriter, r *http.Request, u *core.User)
 		http.Redirect(w, r, "/settings/deputy?saved=1", http.StatusSeeOther)
 	}
 }
-
-// sourceSave names the project whose repository a run with no card reads in /work (setting source_project), or takes it back. The owner only; the checks, the save and its history row are
-// the service's.
-func (c *C) sourceSave(w http.ResponseWriter, r *http.Request, u *core.User) {
-	if !u.CanDecide() {
-		http.Error(w, "Only the owner changes this setting.", http.StatusForbidden)
-		return
-	}
-	var ref contract.Refusal
-	switch err := c.Settings.SetSourceProject(r.Context(), contract.ActorID(u.ID), r.FormValue("project")); {
-	case errors.As(err, &ref):
-		http.Error(w, ref.Text, ref.Code)
-	case err != nil:
-		http.Error(w, err.Error(), 500)
-	default:
-		http.Redirect(w, r, "/settings/deputy?saved=1", http.StatusSeeOther)
-	}
-}

@@ -4,6 +4,8 @@ package broker
 
 import (
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/evidence"
+	"agent_orchestrator/pkg/store"
 	"context"
 	"errors"
 	"fmt"
@@ -182,7 +184,12 @@ func (g *Grant) HasFactoryTool(n string) bool {
 }
 
 // Refusal names the matrix row that refuses a factory tool to this run's agent ("description is ro for tester"); "" when no row does.
-func (g *Grant) Refusal(tool string) string { return g.Perms.Refusal(g.Agent, tool) }
+func (g *Grant) Refusal(tool string) string {
+	if tool == contract.RunCheckTool {
+		return "run_check is for a run whose own look a gate or a tester's pass rests on; this run's step asks for none"
+	}
+	return g.Perms.Refusal(g.Agent, tool)
+}
 
 // Server returns the grant of one MCP server by name.
 func (g *Grant) Server(n string) *ServerGrant {
@@ -223,6 +230,11 @@ func BuildGrant(ctx context.Context, q Querier, runKey string) (Grant, error) {
 		// Its one output is its final reply, which the research call reads (pkg/chat Runner.reply); a typed result would be free text the query role reads, and ux_ideas would be cards.
 		g.Perms, g.FactoryTools = contract.Perms{}, nil
 	}
+	if g.CardID != 0 && !noTools {
+		if err := addRunCheck(ctx, q, &g); err != nil {
+			return g, err
+		}
+	}
 	if g.Provider, err = providerGrant(ctx, q, provID, model, g.Project); err != nil {
 		return g, err
 	}
@@ -252,13 +264,37 @@ func BuildGrant(ctx context.Context, q Querier, runKey string) (Grant, error) {
 	return g, narrowWoken(ctx, q, &g)
 }
 
-// narrowWoken: a run the deputy-owner was woken for (its chat is bound to one project) reaches its own tools only, which hold it to that project: no other server, no credential file, no factory tool.
+// addRunCheck gives the run that must show its own look the tool that records one (evidence.WantsRunCheck, the rule the brief reads too). It is not a row of the agent's permissions: an agent saved
+// before the tool existed has it as well.
+func addRunCheck(ctx context.Context, q Querier, g *Grant) error {
+	var role, kind string
+	if err := q.QueryRow(ctx, `SELECT a.move_role, coalesce(p.evidence->>'kind','') FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id LEFT JOIN ao.projects p ON p.id=r.project_id WHERE r.id=$1`, g.RunID).Scan(&role, &kind); err != nil {
+		return err
+	}
+	step, node, err := store.RunStep(ctx, q, g.RunID)
+	if err != nil {
+		return err
+	}
+	if evidence.WantsRunCheck(step, node, kind, role) {
+		g.FactoryTools = append(g.FactoryTools, contract.RunCheckTool)
+	}
+	return nil
+}
+
+// narrowWoken: a run the deputy-owner was woken for (its chat is bound to one project) reaches its own tools only, which hold it to that project: no other server, no credential file, no factory
+// tool. A run that decides memory notes (its chat decides_notes) reaches less: decide_notes alone, so what it reads in a note can move nothing else.
 func narrowWoken(ctx context.Context, q Querier, g *Grant) error {
-	var woken bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id WHERE r.id=$1 AND c.runs_project_id IS NOT NULL)`, g.RunID).Scan(&woken); err != nil || !woken {
+	var woken, decides bool
+	if err := q.QueryRow(ctx, `SELECT coalesce(bool_or(c.runs_project_id IS NOT NULL),false), coalesce(bool_or(c.decides_notes),false) FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id WHERE r.id=$1`, g.RunID).
+		Scan(&woken, &decides); err != nil || !(woken || decides) {
 		return err
 	}
 	g.Servers = slices.DeleteFunc(g.Servers, func(s ServerGrant) bool { return s.Name != deputyToolsServer })
+	if decides {
+		for i := range g.Servers {
+			g.Servers[i].Tools = []string{contract.DecideNotesTool}
+		}
+	}
 	g.Files, g.Perms, g.FactoryTools = nil, contract.Perms{}, nil
 	return nil
 }

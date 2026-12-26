@@ -3,7 +3,7 @@
 // a pass needs; the broker applies it in submit_result (pkg/broker/result.go) and the run is told it in /inbox/ready.md (pkg/render), both through this package.
 //
 //	web      built (pkg/visitor): two screenshots stored as real images, and the target's own health at submit; how the tester looks is advice, not a rule
-//	files    built: a change whose user meets files or code, no screen: the changed files from the product's own diff of the card branch, and a command the run's recorded tool calls show ended ok
+//	files    built: a change whose user meets files or code, no screen: the changed files from the product's own diff of the card branch, and a command Paranoia ran for the run (run_check) that ended with exit code 0
 //	cli      NOT built yet: the command run, its output and exit code shown
 //	library  NOT built yet: the function called in a test, the result shown
 //	api      NOT built yet: the endpoint called, the response shown
@@ -74,6 +74,14 @@ func Unjudgeable(d Declared) string {
 		return "The project declares the evidence kind web without the site address a tester opens. Add the address under Evidence in the project's settings."
 	}
 	return ""
+}
+
+// Reword names send_back where a text names bug or fail: at a step an agent's gate reads (graph.ReadByGate) those words are refused.
+func Reword(text string, gateStep bool) string {
+	if !gateStep {
+		return text
+	}
+	return strings.NewReplacer("a bug or a fail", "a send_back", "bug (or fail)", "send_back", "bug or send_back", "send_back", "bug or fail", "send_back").Replace(text)
 }
 
 // Check applies the rule of the project's kind to the run. touched are the pages the card's publish returned.
@@ -147,11 +155,11 @@ func Brief(d Declared, pages []string) string {
 }
 
 const filesBrief = "Evidence: this project's changes are files or code, so your pass needs evidence the product records itself, and the broker refuses a pass without it: (1) the changed files: the product reads the card's branch against main from the project repository when your run starts, you attach nothing for it; " +
-	"(2) what you ran: run the command the acceptance names in your shell (the product reads your run's own recorded tool calls; a command that did not end ok does not count). Text you attach with attach_evidence kind diff or transcript is for the reviewer to read, it is not the proof. A change you could not run is a bug or a fail, not a pass.\n"
+	"(2) what you ran: call the factory tool run_check with the command the acceptance names; Paranoia runs it in your container and records it, and only exit code 0 counts (a command in your own shell is not recorded as the look). Text you attach with attach_evidence kind diff or transcript is for the reviewer to read, it is not the proof. A change you could not run is a bug or a fail, not a pass.\n"
 
 // filesMissing: the changed files and what was run come from the product's record, never from text the agent wrote (R3 of the slice-6 review). The changed files are the evidence row of kind branch_diff
 // the app wrote when the run was prepared (cmd/ao/change.go recordChange: git diff of the card's branch against main, from the bare repository; attach_evidence cannot write that kind). What was run is
-// the run's own tool lines (the same record the browser rule reads, ao.log_lines kind 'tool', via visitor.SettledCalls): at least one command call that ended ok.
+// the product's own record of a command it ran for the run (evidence.Looked).
 func filesMissing(ctx context.Context, q visitor.Q, runID int64) ([]string, error) {
 	var m []string
 	// the run's newest record of the branch: a diff is a change; the sentence that says the branch is main is a record that there is none; a project with no repository says so in its own words
@@ -185,31 +193,12 @@ func filesMissing(ctx context.Context, q visitor.Q, runID int64) ([]string, erro
 	case body != evidence.NoRepositoryText && !evidence.Changed(body):
 		m = append(m, "the card's branch changes no file against main (the product's record of it), so there is no change for a pass to rest on: report what you saw as bug or fail, or ask the owner")
 	}
-	rows, err = q.Query(ctx, `SELECT text FROM ao.log_lines WHERE run_id=$1 AND kind='tool' ORDER BY seq`, runID)
+	ran, err := evidence.Looked(ctx, q, `r.id=$1`, runID)
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
-	for rows.Next() {
-		var t string
-		if err := rows.Scan(&t); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		lines = append(lines, t)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	ran := false
-	for _, c := range visitor.SettledCalls(lines) {
-		if evidence.IsCommand(c) {
-			ran = true
-		}
-	}
 	if !ran {
-		m = append(m, "the product's record of your run shows no command that ended ok: run what the acceptance names in your shell (text you attach is not the record). The product reads your run's log about once a second: if you ran it just now, wait a few seconds and submit again")
+		m = append(m, "no command of your run through run_check ended with exit code 0: call the factory tool run_check with what the acceptance names (a command in your own shell is not recorded as the look, and text you attach is not one)")
 	}
 	return m, nil
 }

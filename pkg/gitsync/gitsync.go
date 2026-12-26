@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,6 +38,9 @@ type Store struct {
 	// Remote says whether a project's repository is on the code host, where, and with which token for this one call. nil, or ok false: the bare repository on this box is the
 	// project's only one.
 	Remote func(ctx context.Context, project string) (r Remote, ok bool, err error)
+
+	mu       sync.Mutex
+	fetching map[string]*viewFetch // the refresh of each project's view copy that is under way (view.go)
 }
 
 // Remote is a project's repository on the code host.
@@ -86,9 +90,9 @@ func (s *Store) runEnv(ctx context.Context, env []string, args ...string) (strin
 	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.Script, args...)
-	if env != nil {
-		cmd.Env = append(os.Environ(), env...)
-	}
+	// the script waits for its turn on the repository only until shortly before this, so that it says why instead of being killed
+	deadline, _ := ctx.Deadline()
+	cmd.Env = append(append(os.Environ(), env...), fmt.Sprintf("AO_GIT_DEADLINE=%d", deadline.Unix()))
 	// The script starts children (the helper container's client, a fetch). When the time runs out the whole process group goes, not bash alone: nothing the script started may finish after
 	// the caller has been told "not in time" (slice-5 recheck N4). WaitDelay bounds the wait for pipes a survivor might still hold.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -156,32 +160,38 @@ func (s *Store) Init(ctx context.Context, project, source string) error {
 // remote runs one of the script's commands that talk to the code host (pull before a wake, push after a take-back) for a project that has a Remote; for one without, nothing. branch is the
 // card's branch; "" (a pull only) is main alone.
 func (s *Store) remote(ctx context.Context, cmd, project, branch string) error {
+	_, err := s.remoteAt(ctx, cmd, filepath.Join(s.Dir, project+".git"), project, branch)
+	return err
+}
+
+// remoteAt is remote on the bare repository given; hosted says whether the project has a Remote at all.
+func (s *Store) remoteAt(ctx context.Context, cmd, bare, project, branch string) (hosted bool, err error) {
 	if s.Remote == nil {
-		return nil
+		return false, nil
 	}
 	r, ok, err := s.Remote(ctx, project)
 	if err != nil || !ok {
-		return err
+		return false, err
 	}
 	if !slugRe.MatchString(project) {
-		return fmt.Errorf("%q cannot name a repository", project)
+		return true, fmt.Errorf("%q cannot name a repository", project)
 	}
 	if err := checkRemoteURL(project, r.URL); err != nil {
-		return err
+		return true, err
 	}
 	auth := r.authHeader()
 	env := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: " + auth}
 	if r.Base == "" {
 		r.Base = "main"
 	}
-	if _, _, err = s.runEnv(ctx, env, cmd, filepath.Join(s.Dir, project+".git"), r.URL, branch, r.Base); err != nil {
+	if _, _, err = s.runEnv(ctx, env, cmd, bare, r.URL, branch, r.Base); err != nil {
 		msg, _ := redact.New(r.Token, strings.TrimPrefix(strings.TrimPrefix(auth, "Basic "), "token ")).String(err.Error())
 		if se := (*scriptError)(nil); errors.As(err, &se) && se.rc == exitDiverged {
-			return &DivergedError{Words: msg}
+			return true, &DivergedError{Words: msg}
 		}
-		return errors.New(msg)
+		return true, errors.New(msg)
 	}
-	return nil
+	return true, nil
 }
 
 // checkRemoteURL lets through only an address the bot token may travel to: https, or http to this machine itself (the code host on the loopback). Not file:, ext: or ssh: (the script

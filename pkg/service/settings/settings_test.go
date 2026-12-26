@@ -359,38 +359,3 @@ func TestDeputyMaySwitchesDefaultOffAndAreReadLive(t *testing.T) {
 		t.Error("an unknown class was read as off")
 	}
 }
-
-// Slice 5 (DO knowledge): one setting names the project whose repository a card-less run (a chat, a check) reads. That project already holds the repository, the code host's token and
-// the webhook, so nothing is made twice. Only a project with a repository may be named; "" takes it back.
-func TestTheSourceProjectIsOneSettingNamingAProjectWithARepository(t *testing.T) {
-	s, st := setup()
-	st.AddCodeProject("paranoia")
-	st.AddCodeProject("site")
-	ctx := context.Background()
-
-	p, err := s.SourceProject(ctx)
-	if err != nil || p.Current != "" || len(p.Options) != 2 || p.Options[0] != "paranoia" {
-		t.Fatalf("nothing is named at first and the projects with a repository are offered: %+v %v", p, err)
-	}
-	refused(t, s.SetSourceProject(ctx, owner, "no-such"), 422, "no-such")
-	refused(t, s.SetSourceProject(ctx, owner, "ao"), 422, "ao")
-	untouched(t, st, "source_project")
-	if err := s.SetSourceProject(ctx, 0, "paranoia"); err == nil {
-		t.Fatal("a save with no actor was accepted")
-	}
-	if err := s.SetSourceProject(ctx, owner, "paranoia"); err != nil {
-		t.Fatal(err)
-	}
-	if st.Row("source_project") != `"paranoia"` || st.UpdatedBy("source_project") != int64(owner) {
-		t.Fatalf("row %s by %d", st.Row("source_project"), st.UpdatedBy("source_project"))
-	}
-	if h := st.History(); len(h) != 1 || h[0].Action != "settings.source_project" || !strings.Contains(h[0].Summary, "paranoia") {
-		t.Fatalf("history: %+v", h)
-	}
-	if p, _ := s.SourceProject(ctx); p.Current != "paranoia" {
-		t.Fatalf("current: %+v", p)
-	}
-	if err := s.SetSourceProject(ctx, owner, ""); err != nil || st.Row("source_project") != "" {
-		t.Fatalf("clearing: %v, row %q", err, st.Row("source_project"))
-	}
-}

@@ -150,6 +150,7 @@ type HostCheckAnswer struct {
 	Problems   []string `json:"problems"`
 	Text       string   `json:"text"`
 	Class      string   `json:"class,omitempty"` // as CheckAnswer.Class
+	Lacks      []string `json:"lacks,omitempty"` // rights the token is missing on a host that otherwise works; empty: confirmed there; nil: the module cannot tell
 }
 
 var repoElemRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)

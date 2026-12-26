@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Slice-end step 7, "outside systems observed" (read-only: GET only, nothing is written anywhere). Every "ok" the slice reported about an outside system is checked against the system itself:
-#  - for every project of the owner's config that has a connector (AO_CONFIG_DIR, a vps_config checkout: projects/*/settings.json "connector"; ci/owner.sh): the product's own health path, `ao connhealth <slug>...` run as the app user on the owner's instance (cmd/ao/connhealth.go):
+#  - for every project of the owner's config that has a connector (AO_CONFIG_DIR, a checkout of the config repository: projects/*/settings.json "connector"; ci/owner.sh): the product's own health path, `ao connhealth <slug>...` run as the app user on the owner's instance (cmd/ao/connhealth.go):
 #    it asks the broker's admin socket for the connector's `health` (design 4.6), the call the engine makes (pkg/broker/adminclient.go Call, answered by Admin.runVerb, pkg/broker/connector.go), so the
 #    broker holds the project's secrets and runs the connector as ao_broker. This script holds no secret and makes no second copy of the connector call. A project the owner's config has and the
 #    instance does not is said in words; without owner config no project is asked, and that is said; an answer that is not the contract's JSON, or a connector that refuses, is printed in the connector's own words and is red. Needs the box's names and the sudo password's variable (ops/box-env.sh; the password is never printed) and the deployed

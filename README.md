@@ -17,7 +17,8 @@ Paranoia is for true autonomous agent orchestration with minimal human intervent
 It was purpose built for that reason. 
 The 3 focus areas are 
 - visibility: of what was done, what is in the queue, aka work to be done, and pending decisions as well as past decisions all at a glance.
-- security: true agent isolation, agents cannot fake tests, have real isolation environment.
+- security: true agent isolation. An agent cannot fake that a check ran: Paranoia runs the command
+  itself and keeps its exit code.
 - productivity: paranoia self-learns through the concept of the Deputy Owner agent, which sits outside of projects and has the responsibility and
   the tools to monitor and manage Paranoia as an always on, active DevOps engineer.
 
@@ -166,10 +167,16 @@ purpose.
 
 What it does not protect against: anyone with root on the host, the owner's own login, the model
 provider you choose, data an agent sends to a host its allow-list permits, a secret you put into a
-container, or prompt injections a classifier does not recognise. The run log, including which
-commands a reviewer ran, is written inside the agent's own container, so an agent that sets out to
-forge its log could. Gate decisions, tool-server calls and network requests are recorded outside
-it, by the app, the broker and the proxy. It runs on one host with no high availability.
+container, or prompt injections a classifier does not recognise. It runs on one host with no high
+availability.
+
+A command counts as a reviewer's or a tester's own check only when Paranoia ran it: the agent asks
+through a tool, the app starts it in the run's container and reads its exit code from outside. The
+run log is written inside the agent's container, so an agent could forge it, and no gate reads it.
+Paranoia does not judge what a command proves: one that always succeeds counts too, and its output
+comes from inside the container. The command is on the card for the owner to read. Files an agent
+attaches (screenshots, reports) are the agent's word
+([who records what](docs/how-it-works.md#gates-and-evidence)).
 
 ## Why it is built this way
 

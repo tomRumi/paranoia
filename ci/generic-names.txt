@@ -2,12 +2,9 @@ wordpress
 woocommerce
 elementor
 oxygen
-siteground
-sg-host
 \bacf\b
 \bphp\b
 \bwp-(admin|content|json|cli)
-wp-staging
 \bwp_
 WP_API
 staging

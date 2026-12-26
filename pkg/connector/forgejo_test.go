@@ -56,26 +56,27 @@ func installExe(t *testing.T, exe, name string) *Runner {
 // names replaced) with the fields of this fake's state filled in. Its merge rules are Forgejo's as seen live: fast-forward-only only, a protected path refused with Forgejo's own
 // words, the required check read from the COMMIT STATUS (which any writer can post: the hole R20 b closes in the connector), the pinned head checked last.
 type fakeForgejo struct {
-	t         *testing.T
-	srv       *httptest.Server
-	token     string
-	mu        sync.Mutex
-	branches  map[string]string // name -> commit; "main" is the base
-	prs       []*fakePR
-	runs      []fakeRun
-	statuses  map[string]string // sha -> a commit status someone posted
-	fence     map[string]bool   // branch -> its request changes a protected path
-	calls     []string
-	merges    []map[string]any
-	pullsFail int // from the Nth listing of open requests on, Forgejo answers 500 (0: never)
-	pullsSeen int
-	mergeErr  *fakeAnswer            // set: every merge is answered with it (a refusal of another kind)
-	protect   []string               // the status checks the base branch's protection requires (none: an unprotected base branch)
-	autoGreen bool                   // a new request's head gets a green run (and the status its runner posts)
-	workflows []string               // workflow files in the repository (".forgejo/workflows/ci.yml"): what GET /contents/<dir> lists
-	noActions bool                   // the repository has Actions turned off (has_actions false)
-	checks    map[string][]fakeCheck // sha -> the commit statuses on it (the combined status)
-	comments  []map[string]any       // the comments of every merge request
+	t              *testing.T
+	srv            *httptest.Server
+	token          string
+	mu             sync.Mutex
+	branches       map[string]string // name -> commit; "main" is the base
+	prs            []*fakePR
+	runs           []fakeRun
+	statuses       map[string]string // sha -> a commit status someone posted
+	fence          map[string]bool   // branch -> its request changes a protected path
+	calls          []string
+	merges         []map[string]any
+	pullsFail      int // from the Nth listing of open requests on, Forgejo answers 500 (0: never)
+	pullsSeen      int
+	mergeErr       *fakeAnswer            // set: every merge is answered with it (a refusal of another kind)
+	protect        []string               // the status checks the base branch's protection requires (none: an unprotected base branch)
+	autoGreen      bool                   // a new request's head gets a green run (and the status its runner posts)
+	workflows      []string               // workflow files in the repository (".forgejo/workflows/ci.yml"): what GET /contents/<dir> lists
+	noActions      bool                   // the repository has Actions turned off (has_actions false)
+	checks         map[string][]fakeCheck // sha -> the commit statuses on it (the combined status)
+	comments       []map[string]any       // the comments of every merge request
+	commentsDenied bool
 }
 
 type fakePR struct {
@@ -273,7 +274,14 @@ func (f *fakeForgejo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		say(200, map[string]any{"total_commits": n})
 	case r.Method == "GET" && strings.HasPrefix(p, "/issues/") && strings.HasSuffix(p, "/comments"):
+		if f.commentsDenied {
+			say(403, map[string]any{"message": "token does not have at least one of required scope(s): [read:issue]"})
+			return
+		}
 		say(200, append([]map[string]any{}, f.comments...))
+	case r.Method == "POST" && strings.HasPrefix(p, "/issues/") && strings.HasSuffix(p, "/comments"): // only the job's token posts here
+		f.comments = append(f.comments, map[string]any{"user": map[string]any{"login": "forgejo-actions"}, "body": in["body"]})
+		say(201, map[string]any{})
 	case r.Method == "GET" && p == "/actions/runs":
 		list := tmpl(f.t, "runs")
 		one := list["workflow_runs"].([]any)[0].(map[string]any)

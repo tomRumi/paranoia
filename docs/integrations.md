@@ -35,11 +35,44 @@ at **Save and check**.
 3. On a project's Settings, **Pick a code host and repository…** opens the pick: choose the host, **Show its repositories**, pick one, and **Save and check**. The page then
    shows the connector's health and whether the host calls Paranoia's webhook (else the project is poll-only). A project configured by hand keeps working; **Configure by hand**
    goes back to it.
-4. A run with no card (a chat turn, a deputy check) has an empty `/work` unless "Source it reads" is set on Settings, Deputy-owner (that page, not an Integrations page): a pick of the projects that hold a repository. With
-   one named, `/work` holds that project's repository read-only at the commit this build was made from (main when the build knows none). The project keeps its own code host, token and
-   webhook; nothing is made twice. Name the project that holds Paranoia's own repository and the deputy-owner reads the source of the app it runs. Nothing written there is ever taken back.
+4. A run with no card (a chat turn, a deputy check) finds the code of the project it is about in `/work`, read-only, at the newest commit of the base branch: the chat's project, else the project
+   the chat starts runs for, else the checked card's. The code host is asked at each turn and waited for at most 30 seconds; when it does not answer, the newest copy this box has is shown and said
+   to be possibly old. A chat about no project, and an agent with open web access other than the deputy-owner, gets an empty `/work` and is told why. The deputy-owner also has Paranoia's own
+   source, the release the app runs, in `/paranoia` in every run. Nothing written is ever taken back, and there is nothing to set.
 
 Paranoia hands the bot token to the connector only; agents never see it.
+
+### The log of a red job
+
+When a project's checks are red, the engineer gets each failed job with its link and the end of its log. GitHub gives job logs over its API, so nothing is needed there. Forgejo's API
+gives none: a job's log is there only when the job posts its end on the pull request itself. The bot token needs `read:issue` to read it. To post it, write the output to a file in the
+steps that can fail (`set -o pipefail; make test 2>&1 | tee ci.log`) and add this as the job's last step:
+
+```yaml
+      - name: the end of a red log goes on the pull request
+        if: failure() && forgejo.ref != 'refs/heads/main'   # main: the base branch, which has no pull request
+        env:
+          TOKEN: ${{ forgejo.token }}
+          API: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}
+          BRANCH: ${{ forgejo.head_ref || forgejo.ref_name }}   # on pull_request, ref_name is the request, not its branch
+          SHA: ${{ forgejo.event.pull_request.head.sha || forgejo.sha }}
+          JOB: test
+        run: |
+          auth() { printf 'Authorization: token %s' "$TOKEN"; }
+          pr=
+          for i in $(seq 20); do
+            pr=$(auth | curl -fsS -H @- "$API/pulls?state=open&sort=recentupdate&limit=50&page=1" | jq -r 'first(.[] | select(.head.ref == env.BRANCH) | .number) // empty')
+            [ -n "$pr" ] && break
+            sleep 15   # the pull request may not be open yet
+          done
+          [ -n "$pr" ] || { echo "no open pull request for $BRANCH"; exit 1; }
+          tail -n 200 ci.log | tail -c 10000 | jq -Rs '{body: "<!-- ci-log sha=\(env.SHA) job=\(env.JOB) -->\n~~~~~~~~\n\(rtrimstr("\n"))\n~~~~~~~~\n"}' > ci-log.json
+          auth | curl -fsS -o /dev/null -H @- -H 'Content-Type: application/json' --data-binary @ci-log.json "$API/issues/$pr/comments"
+```
+
+- The job's image needs `bash`, `curl` (7.55 or newer) and `jq`; many language images have no `jq`.
+- `JOB` must be the job's name as Forgejo shows it (the job's `name:`, else its key).
+- A log written to a file is not masked: whatever the output holds is posted on the pull request, so it must hold no secret.
 
 ## Skill sources (`/integrations/skills`)
 

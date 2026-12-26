@@ -25,7 +25,9 @@ _status() { # state text [rev version] : the outcome the Update Paranoia page sh
 }
 fin= t=   # fin: a final status was written; t: the release's scratch directory
 status() { _status "$@"; case $1 in running) ;; *) fin=1;; esac; }
-trap 'rc=$?; [ -z "$t" ] || rm -rf -- "$t"; [ -n "$fin" ] || [ -z "$NOW$started" ] || _status failed "The deploy stopped unexpectedly (exit $rc) at ${tip:0:7}; see journalctl -u paranoia-deploy-now. deploy.sh restores on its own failures." "${tip:-}" "${ver:-}"' EXIT
+# said <fallback>: the words ops/deploy.sh left about how it ended (it looked: ops/outcome.sh), else the fallback
+said() { if [ -s $ST/outcome ]; then cat $ST/outcome; else echo "$1"; fi; }
+trap 'rc=$?; [ -z "$t" ] || rm -rf -- "$t"; [ -n "$fin" ] || [ -z "$NOW$started" ] || _status failed "$(said "The deploy stopped unexpectedly (exit $rc) at ${tip:0:7}; what runs now was not checked: see the Health page and journalctl -u paranoia-deploy-now.")" "${tip:-}" "${ver:-}"' EXIT
 trap 'exit 143' TERM
 started= tip= ver=
 later() { # log-text status-text [rev] : the box cannot deploy now. The timer's tick ends 0 (the next tick tries again). The owner's request stays pending: status "waiting", queued, and exit 75, on which
@@ -33,6 +35,7 @@ later() { # log-text status-text [rev] : the box cannot deploy now. The timer's 
   echo "autodeploy: $1; next tick"; [ -n "$NOW" ] || exit 0
   status waiting "$2 Nothing has changed yet: the request is queued and starts by itself when this ends." "${3:-}"; exit 75
 }
+rm -f $ST/outcome   # an earlier deploy's words say nothing about this run
 [ -z "$NOW" ] || status running "The box is checking Forgejo's main."
 # one deploy at a time: the deploy lock (ops/deploy.sh takes it too, a deploy by hand waits there) and root's CI lock (a root half of CI deploys and restores instances);
 # either taken: this tick does nothing. deploy.sh below inherits the hold (PARANOIA_DEPLOY_LOCKED).
@@ -45,16 +48,16 @@ if [ -n "$NOW" ] && [ "$(awk '{print $3; exit}' /srv/ao_app/run/deploy/request 2
   dep=$(head -c 40 /var/lib/paranoia/deployed.ao_app 2>/dev/null || true)
   [ -n "$dep" ] && [ -d "$B/$dep" ] || { status failed "No deployed release was found to connect the memory service from."; exit 1; }
   # as an update: never while a run is live (the broker must restart to get the address, and the seed needs it); queued, it starts by itself when they end
-  live=$(sudo -u postgres psql -d agent_orchestrator -tAc "select count(*) from ao.runs where status in ('starting','running')")
+  live=$(sudo -u ao_app psql -d agent_orchestrator -tAc "select count(*) from ao.runs where status in ('starting','running')")
   [ "$live" = 0 ] || later "$live run(s) live: the memory service waits" "$live agent run(s) are live (the deputy-owner's own run counts): the memory service is connected when they end." "$dep"
   status running "Connecting the memory service (harness-memory) from the running release ${dep:0:7}." "$dep"
-  : > $ST/notes; rc=0; PARANOIA_DEPLOY_NOTES=$ST/notes bash "$B/$dep/ops/memory/attach.sh" || rc=$?
+  : > $ST/notes; rc=0; PARANOIA_DEPLOY_NOTES=$ST/notes PARANOIA_DEPLOY_OUTCOME=$ST/outcome bash "$B/$dep/ops/memory/attach.sh" || rc=$?
   n=$(paste -sd ' ' $ST/notes 2>/dev/null || true)
   case $rc in   # attach.sh: 10 no hms in this release; else ops/deploy.sh's own (0 healthy, 4 runs but a part did not follow, else failed)
     0) status deployed "The memory service is connected (release ${dep:0:7}).${n:+ $n}" "$dep";;
     4) status deployed "The memory service is connected (release ${dep:0:7}), but: ${n:-a part did not follow (journalctl -u paranoia-deploy-now)}" "$dep";;
     10) status failed "The running release ${dep:0:7} carries no memory service; nothing changed." "$dep"; exit 1;;
-    *) status failed "The memory service could not be connected (exit $rc).${n:+ $n} See journalctl -u paranoia-deploy-now." "$dep"; exit 1;;
+    *) status failed "The memory service could not be connected (exit $rc). $(said "${n:+$n }See journalctl -u paranoia-deploy-now.")" "$dep"; exit 1;;
   esac
   exit 0
 fi
@@ -95,7 +98,7 @@ if [ -s $ST/hold ]; then read -r hrev htip < $ST/hold || true
   fi
   rm -f $ST/hold $ST/hold.told
 fi
-live=$(sudo -u postgres psql -d agent_orchestrator -tAc "select count(*) from ao.runs where status in ('starting','running')")
+live=$(sudo -u ao_app psql -d agent_orchestrator -tAc "select count(*) from ao.runs where status in ('starting','running')")
 [ "$live" = 0 ] || later "$live run(s) live: main $tip waits" "$live agent run(s) are live (the deputy-owner's own run counts)." "$tip"
 # the memory service at the tip's pin
 hpin=$(git -C $MAO show "$tip:ops/pins.txt" | sed -n 's/^HMS_COMMIT=//p')
@@ -125,14 +128,14 @@ deploy_text() {
     0) echo "main ${tip:0:7} ($ver) runs on production, healthy.${n:+ $n}";;
     3) echo "main ${tip:0:7} ($ver): ${n:-nothing was deployed; a step before any change failed}. ${dep:0:7} runs on, unchanged.";;
     4) echo "main ${tip:0:7} ($ver) runs on production, but: ${n:-a part of it did not follow (journalctl -u paranoia-autodeploy)}";;
-    *) echo "main ${tip:0:7} ($ver) failed its deploy; the previous revision ${dep:0:7} runs again.${n:+ $n}";;
+    *) echo "main ${tip:0:7} ($ver) failed its deploy (exit $1). What runs now was not checked: see the Health page and journalctl -u paranoia-autodeploy.${n:+ $n}";;
   esac
 }
-: > $ST/notes; rc=0; PARANOIA_DEPLOY_NOTES=$ST/notes bash $B/$tip/ops/deploy.sh || rc=$?   # set -e: the exit is read, not fatal
+: > $ST/notes; rc=0; PARANOIA_DEPLOY_NOTES=$ST/notes PARANOIA_DEPLOY_OUTCOME=$ST/outcome bash $B/$tip/ops/deploy.sh || rc=$?   # set -e: the exit is read, not fatal
 if [ $rc = 0 ]; then
-  rm -f $ST/failed; status deployed "$(deploy_text 0)" "$tip" "$ver"; notify "Paranoia $ver deployed" "$(deploy_text 0)" 2
+  x=$(said "$(deploy_text 0)"); rm -f $ST/failed; status deployed "$x" "$tip" "$ver"; notify "Paranoia $ver deployed" "$x" 2
 else
-  echo "$tip" > $ST/failed; status failed "$(deploy_text $rc)" "$tip" "$ver"
-  notify "Paranoia $ver: deploy failed" "$(deploy_text $rc) journalctl -u paranoia-autodeploy" 4
+  x=$(said "$(deploy_text $rc)"); echo "$tip" > $ST/failed; status failed "$x" "$tip" "$ver"
+  notify "Paranoia $ver: deploy failed" "$x journalctl -u paranoia-autodeploy" 4
   exit 1
 fi

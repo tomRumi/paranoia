@@ -400,7 +400,7 @@ func TestReadyMdNamesTheEvidenceTheGateAfterTheStepAsksFor(t *testing.T) {
 	}
 	// n10 (Check result) is the approver of the Build gate n11 (it consumes n10): told only the reviewer's own check, never the screenshot and diff it judges
 	got := ready("n10")
-	has(got, head, `- reviewer_check "Reviewer ran the checks itself"`, "run a command with your tools", "[own-check]")
+	has(got, head, `- reviewer_check "Reviewer ran the checks itself"`, "call the factory tool run_check", "[own-check]")
 	lacks(got, "screenshot", `- diff`, "[kind:")
 	// n8 (Implement) is the work step the Build gate n11 judges (its next is the agent n10): it is asked for the screenshot and the diff
 	got = ready("n8")
@@ -667,5 +667,50 @@ func TestTheToolTimeoutOfARunFollowsTheResearchWait(t *testing.T) {
 		if err := json.Unmarshal(files["config/role.json"], &role); err != nil || role.Timeout != c.want {
 			t.Fatalf("research wait %d min: tool_timeout_seconds %d, want %d (%v)", c.research, role.Timeout, c.want, err)
 		}
+	}
+}
+
+// A judging step of a card that runs without a step is told which and why (PAR-56); the step that does the work is not.
+func TestReadyMdNamesTheStepsLeftOutToTheStepThatJudges(t *testing.T) {
+	ctx := context.Background()
+	pool, err := store.Open(ctx, dbtest.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := seed.Apply(ctx, pool, "../../seed", seed.Options{ProjectsDir: "../../ci/fixtures/projects", HarnessDir: t.TempDir(), ContractOK: true}); err != nil {
+		t.Fatal(err)
+	}
+	run, card, err := dbtest.InsertRun(ctx, pool, "render-left-out", "ro", "placeholder", 96)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := func(sql string, a ...any) {
+		if _, err := pool.Exec(ctx, sql, a...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	x(`WITH v AS (INSERT INTO ao.workflow_versions(workflow_id, version, graph, graph_sha256, note, created_by)
+		SELECT w.id, cur.version+1, jsonb_set(cur.graph, '{nodes}', (SELECT jsonb_agg(CASE WHEN n->>'id'='n13' THEN jsonb_set(n, '{cfg}', (n->'cfg') || '{"runs":"per_card","needed_when":"the change can be seen"}') ELSE n END ORDER BY i)
+			FROM jsonb_array_elements(cur.graph->'nodes') WITH ORDINALITY AS t(n,i))), 'per-card', 'per card', cur.created_by
+		FROM ao.workflows w JOIN ao.workflow_versions cur ON cur.id=w.current_version_id WHERE w.slug='software' RETURNING id)
+		UPDATE ao.runs SET workflow_version_id=(SELECT id FROM v) WHERE id=$1`, run)
+	x(`UPDATE ao.cards SET step_choice='{"off":["n13"],"when":{"n13":"the change can be seen"},"answers":{"n13":"nothing to see"},"reason":"a typo"}' WHERE id=$1`, card)
+	ready := func(node string) string {
+		x(`UPDATE ao.runs SET node_id=$2 WHERE id=$1`, run, node)
+		files, err := rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: "render-left-out", CardUID: "uid-lo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(files["inbox/ready.md"])
+	}
+	got := ready("n10")
+	for _, want := range []string{"# Steps this card runs without", "Why: a typo", `needed when "the change can be seen"; answered: nothing to see`, "escalate and name the step"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("ready.md lacks %q:\n%s", want, got)
+		}
+	}
+	if got := ready("n8"); strings.Contains(got, "runs without") {
+		t.Errorf("the step that does the work is told:\n%s", got)
 	}
 }

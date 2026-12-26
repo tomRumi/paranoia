@@ -14,7 +14,7 @@ config: api_url (the REST API: https://api.github.com, or https://<server>/api/v
   health       the repository answers with the token, the token may push to it (permissions.push), the base branch exists
   branch_open  card/<card> from the base branch's commit (git refs), unless it exists
   mr_open      the open pull request of card/<card> into base, else a new one; title and body carry the card key
-  ci_log       input sha: the failed job of that commit and the end of its log: {check, url, log}. The log is GET /actions/jobs/{id}/logs, fetched from the address it redirects to, without the token.
+  ci_log       input sha: the failed jobs of that commit, each with the end of its log: {check, url, log, jobs: [{name, url, log, unread, note}]}. A log is GET /actions/jobs/{id}/logs, fetched from the address it redirects to, without the token.
   ci_status    the CI of the request's head commit. Where the base branch's protection requires checks, those: each is a check run of GitHub Actions' own app (GET /commits/{sha}/check-runs,
                app github-actions) whose name is the required context; its event is the event of the Actions run of the same check suite. A head counts every required check; the base
                branch's head only those that ran on push. A required check with no run is pending, a red one a failure. A status or a check run another app posts is no proof that CI
@@ -55,6 +55,7 @@ MERGED_FIELD = "merged_at"
 API_URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*/?$")
 WEB_URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+MAX_LOGS = 10  # the engine keeps 8,000 bytes of all jobs together: more logs than this would leave each job nothing
 CARD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 DEADLINE = None
 
@@ -197,38 +198,78 @@ def spent(cfg, branch, pr):
 
 
 def download_tail(url):
-    """The end of a log at the signed address GitHub redirects to; the token is not sent there."""
+    """(The end of a log at the signed address GitHub redirects to, why it could not be read). The token is not sent there, and the reason never holds the address."""
     if not re.match(r"^https?://", url):
-        return ""
+        return "", "GitHub gave no address to download the log from"
     left, kept = 30 if DEADLINE is None else max(DEADLINE - time.time() - 3, 1), b""
     try:
         with OPENER.open(urllib.request.Request(url, headers={"User-Agent": "paranoia-connector"}), timeout=left) as r:
-            for chunk in iter(lambda: r.read(65536), b""):
+            for chunk in iter(lambda: r.read1(65536), b""):  # read1: a log sent byte by byte is left at the time limit, not waited for
                 kept = (kept + chunk)[-32000:]
-    except (urllib.error.URLError, OSError):
-        return ""
-    return tail(kept.decode("utf-8", "replace"))
+                if DEADLINE is not None and time.time() > DEADLINE - 3:
+                    return "", "downloading the log took too long"
+    except urllib.error.HTTPError as e:
+        return "", "downloading the log: the log's store answered HTTP %d" % e.code
+    except (urllib.error.URLError, OSError) as e:
+        return "", "downloading the log failed (%s)" % type(getattr(e, "reason", e)).__name__
+    except Exception as e:  # http.client's refusals put the address in their message
+        return "", "downloading the log failed (%s)" % type(e).__name__
+    return tail(kept.decode("utf-8", "replace")), ""
+
+
+def job_log(cfg, job_id):
+    st, got, hdr = api(cfg, "GET", "/actions/jobs/%d/logs" % job_id, soft=True)
+    if st != 302:
+        return "", "reading the log: GitHub answered HTTP %d: %s" % (st, (got or {}).get("message", ""))
+    return download_tail(hdr.get("Location") or "")
+
+
+def read_logs(cfg, wanted):
+    """Gives each (job, id) of wanted its log, each within its share of the time left, so that the answer with every job's name is still sent in time."""
+    global DEADLINE
+    end = DEADLINE
+    for n, (j, job_id) in enumerate(wanted):
+        if end is not None:
+            left = end - time.time() - 4  # 4 seconds: api's 3 and the answer
+            if left < 1:
+                j["unread"] = "no time was left to read the log: open the link"
+                continue
+            DEADLINE = time.time() + max(left / (len(wanted) - n), min(left, 2)) + 3
+        j["log"], j["unread"] = job_log(cfg, job_id)
+    DEADLINE = end
 
 
 def ci_log(cfg, req):
-    """The failed job of a commit and the end of its log (the Actions runs of the commit, their jobs, the job's log)."""
+    """Every failed job of a commit's failed Actions runs and the end of each log: {check, url, log, jobs}; check, url and log are the first job's."""
     _, br = branch_of(req)
     sha, pr = str(req.get("sha") or ""), find_pr(cfg, br)
-    failed = [r for r in ci_of(cfg, pr)["runs"] if r["state"] == "failure"]
-    check, url, log = (failed[0]["workflow"], failed[0]["url"], "") if failed else ("CI", pr["html_url"] if pr else "", "")
     st, got, _ = api(cfg, "GET", "/actions/runs?head_sha=%s&per_page=100" % q(sha))
+    newest = {}
     for run in need(st, got, (200,), "listing the CI runs of %s" % sha[:12]).get("workflow_runs") or []:
+        k = (run.get("workflow_id") or run.get("path", ""), run.get("event", ""))
+        if k not in newest or run["id"] > newest[k]["id"]:
+            newest[k] = run
+    jobs, wanted = [], []
+    for _, run in sorted(newest.items(), key=lambda kv: kv[1]["id"]):
         if run.get("conclusion") not in ("failure", "timed_out", "startup_failure"):
             continue
-        st, jobs, _ = api(cfg, "GET", "/actions/runs/%d/jobs?per_page=100" % run["id"])
-        job = next((j for j in need(st, jobs, (200,), "listing the jobs of a run").get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")), None)
-        if job is None:
-            continue
-        st, _, hdr = api(cfg, "GET", "/actions/jobs/%d/logs" % job["id"], soft=True)
-        if st == 302:
-            log = download_tail(hdr.get("Location") or "")
-        return {"check": "%s / %s" % (workflow_of(run), job.get("name", "")), "url": job.get("html_url", "") or url, "log": log}
-    return {"check": check, "url": url, "log": log}
+        st, got, _ = api(cfg, "GET", "/actions/runs/%d/jobs?per_page=100" % run["id"])
+        failed = [j for j in need(st, got, (200,), "listing the jobs of a run").get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")]
+        if not failed:
+            jobs.append({"name": workflow_of(run), "url": run.get("html_url", ""), "log": "", "note": "The run failed without a failed job."})
+        for job in failed:
+            j = {"name": "%s / %s" % (workflow_of(run), job.get("name", "")), "url": job.get("html_url", "") or run.get("html_url", ""), "log": ""}
+            if len(wanted) < MAX_LOGS:
+                wanted.append((j, job["id"]))
+            else:
+                j["note"] = "Its log is left out: too many jobs failed."
+            jobs.append(j)
+    read_logs(cfg, wanted)  # after every job is listed
+    if not jobs:
+        runs = [r for r in ci_of(cfg, pr)["runs"] if r["state"] == "failure"]
+        check, url = (runs[0]["workflow"], runs[0]["url"]) if runs else ("CI", pr["html_url"] if pr else "")
+        jobs = [{"name": check, "url": url, "log": ""}]
+    return {"check": jobs[0]["name"], "url": jobs[0]["url"], "log": jobs[0]["log"], "jobs": jobs}
 
 
 def branch_note(br, gone):

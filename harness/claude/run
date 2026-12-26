@@ -32,6 +32,7 @@ do_export() { # DIR
 }
 case "$verb" in
 start|deliver)
+  limits_watch   # before the first exit that can be the limit's doing
   [ -f "$arg" ] || exit 2
   [ "$verb" = deliver ] && [ ! -s /state/session ] && { echo "no session" >&2; exit 10; }
   have_cred || [ "$(rj .auth)" = none ] || { echo "no credential in the environment" >&2; exit 11; }
@@ -75,7 +76,9 @@ start|deliver)
   [ "$capped" = turn_cap ] && [ -n "$maxt" ] && [ "${turns_work:-0}" -gt "$maxt" ] && turns_work=$maxt   # at its cap the CLI counts the turn it refused to start (num_turns 4 for --max-turns 3, seen on 2.1.311)
   last="$(jq -rs '[.[]|select(.type=="result")]|last|.result // empty' "$RAW" 2>/dev/null)"
   [ -n "$capped" ] && [ -z "$last" ] && last="Stopped at the ${capped}. No final report could be written. Last event: $(last_statement)"
-  printf '%s\n' "$last" > "/outbox/turn-$(date +%s).txt"
+  # the answer is everything the agent wrote, not only the last part; a run that failed or was capped keeps its last words
+  whole=; [ -z "$capped" ] && [ "$cls" = 0 ] && [ "$rc" -eq 0 ] && whole="$(jq -s '[.[]|select(.type=="assistant" and .parent_tool_use_id==null and .error==null)|.message.content[]?|if .type=="text" then {t:"text",text} elif .type=="tool_use" then {t:"tool"} else empty end]' "$RAW" 2>/dev/null | answer_text)"
+  printf '%s\n' "${whole:-$last}" > "/outbox/turn-$(date +%s).txt"
   stop="${capped:-end_turn}"; [ "$cls" != 0 ] && [ -z "$capped" ] && model_unknown && stop=model_not_found   # the engine stops the card on it: a retry meets the same answer
   [ "$cls" = 13 ] && [ -z "$capped" ] && [ "$stop" = end_turn ] && model_error "$e" && stop=model_error   # the engine lets a handed-in result count
   report_json "$stop" "${last:0:500}" "$model" "$SESSION_NOTE" "${turns_work:-0}" > /outbox/result.json 2>/dev/null

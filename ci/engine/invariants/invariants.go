@@ -48,7 +48,7 @@ var All = []Invariant{
 		"backlog 'Engine gate' 1; design 4.4 steps 4-6; owner words via slices/1-state.md fix item 4", gateNeedsApproval},
 	{"gate-decisions-allowed", "Every gate Decision there is, wherever its card is now and in whatever placement it was made, has an allowed decider: the owner role for an owner gate (an owner may also answer an agent gate that escalated), the engine for a gate that asks for nothing and for an agent gate on its reviewer's recorded verdict of that placement.",
 		"design 4.4 steps 3-6, 12 (only the owner role passes an owner gate); verification of the engine gate, finding 1: the first check looked at the gates of the card's current stage only, and an engine that approved an owner gate by itself went unseen", gateDecisionsAllowed},
-	{"approval-has-evidence", "An approval the engine made on a reviewer's verdict names the reviewer's run, and that run's session (the same agent's runs on the card in that placement) holds what the gate asks of the reviewer itself (the entries of kind reviewer_check): its own tool calls, or its own artifact.",
+	{"approval-has-evidence", "An approval the engine made on a reviewer's verdict names the reviewer's run, and that run's session (the same agent's runs on the card in that placement) holds what the gate asks of the reviewer itself (the entries of kind reviewer_check): an allowed read of the target, or a command Paranoia ran for the session that ended with exit code 0 (never a log line or an attached file).",
 		"design 4.4 'Real-review rule'; fresh-eyes attack 1 of the engine gate", approvalHasEvidence},
 	{"inbox-iff-gate-waits", "An approval item is open exactly while its card waits at that owner gate; a failure item or an engine question is open only while the card is blocked; a Decision item only while its Decision waits, and every waiting Decision on a card has one; an agent's question is open only while its card runs or waits for the answer, and a card that waits for the answer has one.",
 		"backlog 'Engine gate' 1; design 4.4 step 5, 4.9, 5.5; slices/1-state.md fix list 2; migration 0008", inboxIffGateWaits},
@@ -295,7 +295,8 @@ func gateNeedsApproval(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation,
 		// through every gate (this invariant holds for them as for any card). Only a card that really waited (the history row of the engine) and whose subtasks are ALL Done is excused.
 		if c.State == "done" {
 			var waited, open int
-			if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='card.waits_children'), (SELECT count(*) FROM ao.cards WHERE parent_card_id=$1 AND state<>'done')`, c.ID).Scan(&waited, &open); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='card.waits_children'), (SELECT count(*) FROM ao.cards k JOIN ao.cards f ON f.id=k.parent_card_id WHERE f.id=$1 AND k.state<>'done' AND k.backlog_list<>'closed'
+				AND NOT EXISTS (SELECT 1 FROM ao.history h WHERE h.card_id=k.id AND h.action='card.reopened' AND h.at>f.done_at))`, c.ID).Scan(&waited, &open); err != nil {
 				return nil, err
 			}
 			if waited > 0 && open == 0 {
@@ -304,16 +305,20 @@ func gateNeedsApproval(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation,
 		}
 		// The gates a card must have passed are those of the stage it works in and stands behind (a hand move leaves a stage with its exit gates passed, and Backlog has none,
 		// so a card may enter a stage in the middle of the flow), and, in Done, every gate of the stage that leads into Done: no way to Done without them.
+		gates, err := g.gatesFor(ctx, tx, c.ID)
+		if err != nil {
+			return nil, err
+		}
 		behind := g.before(c.Node)
 		here := g.stageOf[c.Node]
 		if g.isDoneStage(here) {
 			here = g.lastWorkStage()
 			behind = map[string]bool{}
-			for _, gt := range g.gates() {
+			for _, gt := range gates {
 				behind[gt.ID] = true
 			}
 		}
-		for _, gt := range g.gates() {
+		for _, gt := range gates {
 			if !behind[gt.ID] || g.stageOf[gt.ID] != here {
 				continue
 			}
@@ -647,7 +652,11 @@ func onlyPermittedMoves(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation
 			if g.isDoneStage(m.To) {
 				last = g.idx[m.To]
 			}
-			for _, gt := range g.gates() {
+			gates, err := g.gatesFor(ctx, tx, m.Card)
+			if err != nil {
+				return nil, err
+			}
+			for _, gt := range gates {
 				gi, ok := g.idx[g.stageOf[gt.ID]]
 				if !ok || gi < g.idx[m.GF] || gi >= last {
 					continue
@@ -1053,7 +1062,7 @@ func gateDecisionsAllowed(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violati
 // ---- 2c -----------------------------------------------------------------------------------------------------
 
 // approvalHasEvidence: an approval the engine made for a reviewer names the reviewer's run, and that run produced what the gate asks of the reviewer itself. Written from the
-// design's words only (not by calling the engine's checker): a reviewer_check entry is met by a row of the run's own evidence, tool calls or artifact.
+// design's words only (not by calling the engine's checker), but "it ran something" is the gate's own reading (evidence.Looked), so the two cannot differ on it.
 func approvalHasEvidence(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation, error) {
 	cards, err := loadCards(ctx, tx)
 	if err != nil {
@@ -1065,11 +1074,7 @@ func approvalHasEvidence(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violatio
 	}
 	// the reviewer's SESSION: the runs of the same agent on the card in the placement of the run the approval names (one session spans several runs: a question to the owner ends a turn)
 	const sessionOf = `(SELECT s.id FROM ao.runs s JOIN ao.runs r0 ON r0.id=%s WHERE s.card_id=r0.card_id AND s.agent_id=r0.agent_id AND split_part(s.run_key,':',3)=split_part(r0.run_key,':',3))`
-	session := fmt.Sprintf(sessionOf, "d.run_id")
 	rows, err := tx.Query(ctx, `SELECT d.id, d.card_id, d.gate_node_id, d.placement, d.run_id,
-		coalesce((SELECT count(*) FROM ao.tool_calls t WHERE t.run_id IN `+session+` AND t.allowed AND t.status='ok' AND NOT EXISTS (SELECT 1 FROM ao.mcp_servers k WHERE k.name=t.server AND k.keeps)),0), -- a call on a server that keeps notes is not a read of the target (pkg/evidence)
-		coalesce((SELECT count(*) FROM ao.evidence e WHERE e.run_id IN `+session+` AND e.kind='reviewer_check'),0),
-		coalesce((SELECT count(*) FROM ao.evidence e WHERE e.run_id IN `+session+` AND e.artifact_id IS NOT NULL),0),
 		coalesce((SELECT split_part(r.run_key,':',3)||'|'||split_part(r.run_key,':',4) FROM ao.runs r WHERE r.id=d.run_id AND r.card_id=d.card_id),''),
 		coalesce((SELECT lower(btrim(p.evidence->>'kind')) FROM ao.cards x JOIN ao.projects p ON p.id=x.project_id WHERE x.id=d.card_id),'')
 		FROM ao.decisions d JOIN ao.actors a ON a.id=d.decided_by WHERE d.kind='gate' AND d.chosen='approve' AND d.status='decided' AND a.kind='system' AND d.card_id IS NOT NULL ORDER BY d.id`)
@@ -1077,18 +1082,17 @@ func approvalHasEvidence(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violatio
 		return nil, err
 	}
 	type dec struct {
-		id, card                 int64
-		node                     *string
-		placement                *int
-		run                      *int64
-		calls, checks, artifacts int
-		where                    string
-		kind                     string // the evidence kind the card's project declares
+		id, card  int64
+		node      *string
+		placement *int
+		run       *int64
+		where     string
+		kind      string // the evidence kind the card's project declares
 	}
 	var ds []dec
 	for rows.Next() {
 		var d dec
-		if err := rows.Scan(&d.id, &d.card, &d.node, &d.placement, &d.run, &d.calls, &d.checks, &d.artifacts, &d.where, &d.kind); err != nil {
+		if err := rows.Scan(&d.id, &d.card, &d.node, &d.placement, &d.run, &d.where, &d.kind); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1132,23 +1136,30 @@ func approvalHasEvidence(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violatio
 				continue
 			}
 			var ck struct {
-				ServerNot      string `json:"server_not"`
-				ArtifactOrStep bool   `json:"artifact_or_step"`
+				ServerNot string `json:"server_not"`
+				Class     string `json:"class"`
 			}
 			json.Unmarshal(ev.Check, &ck)
-			look := false // an own look of the session (evidence.OwnLook: a command or a read under /work that ended ok), asked only of a code-only project with no tool call
-			if (ck.ServerNot != "" && d.calls == 0 && d.kind == "files") || (ck.ArtifactOrStep && d.checks == 0 && d.artifacts == 0) {
-				if look, err = evidence.OwnLookIn(ctx, tx, `l.run_id IN `+fmt.Sprintf(sessionOf, "$1"), *d.run); err != nil {
+			session, reads := fmt.Sprintf(sessionOf, "$1"), 0
+			if ck.ServerNot != "" { // a read of the target: of the entry's class, on neither the notes server nor one that keeps notes
+				if err := tx.QueryRow(ctx, `SELECT count(*) FROM ao.tool_calls t WHERE t.run_id IN `+session+` AND t.allowed AND t.status='ok' AND t.class=$2 AND t.server<>$3 AND NOT EXISTS (SELECT 1 FROM ao.mcp_servers k WHERE k.name=t.server AND k.keeps)`,
+					*d.run, ck.Class, ck.ServerNot).Scan(&reads); err != nil {
 					return nil, err
 				}
+				if reads > 0 {
+					continue
+				}
+				if d.kind != "files" { // only a code-only project's reviewer may run a check instead: it has no tool server to read
+					bad("the session of run R-%d made no allowed read of the target: the reviewer read nothing itself", *d.run)
+					continue
+				}
 			}
-			switch {
-			case ck.ServerNot != "" && d.calls == 0 && !look: // a code-only project has no tool server to read: its reviewer's own look is a command or a read of its own in /work (pkg/evidence ownLookFor, OwnLook)
-				bad("the session of run R-%d made no allowed tool call: the reviewer read nothing itself", *d.run)
-			case ck.ArtifactOrStep && d.checks == 0 && d.artifacts == 0 && !look: // a file of its own, or a step of real work (the same OwnLookIn as the gate): a bare tool line or an MCP call is neither
-				bad("the session of run R-%d holds no evidence of its own", *d.run)
-			case !ck.ArtifactOrStep && ck.ServerNot == "" && d.checks == 0 && d.artifacts == 0 && d.calls == 0:
-				bad("the session of run R-%d holds no evidence of its own", *d.run)
+			looked, err := evidence.Looked(ctx, tx, `r.id IN `+session, *d.run)
+			if err != nil {
+				return nil, err
+			}
+			if !looked {
+				bad("Paranoia ran no command for the session of run R-%d that ended with exit code 0", *d.run)
 			}
 		}
 	}

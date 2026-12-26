@@ -14,7 +14,7 @@ try: d = json.load(open(sys.argv[1]))
 except Exception as e: print(f"run-all: no result file of this run ({e}): RED"); sys.exit(1)
 if d.get("revision") != sys.argv[2]: print(f"run-all: the result is for revision {d.get('revision')}, not HEAD {sys.argv[2]}: no result for this revision: RED"); sys.exit(1)
 if d.get("ok") is not True:
-    red = sorted(k for k, v in d.get("results", {}).items() if v is not True)
+    red = sorted(k for k, v in d.get("results", {}).items() if v is not True and v != "not-run")
     print("run-all: finished for this revision, NOT ok. Red items: " + (", ".join(red) or "none") + " (their logs: /srv/ao_ci/data/out-<item>.log on the box)")
     for k in red:
         if k in d.get("skipped", {}): print(f"  {k}: {d['skipped'][k]}")

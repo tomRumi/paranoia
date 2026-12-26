@@ -2,6 +2,7 @@ package progress_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -60,12 +61,21 @@ func TestTheTwoLimitsOfARun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			v, err := progress.Check(ctx, pool, time.Second, run)
+			v, err := progress.Check(ctx, pool, time.Second, run, func(s string) (string, error) { return s, nil })
 			if err != nil {
 				t.Fatal(err)
 			}
 			if v.Hung != c.hung || v.Tag != c.tag || !strings.Contains(v.Words, c.words) {
 				t.Fatalf("got %+v, want hung=%v tag=%q words containing %q", v, c.hung, c.tag, c.words)
+			}
+			if c.name == "a quiet run past N ends" {
+				if _, err := pool.Exec(ctx, `INSERT INTO ao.log_lines(run_id,seq,at,kind,text) VALUES ($1,1,now()-interval '9 seconds','t','held-back words')`, run); err != nil {
+					t.Fatal(err)
+				}
+				v, err = progress.Check(ctx, pool, time.Second, run, func(string) (string, error) { return "", errors.New("vault down") })
+				if err != nil || strings.Contains(v.Words, "held-back") || !strings.Contains(v.Words, "not quoted") {
+					t.Fatalf("a line whose secrets cannot be checked: %+v %v", v, err)
+				}
 			}
 		})
 	}

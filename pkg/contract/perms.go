@@ -34,6 +34,7 @@ var PermLabels = map[string]string{
 
 // FactoryLine is the line /inbox/ready.md gives an agent for each factory tool it is granted (pkg/render), and the Config screen shows beside the matrix: one place.
 var FactoryLine = map[string]string{
+	RunCheckTool:       "have Paranoia run a command in your container and record it: the look a gate or a tester's pass rests on. Only exit code 0 counts; a command in your own shell is not recorded as the look, and an attached file is not one.",
 	"submit_result":    "say how this run ended: a verdict word and a short summary. Call it once, last, when the work is done. A run that ends without it is treated as failed.",
 	"attach_evidence":  "attach a file you wrote under /outbox/evidence/ to the card as evidence.",
 	"ask_owner":        "ask the owner a question, saying why, with two to four options if you can (each with its consequence, pros, cons, cost, risk and undo, and one recommended); your turn then ends and the card waits for the answer.",

@@ -2,19 +2,20 @@
 # Code integrity gate (docs/factory-app-run/code-integrity.md, section 2): where fixes pile up and where code only grows, read from git and from the source.
 # usage: ci/integrity.sh [--selftest]      env: INTEGRITY_BASE=<ref> (else the ref in ci/integrity-base; else report only), INTEGRITY_REPO=<dir> (default: this repo)
 # The round is BASE..HEAD. Everything is reported; only what grew past a limit since BASE FAILS (exit 1), so the shape of today is not a false stop:
-#   hot function, hot file     3 or more fix commits in the round touched it                                                  -> STOP
-#   a class fixed twice        two fix commits of the round state the same "Class:" line (code-integrity.md section 1)         -> STOP
+#   hot function, hot file     3 or more separate fixes of the round touched it                                               -> STOP
+#   a class fixed twice        two separate fixes of the round state the same "Class:" line (code-integrity.md section 1)     -> STOP
 #   function over 80 lines     longer than 80 and longer than it was at BASE (a new function counts from 0)                    -> STOP
 #   file over 600 lines        longer than 600 and longer than it was at BASE                                                  -> STOP
 #   a rule in more places      a rule with one owner (the table below) is written outside its owner more often than at BASE    -> STOP
 #   net growth                 lines of non-test code added minus removed since BASE                                           -> report
-# A fix commit is one whose subject says fix, bug, defect, finding, regression or repair. These are triggers for a look, not targets: the answer to a STOP is to
+# A fix commit is one whose subject starts with "fix" (after the card's key, if any) or names a review or tester run ("review R-12"); a word in the text of a feature is none. The fix commits of one card
+# (the last PAR- key of the subject) are ONE fix, so a card sent back again and again is not three. These are triggers for a look, not targets: the answer to a STOP is to
 # restructure the code or to write down why its shape is right and move ci/integrity-base forward (the orchestrator does that at a slice end).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = "--selftest" ]; then exec "$here/integrity-selftest.sh"; fi
 cd "${INTEGRITY_REPO:-$here/..}" || exit 2
-FIX='(^|[^a-z])(fix|fixes|fixed|bug|defect|finding|regression|repair)([^a-z]|$)'
+FIX='^[0-9a-f]+ (PAR-[0-9]+:? *)?fix(es|ed)?([^a-z]|$)|(^|[^a-z])(review|tester) R-[0-9]+'
 # no git history = nothing measured: a FAILURE, never a skip that reads as a pass (Fable review 2026-11-14, finding 1); run it in a clone, as ci/tracked-files.sh is
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "integrity: FAILED: this copy has no git history (a synced copy has no .git), so nothing was measured; run it in a clone"; exit 1; }
 out=$(mktemp); trap 'rm -f "$out" "$out.fix"' EXIT
@@ -51,11 +52,14 @@ else
   fixes=$(git log --format='%H %s' "$base..HEAD" | grep -Ei "$FIX" | cut -d' ' -f1)
   say "fix commits in the round $base..HEAD: $(echo "$fixes" | grep -c .)"
   for c in $fixes; do
+    card=$(git log -1 --format=%s "$c" | grep -oE 'PAR-[0-9]+' | tail -n 1); card=${card:-$c}
+    {
     git show -U0 --format= "$c" -- '*.go' ':(exclude)*_test.go' ':(exclude)vendor/*' ':(exclude)ci/*' | awk '
       /^diff --git/{ file=$4; sub(/^b\//,"",file); print "F|" file; next }
       /^@@/{ fn=$0; if (sub(/^@@[^@]*@@ ?/,"",fn) && fn ~ /^func /) { sub(/^func (\([^)]*\) )?/,"",fn); sub(/[(\[].*/,"",fn); print "M|" file ": " fn } }' | sort -u
     git log -1 --format=%B "$c" | sed -n 's/^Class: *//p' | head -1 | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]\{1,\}/ /g' | awk 'NF{print "C|" $0}'
-  done > "$out.fix"
+    } | sed "s/^/$card\t/"
+  done | sort -u | cut -f2- > "$out.fix"
   sort "$out.fix" | uniq -c | sort -rn | while read -r n kind_what; do
     kind=${kind_what%%|*}; what=${kind_what#*|}
     case $kind in

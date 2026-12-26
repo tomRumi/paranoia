@@ -13,7 +13,7 @@ import (
 	"agent_orchestrator/pkg/store"
 )
 
-// configCmd: the configuration as files (the vps_config repository, LLD 2.3).
+// configCmd: the configuration as files (the config repository, LLD 2.3).
 //
 //	ao config export --out DIR   writes the current configuration into DIR (and removes the files of DIR it owns that are no longer in it); reads only: its connection is read-only
 //	ao config import DIR         loads DIR into the database by the seed's rule (only adds; meant for a fresh install), then the skills skills.json names (skills.RestoreRef)

@@ -11,7 +11,7 @@ curl -fsS -m 5 http://127.0.0.1:8766/healthz >/dev/null && pass "hms answers on 
 systemctl is-active --quiet ao-hms.service && pass "ao-hms.service is active" || fail "ao-hms.service is not active"
 [ "$(ps -o user= -p "$(systemctl show ao-hms.service -p MainPID --value)")" = ao_hms ] && pass "hms runs as ao_hms (not as the broker, the app or root)" || fail "hms runs as $(ps -o user= -p "$(systemctl show ao-hms.service -p MainPID --value)")"
 [ "$(sha256sum < /usr/local/bin/hms)" = "$(sha256sum < bin/hms)" ] && pass "/usr/local/bin/hms is byte for byte root's build at the pin in this release (ops/pins.txt HMS_COMMIT $(grep ^HMS_COMMIT ops/pins.txt | cut -d= -f2 | cut -c1-12))" || fail "the installed hms is not this release's build"
-[ "$(stat -c '%U:%a' /usr/local/bin/hms)" = "root:755" ] && pass "the installed hms is root-owned (nobody the service runs as can change what runs)" || fail "hms binary owner: $(stat -c '%U:%a' /usr/local/bin/hms)"
+[ "$(stat -L -c '%U:%a' /usr/local/bin/hms)" = "root:755" ] && pass "the installed hms is root-owned (nobody the service runs as can change what runs)" || fail "hms binary owner: $(stat -L -c '%U:%a' /usr/local/bin/hms)"
 sudo -u ao_hms env HMS_HOME=$HMSH /usr/local/bin/hms doctor 2>&1 | grep -E '^(OK|WARN|FAIL)' | sed 's/^/   /'; sudo -u ao_hms env HMS_HOME=$HMSH /usr/local/bin/hms doctor >/dev/null 2>&1 && pass "hms doctor: no FAIL" || fail "hms doctor reports a FAIL"
 echo "== the token directory (the broker writes, hms reads through the group) and the retired token writer"
 [ "$(stat -c '%U:%G:%a' $TD)" = "ao_broker:ao_hms:2750" ] && pass "$TD is ao_broker:ao_hms 2750 (setgid: every file the broker makes carries hms's group)" || fail "token directory: $(stat -c '%U:%G:%a' $TD)"

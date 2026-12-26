@@ -50,6 +50,8 @@ var afterTplText = strings.Join([]string{
 	`<p class="small text-body-secondary mb-2">Once the deputy-owner has received a research answer in a chat session, every later turn of that session is research-marked, until New session. `,
 	`In a marked turn the actions below wait for your Do it in the thread, unless you allow them here; a card move always waits. Its comments, proposals, checks, alert acks and Backlog triage stay free. `,
 	`A switch here never widens the delegation above: an action of a class that is off stays refused.</p>`,
+	`<p class="small text-body-secondary mb-2" id="after-notes">Memory notes are not among them and never wait for you. A note written in a turn that read the open web or research, or whose writes are held, is set aside, `,
+	`screened by clef, and kept or dropped by a separate run of the deputy-owner, so that nothing an outsider wrote reaches memory unchecked. A note clef marks suspect or cannot score is dropped: while the scorer is clef with no provider chosen above, that is every note. The session's thread says what became of it. Recall does not wait.</p>`,
 	`<div class="table-responsive"><table class="table align-middle stk" id="after-switches"><thead><tr><th scope="col">After research</th><th scope="col">What waits for Do it</th>`,
 	`<th scope="col">State</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead><tbody>`,
 	`{{range .AfterResearch}}<tr data-after="{{.Name}}"><td class="fw-semibold">{{.Title}}</td><td class="small text-body-secondary">`,

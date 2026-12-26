@@ -251,7 +251,7 @@ func (p providerRepo) Harnesses(ctx context.Context) ([]integrations.Harness, er
 			return nil, err
 		}
 		if json.Unmarshal(auth, &h.Auth) != nil {
-			h.Auth = nil // a manifest whose auth is not a list accepts nothing (pkg/ready pair refuses it the same way)
+			h.Auth = nil // a manifest whose auth is not a list names no kind, so it accepts any (integrations.Accepts)
 		}
 		out = append(out, h)
 	}

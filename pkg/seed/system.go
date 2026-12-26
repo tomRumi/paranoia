@@ -51,7 +51,7 @@ func seedSystemProject(ctx context.Context, tx pgx.Tx, root string, template, sy
 }
 
 // systemFile is seed/system.json (optional): what the product itself brings besides base.json. The tool images' environments, the install's own MCP servers, and the system
-// project's env and first goals. No provider, model or agent version: those are the owner's choice, made in the GUI or restored from the vps_config export.
+// project's env and first goals. No provider, model or agent version: those are the owner's choice, made in the GUI or restored from the owner-config export.
 type systemFile struct {
 	// MCP: servers every project may use (a browser's), by the same shape as a project's mcp.json
 	MCP *mcpFile `json:"mcp"`

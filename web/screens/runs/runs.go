@@ -21,6 +21,7 @@ import (
 
 	"agent_orchestrator/pkg/agentfs"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/runlimit"
 	"agent_orchestrator/pkg/skills"
 	"agent_orchestrator/pkg/store"
 	"agent_orchestrator/web/core"
@@ -168,6 +169,7 @@ type runPage struct {
 	Reason, FailTag, StopReason                                   string
 	Slug                                                          string // the run's project
 	Why                                                           why    // how it ended in words, with the page that fixes it (why.go)
+	Limit                                                         *runlimit.Hit
 	TagWord                                                       string // its failure tag in words
 	ExitCode                                                      string
 	Created, Started, Ended                                       string
@@ -213,7 +215,7 @@ func (r *R) page(w http.ResponseWriter, q *http.Request, u *core.User) {
 	var fixHref, fixLabel string // the fix the card's block recorded, while the card is blocked on this run (the same source as the card and its tile)
 	r.DB.QueryRow(ctx, `SELECT coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label','') FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id
 		WHERE r.id=$1 AND c.state='blocked' AND r.id=(SELECT max(id) FROM ao.runs WHERE card_id=c.id)`, id).Scan(&fixHref, &fixLabel)
-	x.Why = explain(whyIn{Status: x.Status, Tag: x.FailTag, Reason: x.Reason, Project: x.Slug, Agent: x.Agent, Card: x.Card, Provider: x.Provider, FixHref: fixHref, FixLabel: fixLabel, ImageChanged: store.ImageChangedSinceRun(ctx, r.DB, id)})
+	x.Why = explain(whyIn{Limit: x.Limit, Status: x.Status, Tag: x.FailTag, Reason: x.Reason, Project: x.Slug, Agent: x.Agent, Card: x.Card, Provider: x.Provider, FixHref: fixHref, FixLabel: fixLabel, ImageChanged: store.ImageChangedSinceRun(ctx, r.DB, id)})
 	if x.LogDeleted == "" { // the run's folder waits for the clean-up: nothing of it is read back
 		r.loadTools(q, x)
 		x.Sources, _ = r.contextSources(ctx, id)
@@ -389,20 +391,20 @@ func (r *R) loadRun(ctx context.Context, id int64) (*runPage, string, error) {
 	var created time.Time
 	var started, ended, deleted *time.Time
 	var exit *int
-	var result, hashes, grant []byte
+	var result, hashes, grant, limit []byte
 	var reason, tag, stop *string
 	var container, mode, stage, node string
 	err := r.DB.QueryRow(ctx, `SELECT r.id, r.status, a.name, coalesce(p.prefix||'-'||c.no,''), coalesce(r.node_id,''), coalesce(r.stage_key,''), r.mode, pr.name, pr.wire, r.model, coalesce(r.resolved_models->>'subagent',''), coalesce(r.resolved_models->>'answered',''), r.effort, h.name||' '||h.version, h.tree_sha256,
 			ev.image_ref, r.image_digest, e.name||' v'||ev.version, coalesce(w.slug||' v'||wv.version,''), av.version, av.instructions_sha, cvv.version, cvv.sha, pvv.version, pvv.sha, gvv.version, gvv.sha,
 			r.reason, r.fail_tag, r.stop_reason, r.exit_code, r.created_at, r.started_at, r.ended_at, r.turns, r.model_calls, r.input_tokens, r.output_tokens, r.cache_tokens,
-			r.result, r.role_hashes, r.grant_json, r.container_name, r.attempt, coalesce(p.slug,''), r.log_deleted_at
+			r.result, r.role_hashes, r.grant_json, r.container_name, r.attempt, coalesce(p.slug,''), r.log_deleted_at, r.limit_hit
 		FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id JOIN ao.agent_versions av ON av.id=r.agent_version_id JOIN ao.providers pr ON pr.id=r.provider_id
 		JOIN ao.harness_versions h ON h.id=r.harness_version_id JOIN ao.env_versions ev ON ev.id=r.env_version_id JOIN ao.envs e ON e.id=ev.env_id
 		LEFT JOIN ao.workflow_versions wv ON wv.id=r.workflow_version_id LEFT JOIN ao.workflows w ON w.id=wv.workflow_id
 		LEFT JOIN ao.goals_versions gvv ON gvv.id=r.goals_version_id LEFT JOIN ao.instruction_versions cvv ON cvv.id=r.common_version_id LEFT JOIN ao.instruction_versions pvv ON pvv.id=r.project_instr_ver_id
 		LEFT JOIN ao.cards c ON c.id=r.card_id LEFT JOIN ao.projects p ON p.id=r.project_id WHERE r.id=$1`, id).
 		Scan(&x.ID, &x.Status, &ag, &x.Card, &node, &stage, &mode, &prov, &wire, &model, &x.Subagent, &x.Answered, &effort, &harness, &tree, &image, &digest, &env, &wf, &agv, &avs, &cv, &cvs, &pv, &pvs, &gv, &gvs,
-			&reason, &tag, &stop, &exit, &created, &started, &ended, &x.Turns, &x.ModelCalls, &x.In, &x.Out, &x.Cache, &result, &hashes, &grant, &container, &x.Attempt, &x.Slug, &deleted)
+			&reason, &tag, &stop, &exit, &created, &started, &ended, &x.Turns, &x.ModelCalls, &x.In, &x.Out, &x.Cache, &result, &hashes, &grant, &container, &x.Attempt, &x.Slug, &deleted, &limit)
 	if err != nil {
 		return nil, "", err
 	}
@@ -450,6 +452,7 @@ func (r *R) loadRun(ctx context.Context, id int64) (*runPage, string, error) {
 		}
 	}
 	x.Grant = grantWords(grant)
+	x.Limit = runlimit.Parse(limit)
 	return &x, container, nil
 }
 

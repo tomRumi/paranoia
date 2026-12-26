@@ -2,7 +2,7 @@
 # The connector contract test (design 4.6, M6.1): every verb of a connector, through the runner that the broker uses (pkg/connector), checked against the contract of its profile.
 #   ci/connector-contract                      both profiles: the product's fake connector (seed/connectors/fake), every site verb, restore and publish included; and the Forgejo
 #                                              connector (connectors/forgejo) on the test's fake Forgejo, every code verb, a card merged on its green run (LLD 4.2)
-#   ci/connector-contract EXE [CONFIG-JSON]    a connector (connectors/<name>/connector: Paranoia's, or the owner's in vps_config) with its config; restore and publish run only with AO_CONTRACT_DESTRUCTIVE=1;
+#   ci/connector-contract EXE [CONFIG-JSON]    a connector (connectors/<name>/connector: Paranoia's, or the owner's in owner-config) with its config; restore and publish run only with AO_CONTRACT_DESTRUCTIVE=1;
 #                                              secrets: AO_CONTRACT_SECRETS=NAME,NAME with the values in the environment of this script
 #   AO_CONTRACT_READONLY=1 ci/connector-contract EXE CONFIG   the read verbs only (manifest, check, verify of a made-up point, effect_check of an unused key): nothing is written outside
 # Also proves the test can fail: the same test on the fake made to misbehave in four ways, and on the Forgejo connector made to misbehave in four, must go red, each.

@@ -60,7 +60,7 @@ type ProjectRow struct {
 
 // ProjectList are the projects people work in (not the system project, not archived), with their open cards.
 func ProjectList(ctx context.Context, q Querier) ([]ProjectRow, error) {
-	rows, err := q.Query(ctx, `SELECT p.slug, wf.slug, p.active, (SELECT count(*) FROM ao.cards c WHERE c.project_id=p.id AND c.state<>'done')
+	rows, err := q.Query(ctx, `SELECT p.slug, wf.slug, p.active, (SELECT count(*) FROM ao.cards c WHERE c.project_id=p.id AND c.state<>'done' AND c.backlog_list<>'closed')
 		FROM ao.projects p JOIN ao.workflows wf ON wf.id=p.workflow_id WHERE `+ListedProjectSQL+` ORDER BY p.slug`)
 	if err != nil {
 		return nil, err

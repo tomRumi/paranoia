@@ -275,7 +275,7 @@ func (a *Admin) redact(w http.ResponseWriter, r *http.Request) {
 		}
 		vals = append(vals, v)
 	}
-	out, _ := redact.New(vals...).Bytes(body)
+	out := redact.New(vals...).Shown(body) // also a value a harness or a bound cut (PAR-238)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write(out)
 }

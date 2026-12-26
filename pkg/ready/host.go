@@ -407,7 +407,7 @@ func (h *Host) projectEnv(_ context.Context, f facts) *Problem {
 
 // providerHost: a run reaches its own provider's hosts (Q1: EgressHosts adds ProviderHosts to the env's list), so the one way the proxy refuses them is the never list, which the
 // launcher holds every host of the list to (launcher.CheckHosts): Prepare would fail on every launch tick. The Model providers page refuses such a host when the provider is
-// added; a never list changed later is caught here, before any container, in words that name the provider, its module and where the host comes from (TV-1, 2026-11-12: a
+// added; a never list changed later is caught here, before any container, in words that name the provider, its module and where the host comes from (seen on 2026-11-12: a
 // refusal found only inside the container reads like a proxy fault). The harness keeps its own CONNECT check (harness/lib/common.sh), which proves the proxy lets the run through.
 func (h *Host) providerHost(_ context.Context, f facts) *Problem {
 	if f.NeverErr != nil {

@@ -100,6 +100,7 @@ printf '%s  paranoia-%s.tar\n%s  release-recv.sh\n' "$sha" "$rev" "$(sha256sum "
 mv -f "$t/r.tar" "$out/paranoia-$rev.tar"; mv -f "$t/meta" "$out/paranoia-$rev.meta"; mv -f "$t/recv" "$out/release-recv.sh"; mv -f "$t/sums" "$out/paranoia-$rev.SHA256SUMS"
 echo "release-build: $rev (version $ver)${hms:+ with hms $hms}, KIND=$kind, $([ -n "$SOURCE" ] && echo source || echo prebuilt), $(wc -c < "$out/paranoia-$rev.tar") bytes, sha256 $sha" >&2
 echo "RESULT release_commit=$rev"
+echo "RESULT memory_service=$([ -n "$hms" ] && echo included || echo missing)"   # missing: an install with the memory service connected refuses this release
 echo "RESULT release_kind=$kind version=$ver form=$([ -n "$SOURCE" ] && echo source || echo prebuilt)"
 [ -n "$SOURCE" ] || echo "RESULT harness_trees=${trees% } proven=$proven"
 echo "RESULT release_tar=$(cd "$out" && pwd)/paranoia-$rev.tar sha256=$sha"

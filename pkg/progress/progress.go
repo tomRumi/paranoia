@@ -61,7 +61,7 @@ type Verdict struct {
 
 // Check judges one live run now, by the database's clock. unit is the length of a "minute" (a minute; tests use a second); an hour is 60 of them. An error means it could not tell, and the
 // run is left alone.
-func Check(ctx context.Context, db DB, unit time.Duration, runID int64) (Verdict, error) {
+func Check(ctx context.Context, db DB, unit time.Duration, runID int64, clean func(string) (string, error)) (Verdict, error) {
 	n, err := Minutes(ctx, db)
 	if err != nil {
 		return Verdict{}, err
@@ -92,6 +92,11 @@ func Check(ctx context.Context, db DB, unit time.Duration, runID int64) (Verdict
 	}
 	if open || silent < float64(n)*unit.Seconds() {
 		return Verdict{}, nil
+	}
+	if text != "" {
+		if text, err = clean(text); err != nil { // the line is the agent's: unless its secrets are taken out, the reason does not quote it
+			text = "not quoted, its secrets could not be checked"
+		}
 	}
 	text = cut.Keep(text)
 	if text == "" {

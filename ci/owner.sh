@@ -1,8 +1,8 @@
-# Sourced by ci/lib.sh and ci/box/boxlib-body.sh. The owner's own config, projects, connectors and their proofs are not in Paranoia (R3): a read-only checkout of the owner's vps_config,
+# Sourced by ci/lib.sh and ci/box/boxlib-body.sh. The owner's own config, projects, connectors and their proofs are not in Paranoia (R3): a read-only checkout of the owner's config repository,
 # AO_CONFIG_DIR, holds them (layout: the export's files, connectors/<name>/, projects/<slug>/ with proof.env, the proofs, recall-questions.json and memory/). Paranoia's own CI runs without
 # one: a part that needs the owner's project says so and does not run.
 OWNER_CFG=""; [ -n "${AO_CONFIG_DIR:-}" ] && [ -d "$AO_CONFIG_DIR/projects" ] && OWNER_CFG=$(cd "$AO_CONFIG_DIR" && pwd)
-NO_OWNER_CFG="no owner config here (AO_CONFIG_DIR, a vps_config checkout, is not set): the owner's project is not part of Paranoia"
+NO_OWNER_CFG="no owner config here (AO_CONFIG_DIR, a checkout of the config repository, is not set): the owner's project is not part of Paranoia"
 # guinea_pig DIR: the one project folder of DIR with recall questions (the owner's guinea-pig project), or empty.
 guinea_pig() { local f; f=$(ls "$1"/projects/*/recall-questions.json 2>/dev/null | head -n 1); [ -n "$f" ] && basename "$(dirname "$f")"; true; }
 # real_site_host: the host of the owner's real site (REAL_SITE_HOST of its proof.env), which no run may ever reach. Without owner config, a stand-in name: the walls refuse it the same way.

@@ -143,6 +143,9 @@ func (c *Collector) collect(ctx context.Context, id int64, name string, off int6
 		if mask != nil {
 			text = string(mask([]byte(text)))
 		}
+		if utf8.RuneCountInString(text) > lineMax { // cut after the mask: a token the cut goes through no longer has its shape
+			text = string([]rune(text)[:lineMax]) + "..."
+		}
 		seq++
 		if _, err := tx.Exec(ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,$2,$3,$4)`, id, seq, kind, text); err != nil {
 			return
@@ -168,8 +171,5 @@ func parse(line string) (kind, text string) {
 		text = ev.Text
 	}
 	text = strings.ToValidUTF8(strings.ReplaceAll(text, "\x00", ""), "?")
-	if utf8.RuneCountInString(text) > lineMax {
-		text = string([]rune(text)[:lineMax]) + "..."
-	}
 	return kind, text
 }

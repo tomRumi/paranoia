@@ -6,13 +6,14 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"agent_orchestrator/pkg/contract"
 )
 
 // SaveOrder sets the owner's order of a project's cards: keys, first to last. Every card left out leaves the order. An empty list ends the run.
 func (r *Runs) SaveOrder(ctx context.Context, project int64, keys []string, by contract.ActorID) error {
-	return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM ao.projects WHERE id=$1 FOR UPDATE`, project); err != nil {
 			return err
 		}
@@ -21,12 +22,12 @@ func (r *Runs) SaveOrder(ctx context.Context, project int64, keys []string, by c
 		}
 		for i, key := range keys {
 			tag, err := tx.Exec(ctx, `UPDATE ao.cards c SET run_position=$3 FROM ao.projects p WHERE p.id=c.project_id AND c.project_id=$1 AND p.prefix||'-'||c.no=$2
-				AND c.state<>'done' AND c.run_position IS NULL`, project, key, i+1)
+				AND c.state<>'done' AND c.backlog_list<>'closed' AND c.run_position IS NULL`, project, key, i+1)
 			if err != nil {
 				return err
 			}
 			if tag.RowsAffected() != 1 {
-				return contract.Refuse(409, "%s cannot be in the order: it is not a card of this project, it is Done, or it is listed twice", key)
+				return contract.Refuse(409, "%s cannot be in the order: it is not a card of this project, it is Done or closed, or it is listed twice", key)
 			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO ao.project_runs(project_id) VALUES ($1) ON CONFLICT DO NOTHING`, project); err != nil {
@@ -34,6 +35,11 @@ func (r *Runs) SaveOrder(ctx context.Context, project int64, keys []string, by c
 		}
 		return record(ctx, tx, project, by, "project.order", "order of the cards: "+strings.Join(keys, ", "))
 	})
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == deadlock { // a wait was being set, which locks the cards before the project (PAR-216)
+		return contract.Refuse(409, "a card of the order was being changed at the same moment, so nothing changed. Try again")
+	}
+	return err
 }
 
 // SaveOrderOf is SaveOrder of a project named by its slug (the deputy-owner's projects_set_order).

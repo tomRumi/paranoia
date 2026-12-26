@@ -4,7 +4,7 @@
 # What root runs is the release's: its ci/box/<item>.sh and ops/pins.txt are sourced there (REL); only the three header values travel from this Mac.
 # CI_MAX: none is set here. No duration of a root half is recorded anywhere (the root journal is not readable by ao_ci, the logs carry no time), so it keeps lock.sh's 3h fallback until one is measured.
 # From the Mac (the box's ssh names and the sudo password's variable: ops/box-env.sh; the password is never printed) after ops/sync.sh. Output is the evidence. Extra args reach the script as $PROOFS; REL and SRC name root's release and the CI tree;
-# AO_CONFIG_DIR (optional) names the box's read-only checkout of the owner's vps_config, which the halves for the owner's project read (ci/owner.sh).
+# AO_CONFIG_DIR (optional) names the box's read-only checkout of the owner's config repository, which the halves for the owner's project read (ci/owner.sh).
 set -euo pipefail; cd "$(dirname "$0")/../.."; . ops/box-env.sh
 item=${1:?usage: ci/box/run.sh <item|all> [args]}; shift || true
 case $item in *[!A-Za-z0-9._-]*) echo "run: '$item' is not an item name"; exit 2;; esac

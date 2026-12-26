@@ -3,11 +3,13 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/graph"
+	"agent_orchestrator/pkg/store"
 )
 
 // The deputy-owner acts on the owner's word (a typed chat, Do it: Command.Asked) or by itself (a woken run, a schedule, the next card of the order). What holds for it is read here,
@@ -100,20 +102,24 @@ func (e *eng) freePlaces(tx Tx, project int64) int {
 	var limit int
 	tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`, []any{project}, &limit)
 	type inWork struct {
-		wfv   int64
-		stage string
-		held  bool
+		wfv    int64
+		stage  string
+		held   bool
+		choice []byte
 	}
-	rows, err := tx.Query(tx.ctx, `SELECT coalesce(workflow_version_id,0), coalesce(blocked_from_stage, stage_key, ''), wip_held FROM ao.cards WHERE project_id=$1 AND state NOT IN ('idle','done')`, project)
+	rows, err := tx.Query(tx.ctx, `SELECT coalesce(workflow_version_id,0), coalesce(blocked_from_stage, stage_key, ''), wip_held, step_choice FROM ao.cards WHERE project_id=$1 AND state NOT IN ('idle','done')`, project)
 	if err != nil {
 		panic(err)
 	}
-	cards, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (w inWork, err error) { err = r.Scan(&w.wfv, &w.stage, &w.held); return })
+	cards, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (w inWork, err error) {
+		err = r.Scan(&w.wfv, &w.stage, &w.held, &w.choice)
+		return
+	})
 	if err != nil {
 		panic(err)
 	}
 	for _, w := range cards {
-		if w.held || w.wfv != 0 && beforeLimit(e.graphFor(tx.ctx, tx, w.wfv), w.stage) {
+		if w.held || w.wfv != 0 && beforeLimit(e.reducedFor(tx.ctx, tx, w.wfv, w.choice), w.stage) {
 			limit--
 		}
 	}
@@ -160,6 +166,14 @@ func (e *eng) startRefusal(tx Tx, c *card) string {
 	}
 	if e.freePlaces(tx, c.Project) <= 0 {
 		return "no place is free for " + c.key() + " (the project's Build limit)."
+	}
+	// under the project's lock, which a new wait takes too
+	waits, err := store.Waits(tx.ctx, tx, c.Project, c.ID)
+	if err != nil {
+		panic(err)
+	}
+	if after := waits[c.ID]; len(after) > 0 {
+		return c.key() + " waits: it comes after " + strings.Join(after, " and ") + ", which must be Done first."
 	}
 	return ""
 }

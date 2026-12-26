@@ -74,7 +74,7 @@ func both(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key string) (fi
 
 func TestASendBackIsWholeAndNamesWhoEnteredIt(t *testing.T) {
 	for i, c := range []struct{ kind, account, says string }{
-		{"user", "claude-setup", "claude-setup answered the gate"},
+		{"user", "helper-login", "helper-login answered the gate"},
 		{"agent", "deputy-owner", "deputy-owner (an agent) answered the gate"},
 		{"system", "system", "system (the engine) answered the gate"},
 	} {
@@ -111,7 +111,7 @@ func TestAVerdictsSendBackAndASystemApprovalAreNotAnswers(t *testing.T) {
 }
 
 func TestAnAnswerAndACommentAreWholeAndNamed(t *testing.T) {
-	for i, c := range []struct{ kind, account, says string }{{"user", "claude-setup", "claude-setup"}, {"agent", "deputy-owner", "deputy-owner (an agent)"}} {
+	for i, c := range []struct{ kind, account, says string }{{"user", "helper-login", "helper-login"}, {"agent", "deputy-owner", "deputy-owner (an agent)"}} {
 		t.Run(c.kind, func(t *testing.T) {
 			key := "an" + c.kind
 			ctx, pool := resumedCard(t, key, 7920+i)
@@ -169,7 +169,7 @@ func TestTheTesterIsToldWhichAccountSentItBack(t *testing.T) {
 
 func TestTheDeltaNeverDropsAnAnswerOrASendBack(t *testing.T) {
 	ctx, pool := resumedCard(t, "lim", 7935)
-	by := actor(t, ctx, pool, "user", "claude-setup")
+	by := actor(t, ctx, pool, "user", "helper-login")
 	gate(t, ctx, pool, "lim", by, 0, "send_back", "KEEP-SENDBACK")
 	answered(t, ctx, pool, "lim", by, "KEEP-ANSWER")
 	for i := range 40 {
@@ -210,7 +210,7 @@ func TestTheEvidenceOfFailedCriteriaReachesTheEngineer(t *testing.T) {
 	for i, c := range []struct {
 		id, by string
 		passed bool
-	}{{"A1", fmt.Sprintf("R-%d", review), false}, {"A2", fmt.Sprintf("R-%d", review), true}, {"A3", "claude-setup", false}} {
+	}{{"A1", fmt.Sprintf("R-%d", review), false}, {"A2", fmt.Sprintf("R-%d", review), true}, {"A3", "helper-login", false}} {
 		must(t, ctx, pool, `INSERT INTO ao.card_criteria(card,id,ordinal,text,passed,set_by,set_at) SELECT card_id,$1,$2,'does it',$3,$4,now() FROM ao.runs WHERE run_key='fc-now'`, c.id, i, c.passed, c.by)
 	}
 	must(t, ctx, pool, `INSERT INTO ao.card_criteria(card,id,ordinal,text) SELECT card_id,'A4',3,'not graded yet' FROM ao.runs WHERE run_key='fc-now'`)
@@ -243,7 +243,7 @@ func TestTheEvidenceOfFailedCriteriaReachesTheEngineer(t *testing.T) {
 	file, shot := fmt.Sprintf("inbox/report-%d.md", ids["transcript"]), fmt.Sprintf("inbox/report-%d.", ids["screenshot"])
 	for name, files := range map[string]map[string][]byte{"inbox/history.md": first, "inbox/delta.md": resumed} {
 		s := string(files[name])
-		for _, want := range []string{inFull(ev), "A3, failed, set by claude-setup", "/" + file, "Its file is not text (image/png)", "https://ci.example/7"} {
+		for _, want := range []string{inFull(ev), "A3, failed, set by helper-login", "/" + file, "Its file is not text (image/png)", "https://ci.example/7"} {
 			if !strings.Contains(s, want) {
 				t.Errorf("%s lacks %.80q:\n%.1500s", name, want, s)
 			}
@@ -259,11 +259,11 @@ func TestTheEvidenceOfFailedCriteriaReachesTheEngineer(t *testing.T) {
 
 func TestTwoAnswersByTwoAccountsAreEachNamed(t *testing.T) {
 	ctx, pool := resumedCard(t, "two", 7945)
-	answered(t, ctx, pool, "two", actor(t, ctx, pool, "user", "claude-setup"), "FIRST-ANSWER")
+	answered(t, ctx, pool, "two", actor(t, ctx, pool, "user", "helper-login"), "FIRST-ANSWER")
 	must(t, ctx, pool, `UPDATE ao.inbox_items SET idempotency_key='two-first' WHERE idempotency_key='two-now-q'`)
 	answered(t, ctx, pool, "two", actor(t, ctx, pool, "agent", "deputy-owner"), "SECOND-ANSWER")
 	d := string(wake(t, ctx, pool, "two-now", "deliver")["inbox/delta.md"])
-	for name, answer := range map[string]string{"claude-setup": "FIRST-ANSWER", "deputy-owner (an agent)": "SECOND-ANSWER"} {
+	for name, answer := range map[string]string{"helper-login": "FIRST-ANSWER", "deputy-owner (an agent)": "SECOND-ANSWER"} {
 		if want := name + ` answered a question "which way?":` + "\n> " + answer; !strings.Contains(d, want) {
 			t.Errorf("delta.md lacks %q:\n%s", want, d)
 		}
@@ -287,7 +287,7 @@ func TestTheDeltaGivesOnlyNewGradesOfOthers(t *testing.T) {
 	otherRun(t, ctx, pool, "old", "old-own")
 	own := finished(t, ctx, pool, "old-own", "engineer", "done", "graded myself")
 	for i, c := range []struct{ id, by, age string }{
-		{"A1", fmt.Sprintf("R-%d", prev), "3 hours"}, {"A2", fmt.Sprintf("R-%d", own), "1 hour"}, {"A3", "claude-setup", "3 hours"}, {"A4", "claude-setup", "1 minute"},
+		{"A1", fmt.Sprintf("R-%d", prev), "3 hours"}, {"A2", fmt.Sprintf("R-%d", own), "1 hour"}, {"A3", "helper-login", "3 hours"}, {"A4", "helper-login", "1 minute"},
 	} {
 		must(t, ctx, pool, `INSERT INTO ao.card_criteria(card,id,ordinal,text,passed,set_by,set_at) SELECT card_id,$1,$2,'does it',false,$3,now()-$4::interval FROM ao.runs WHERE run_key='old-now'`, c.id, i, c.by, c.age)
 	}

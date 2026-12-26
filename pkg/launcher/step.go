@@ -4,6 +4,7 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -69,6 +70,11 @@ func (s *Step) command(ctx context.Context, env []string, args []string) *exec.C
 		cmd.WaitDelay = time.Second
 	}
 	return cmd
+}
+
+// Command is a podman call that is not run yet, under Pod's bound: it and everything it started are killed when ctx ends.
+func (s *Step) Command(ctx context.Context, args ...string) *exec.Cmd {
+	return s.command(ctx, nil, args)
 }
 
 func (s *Step) Dir(name string) string { return filepath.Join(s.RunDir, name) }
@@ -239,6 +245,10 @@ func (s *Step) Inspect(ctx context.Context, name string) (contract.ContainerStat
 		st.Status = "exited"
 		st.Report = s.result(name) // the harness's own report, read through agentfs (the outbox is the agent's)
 		st.Received = s.outboxJSON(name, "received.json", environment.MaxReceived)
+		st.Limits = s.limits(name)
+		if st.ExitCode != 0 || st.OOMKilled {
+			st.LastCall = s.lastCall(name)
+		}
 	default:
 		return contract.ContainerState{}, fmt.Errorf("podman inspect %s: a state this engine does not know: %q", name, f[0])
 	}
@@ -254,6 +264,43 @@ func (s *Step) result(name string) json.RawMessage {
 		return rawResult(filepath.Join(s.Dir(name), "outbox", "result.json"))
 	}
 	return s.outboxJSON(name, "result.json", ResultMax)
+}
+
+// limitsMax and eventsTail bound what is read of the two files a limit is told from.
+const limitsMax, eventsTail = 4 << 10, 64 << 10
+
+// limits reads the harness's limit counters: whole numbers only, anything else is "not known".
+func (s *Step) limits(name string) *contract.LimitCounts {
+	b := s.outboxJSON(name, "limits.json", limitsMax)
+	var c contract.LimitCounts
+	if b == nil || json.Unmarshal(b, &c) != nil {
+		return nil
+	}
+	return &c
+}
+
+// startedCall is the form of a tool line that starts a call ("Bash {…}"); the lines that end one ("result ok", "shell failed") are of the same kind and are not calls.
+var startedCall = regexp.MustCompile(`^[^\s{]+ \{`)
+
+// lastCall is the text of the last tool call the run's event log shows as started, "" when there is none.
+func (s *Step) lastCall(name string) string {
+	tree, err := agentfs.Open(filepath.Join(s.Dir(name), "outbox"))
+	if err != nil {
+		return ""
+	}
+	defer tree.Close()
+	b, err := tree.Tail("events.jsonl", eventsTail)
+	if err != nil {
+		return ""
+	}
+	lines := bytes.Split(b, []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		var l struct{ Kind, Text string }
+		if json.Unmarshal(lines[i], &l) == nil && l.Kind == "tool" && startedCall.MatchString(l.Text) {
+			return l.Text
+		}
+	}
+	return ""
 }
 
 // outboxJSON reads one more JSON file of the harness from the outbox the way result reads result.json: through agentfs, bounded, and only when it is JSON.

@@ -36,3 +36,6 @@ func (c *Chats) Open(ctx context.Context, agent string, by int64) (int64, error)
 	}
 	return c.New(ctx, agent, by)
 }
+
+// CutMiddle is what an answer too long for its place goes through.
+var CutMiddle = cutMiddle

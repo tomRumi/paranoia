@@ -201,7 +201,7 @@ func TestEachStopReachesThePhoneOnce(t *testing.T) {
 	step("no stop after Resume", 2, "")
 
 	item := r.question(bare, "spending")
-	step("a never-alone question", 3, "waits for you")
+	step("a never-alone question", 3, "needs your answer")
 	if v, err := x.Read(r.ctx, demo); err != nil || len(v.Asks) != 1 {
 		t.Fatalf("asks: %+v %v", v.Asks, err)
 	}
@@ -294,5 +294,49 @@ func TestTheOrderTakesOnlyOpenCardsOfTheProject(t *testing.T) {
 	}
 	if n := r.count(`SELECT count(*) FROM ao.cards WHERE run_position IS NOT NULL`); n != 1 {
 		t.Fatalf("a refused order changed the order: %d", n)
+	}
+}
+
+// A closed card (PAR-41) leaves the order: the next one is started, and the closed one cannot be added again.
+func TestAClosedCardLeavesTheOrderAndTheNextOneStarts(t *testing.T) {
+	r := runRig(t, 1)
+	r.passing()
+	a, b, c := r.card("demo", "first"), r.card("demo", "second"), r.card("demo", "third")
+	r.saveOrder(a, b, c)
+	r.tickRuns(r.runner())
+	r.close(b)
+	r.waitState(a, "waiting_gate", 10*time.Second)
+	r.exec(`UPDATE ao.projects SET wip_limit=2 WHERE slug='demo'`)
+	r.tickRuns(r.runner())
+	if v := r.view(c); v.State == "idle" || r.started() != 2 {
+		t.Fatalf("the card after the closed one: %+v, starts %d", v, r.started())
+	}
+	if n := r.count(`SELECT count(*) FROM ao.project_runs WHERE stopped<>''`); n != 0 {
+		t.Fatal("the closed card stopped the run")
+	}
+	if err := r.runner().SaveOrder(r.ctx, r.project("demo"), r.keys(a, b), contract.ActorID(r.user)); err == nil {
+		t.Fatal("a closed card was put into the order")
+	}
+}
+
+// Where only the owner starts cards: closing takes back the open "Start X next?" and the card after it is proposed.
+func TestClosingTheProposedCardProposesTheNextOne(t *testing.T) {
+	r := newRig(t, engine.Config{})
+	a, b := r.card("demo", "first"), r.card("demo", "second")
+	r.saveOrder(a, b)
+	r.tickRuns(r.runner())
+	asked := func(card int64, status string) int {
+		return r.count(`SELECT count(*) FROM ao.decisions d JOIN ao.inbox_items i ON i.decision_id=d.id WHERE d.card_id=$1 AND d.status=$2`, card, status)
+	}
+	if asked(a, "waiting") != 1 {
+		t.Fatal("the first card was not proposed")
+	}
+	r.close(a)
+	r.tickRuns(r.runner())
+	if asked(a, "superseded") != 1 || asked(b, "waiting") != 1 || r.count(`SELECT count(*) FROM ao.inbox_items WHERE card_id=$1 AND status='open'`, a) != 0 {
+		t.Fatal("the closed card's proposal stands, or the next card was not proposed")
+	}
+	if _, err := r.runner().Propose(r.ctx, r.keys(a)[0], 0); err == nil {
+		t.Fatal("a closed card was proposed")
 	}
 }

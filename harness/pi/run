@@ -39,6 +39,7 @@ do_export() { # DIR
 }
 case "$verb" in
 start|deliver)
+  limits_watch   # before the first exit that can be the limit's doing
   [ -f "$arg" ] || exit 2
   [ "$verb" = deliver ] && [ ! -s /state/session ] && { echo "no session" >&2; exit 10; }
   if [ "$(rj .auth)" = none ]; then export PROVIDER_API_KEY="${PROVIDER_API_KEY:-none}"; fi   # a provider with no login (a local model): Pi still wants a string
@@ -69,7 +70,9 @@ start|deliver)
   last="$(jq -rs '[.[]|select(.type=="message_end" and .message.role=="assistant")]|last|.message.content|map(select(.type=="text").text)|join("")' "$RAW" 2>/dev/null)"
   [ -n "$capped" ] && [ -z "$last" ] && last="Stopped at the ${capped}. No final report could be written. Last event: $(last_statement)"
   ended=end_turn; [ "$cls" = 13 ] && model_error "$e" && ended=model_error
-  printf '%s\n' "$last" > "/outbox/turn-$(date +%s).txt"
+  # the answer is everything the agent wrote, not only the last message; a run that failed or was capped keeps its last words. A message that failed and was retried is left out.
+  whole=; [ -z "$capped" ] && [ "$cls" = 0 ] && [ "$rc" -eq 0 ] && whole="$(jq -s '[.[]|select(.type=="message_end" and .message.role=="assistant" and .message.stopReason!="error")|.message.content[]?|if .type=="text" then {t:"text",text} elif .type=="toolCall" then {t:"tool"} else empty end]' "$RAW" 2>/dev/null | answer_text)"
+  printf '%s\n' "${whole:-$last}" > "/outbox/turn-$(date +%s).txt"
   jq -s --arg sid "$sid" --arg model "$model" --arg stop "${capped:-$ended}" --arg sum "${last:0:500}" --arg note "$SESSION_NOTE" --argjson turns "${turns_work:-0}" '[.[]|select(.type=="message_end" and .message.role=="assistant")] as $a | {session_note:$note, session:$sid, model:$model, turns:$turns, input_tokens:([$a[].message.usage|(.input+.cacheRead+.cacheWrite)]|add // 0), output_tokens:([$a[].message.usage.output]|add // 0), cache_tokens:([$a[].message.usage.cacheRead]|add // 0), tool_calls:([.[]|select(.type=="tool_execution_start")]|length), stop_reason:$stop, exit:0, summary:$sum}' "$RAW" > /outbox/result.json 2>/dev/null
   report_limit "$lim"
   [ -n "$capped" ] && echo "{\"stop_reason\":\"$capped\"}" > /outbox/capped.json

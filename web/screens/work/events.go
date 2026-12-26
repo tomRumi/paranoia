@@ -89,8 +89,8 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 		}
 		step = func() bool {
 			var fp string
-			if err := w.DB.QueryRow(ctx, `SELECT md5(coalesce(string_agg(id||':'||state||':'||state_detail||':'||stage_key||':'||priority||':'||backlog_list||':'||title, ',' ORDER BY id),'')
-				||'|'||(SELECT coalesce(string_agg(i.id::text, ',' ORDER BY i.id),'') FROM ao.inbox_items i WHERE `+core.OwnerOpenSQL+`)||'|'||`+boardTagsPrint+`) FROM ao.cards WHERE project_id=$1`, p.ID).Scan(&fp); err != nil {
+			if err := w.DB.QueryRow(ctx, `SELECT md5(coalesce(string_agg(id||':'||state||':'||state_detail||':'||stage_key||':'||priority||':'||backlog_list||':'||title||coalesce(step_choice::text,''), ',' ORDER BY id),'')
+				||'|'||(SELECT coalesce(string_agg(i.id::text, ',' ORDER BY i.id),'') FROM ao.inbox_items i WHERE `+core.OwnerOpenSQL+`)||'|'||`+boardTagsPrint+`||`+boardWaitsPrint+`) FROM ao.cards WHERE project_id=$1`, p.ID).Scan(&fp); err != nil {
 				return false
 			}
 			if fp == last {
@@ -145,7 +145,7 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 		}
 		step = changes(wr, func() (string, error) {
 			var fp string
-			err := w.DB.QueryRow(ctx, `SELECT md5(c.state||c.state_detail||coalesce(c.engine_node,'')||c.attempts||c.rounds::text||c.priority||c.stage_key||c.placement_seq||(SELECT coalesce(string_agg(r.id||r.status, ','),'') FROM ao.runs r WHERE r.card_id=c.id)||(SELECT count(*) FROM ao.decisions d WHERE d.card_id=c.id)||`+cardTagsPrint+`) FROM ao.cards c WHERE c.id=$1`, id).Scan(&fp)
+			err := w.DB.QueryRow(ctx, `SELECT md5(c.state||c.state_detail||coalesce(c.engine_node,'')||c.attempts||c.rounds::text||c.priority||c.stage_key||c.backlog_list||c.placement_seq||coalesce(c.step_choice::text,'')||(SELECT coalesce(string_agg(r.id||r.status, ','),'') FROM ao.runs r WHERE r.card_id=c.id)||(SELECT count(*) FROM ao.decisions d WHERE d.card_id=c.id)||`+cardTagsPrint+`||`+cardWaitsPrint+`) FROM ao.cards c WHERE c.id=$1`, id).Scan(&fp)
 			if err != nil {
 				return "", err
 			}

@@ -135,6 +135,7 @@ func setArchived(ctx context.Context, db *pgxpool.Pool, slug string, by int64, o
 func endSessions(ctx context.Context, tx pgx.Tx, pid, by int64) error {
 	for _, q := range []string{
 		`UPDATE ao.proposals SET status='dropped', result='the project of the session was archived', decided_by=$2, decided_at=now() WHERE status='pending' AND chat_id IN (SELECT id FROM ao.chats WHERE project_id=$1 AND ended_at IS NULL)`,
+		`UPDATE ao.proposals SET status='dropped', result='the project of the session was archived', told=true, decided_by=coalesce(decided_by,$2) WHERE kind='note' AND status IN ('queued','kept') AND chat_id IN (SELECT id FROM ao.chats WHERE project_id=$1)`,
 		`UPDATE ao.session_access SET state='ended', closed_at=now(), decided_by=coalesce(decided_by,$2) WHERE state IN ('requested','allowed') AND chat_id IN (SELECT id FROM ao.chats WHERE project_id=$1)`,
 		`UPDATE ao.chats SET ended_at=now(), ended_why='project', ended_by=$2, ending=ARRAY['session access'] WHERE project_id=$1 AND ended_at IS NULL`,
 	} {

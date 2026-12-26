@@ -74,7 +74,6 @@ func (f fixed) Lookup(context.Context, string) ([]byte, bool, error) { return f.
 var (
 	Paused           = Key[bool]{Name: "paused", Default: false}
 	ConfigRepo       = Key[string]{Name: "config_repo", Default: ""}
-	SourceProject    = Key[string]{Name: "source_project", Default: ""} // the project whose repository a run with no card (a chat, a check) reads in /work; "" none
 	EgressNeverHosts = Key[[]string]{Name: "egress_never_hosts"}
 	NoProgressMin    = Key[int]{Name: "no_progress_minutes"}
 	RunHorizonHours  = Key[int]{Name: "run_horizon_hours"}
@@ -99,11 +98,14 @@ var (
 // ToolCallMargin is what a tool call gets beyond the longest wait the owner set: connecting, and screening a research answer.
 const ToolCallMargin = 5 * time.Minute
 
-// ToolCallLimit is how long one tool call may take before it is given up: the longer of the research wait and the SSH command limit, plus ToolCallMargin.
+// RunCheckLimit is how long a command of the run_check tool may run (pkg/runcheck).
+const RunCheckLimit = 10 * time.Minute
+
+// ToolCallLimit is how long one tool call may take before it is given up: the longest of the research wait, the SSH command limit and RunCheckLimit, plus ToolCallMargin.
 func ToolCallLimit(ctx context.Context, s Source) (time.Duration, error) {
 	wait, werr := Get(ctx, s, ResearchWaitMin)
 	secs, serr := Get(ctx, s, SSHTimeoutSeconds)
-	return max(time.Duration(wait)*time.Minute, time.Duration(secs)*time.Second) + ToolCallMargin, errors.Join(werr, serr)
+	return max(time.Duration(wait)*time.Minute, time.Duration(secs)*time.Second, RunCheckLimit) + ToolCallMargin, errors.Join(werr, serr)
 }
 
 // The delegation switches (design: the deputy-owner's gateway, pkg/deputy/actions): one per class of the owner's service actions, set on /settings/deputy. A missing row is off.
@@ -139,7 +141,7 @@ var DeputyClasses = []DeputyClass{
 	{"resume", "Resume after a pause", "resume the factory after it was paused, by you or by the deputy-owner", "", DeputyMayResume},
 	{"never_alone", "Never-alone list", "edit the never-alone list, the classes of decision an agent must leave to you", "", DeputyMayNeverAlone},
 	{"integrations", "Resources", "add, check, enable and remove model providers, tool servers and skill sources; read every skill and write the local ones. A tool server's sign-in names which credential it uses; the deputy-owner can choose that credential but never a secret value, and never sets a key", "the tool servers its own runs get (the system environment's, every run's, an agent's own, the memory servers), those scoped to the system project, and seeded ones; and the model provider, the skills and the skill sources the deputy-owner itself runs on", DeputyMayIntegrations},
-	{"cards", "Backlog triage", "edit the title, notes and acceptance criteria of a card waiting in a Backlog, rank it, and move it between the Backlog lists (Qualified, Keep for later)", "cards in a stage of a workflow, every grade and decision on a card, and the system project", DeputyMayCards},
+	{"cards", "Backlog triage", "edit the title, notes and acceptance criteria of a card waiting in a Backlog, rank it, move it between the Backlog lists (Qualified, Keep for later), and close or reopen it", "cards in a stage of a workflow, every grade and decision on a card, and the system project", DeputyMayCards},
 	{"setup", "New projects", "create a project from a workflow template as New project does, and give it a code host repository, an existing one or a new one the host's bot makes", "the system project", DeputyMaySetup},
 	{"updates", "Updates", "press Update Paranoia (the box backs up, checks health and restores by itself) and rebuild a project's environment image; a merge is never part of it", "the system project's environment and image, and the environment templates", DeputyMayUpdates},
 	{"schedules", "Scheduled tasks", "add, change, switch on and off, and remove its own scheduled tasks (the list below), each a message it is sent on a schedule in a chat of its own", "", DeputyMaySchedules},

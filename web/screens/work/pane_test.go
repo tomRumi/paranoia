@@ -202,7 +202,7 @@ func TestThePaneNamesWhoActs(t *testing.T) {
 // focused button with the next Enter, moves to the request that just arrived.
 func TestANewRequestOnTheCardLeavesTheFirstOnesIdsAlone(t *testing.T) {
 	ctx, pool, c, base := waitsWorld(t)
-	key, first := waitCard(t, ctx, pool, "two asks", "waiting_owner", "", "question", "Send it in Hungarian too?")
+	key, first := waitCard(t, ctx, pool, "two asks", "waiting_owner", "", "question", "Send it in German too?")
 	pool.Exec(ctx, `UPDATE ao.inbox_items SET options='["Yes","No"]' WHERE id=$1`, first)
 	ids := func() map[string]string { // request -> the ids inside its box, in page order
 		page := get(t, c, base+"/card/"+key)

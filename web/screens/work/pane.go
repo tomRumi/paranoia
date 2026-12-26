@@ -39,6 +39,7 @@ type paneVM struct {
 	Recommended               string
 	Warnings                  []string // Paranoia's own lines at a gate (gateWarnings)
 	Options                   []paneOpt
+	Who                       *whoVM // at a gate of a card that runs without steps
 	CanDecide                 bool
 	Action, FormID, NoteID    string
 	NoteLabel                 string
@@ -67,15 +68,15 @@ type paneRequest struct {
 	kind, title, body, node, card, project string
 	cardTitle, decisionKind, owner, asker  string // asker: who asks, as a sentence starts; "" is Paranoia itself
 	wfv                                    int64
-	raw                                    []byte
+	raw, choice                            []byte
 }
 
 func (w *W) paneRequest(r *http.Request, id int64) (q paneRequest, err error) {
 	q.id, q.owner = id, store.OwnerName(r.Context(), w.DB)
-	err = w.DB.QueryRow(r.Context(), `SELECT i.kind, i.title, coalesce(i.body,''), coalesce(i.gate_node_id,''), i.options, coalesce(p.prefix||'-'||c.no,''), coalesce(p.slug,''), coalesce(c.title,''), coalesce(c.workflow_version_id,0), coalesce(d.kind,''),
+	err = w.DB.QueryRow(r.Context(), `SELECT i.kind, i.title, coalesce(i.body,''), coalesce(i.gate_node_id,''), i.options, coalesce(p.prefix||'-'||c.no,''), coalesce(p.slug,''), coalesce(c.title,''), coalesce(c.workflow_version_id,0), coalesce(d.kind,''), coalesce(c.step_choice::text,''),
 		CASE a.kind WHEN 'agent' THEN 'The '||a.name WHEN 'user' THEN a.name ELSE '' END
 		FROM ao.inbox_items i LEFT JOIN ao.cards c ON c.id=i.card_id LEFT JOIN ao.projects p ON p.id=c.project_id LEFT JOIN ao.decisions d ON d.id=i.decision_id JOIN ao.actors a ON a.id=i.from_actor WHERE i.id=$1`, id).
-		Scan(&q.kind, &q.title, &q.body, &q.node, &q.raw, &q.card, &q.project, &q.cardTitle, &q.wfv, &q.decisionKind, &q.asker)
+		Scan(&q.kind, &q.title, &q.body, &q.node, &q.raw, &q.card, &q.project, &q.cardTitle, &q.wfv, &q.decisionKind, &q.choice, &q.asker)
 	return q, err
 }
 
@@ -91,7 +92,18 @@ func (w *W) pane(r *http.Request, u *core.User, id int64) (*paneVM, error) {
 			return nil, err
 		}
 	}
+	var who *whoVM
+	if g != nil {
+		if who = w.whoOf(r.Context(), q.wfv, g, q.choice); who != nil {
+			if g, err = w.reduced.For(q.wfv, g, q.choice); err != nil {
+				return nil, err
+			}
+		}
+	}
 	pv := paneOf(q, g, u.CanDecide())
+	if pv != nil && who != nil && len(who.LeftOut) > 0 {
+		pv.Who = who
+	}
 	if pv != nil && q.kind == "approval" {
 		pv.Warnings, err = w.gateWarnings(r, "", id)
 	}

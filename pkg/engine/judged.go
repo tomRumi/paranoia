@@ -96,9 +96,9 @@ func judgingSteps(g *graph.Graph) []judgeStep {
 					pass = append(pass, ed.Kind)
 				}
 			}
-			for _, up := range g.Edges {
-				if a := g.Node(up.From); up.To == n.ID && up.Kind == graph.Next && a != nil && a.Type == graph.Agent && a.Cfg.Mode == "ro" && counts(a.ID) {
-					add(judgeStep{What: judgeTested, Node: a.ID, on: n.Cfg.On, pass: pass})
+			for _, id := range judgedBy(g, g.Node(n.ID)) {
+				if counts(id) {
+					add(judgeStep{What: judgeTested, Node: id, on: n.Cfg.On, pass: pass})
 				}
 			}
 		}
@@ -193,7 +193,7 @@ func (e *eng) publishUnreviewed(ctx context.Context, tx Tx, c *card, cmd contrac
 	if asked {
 		return drop2(fmt.Sprintf("%s waits for your answer to a question. Answer it first.", c.key()))
 	}
-	g := e.graphFor(ctx, tx, c.WFV)
+	g := e.cardGraph(ctx, tx, c)
 	parts := strings.Split(key, ":")
 	if len(parts) < 4 || g.Node(parts[3]) == nil {
 		return contract.Result{}, fmt.Errorf("publish effect %q names no node of the workflow", key)
@@ -261,15 +261,25 @@ func staleUnseen(tx Tx, card int64) {
 	tx.X(`UPDATE ao.effects SET output=output||'{"stale":true}' WHERE card_id=$1 AND kind='publish' AND output ? 'unseen'`, card)
 }
 
-// noteRouted records what a condition's pass judged: the step before it. A counted edge sends the work back and judges nothing.
+// judgedBy are the read-only agent steps whose result the condition acts on. Of conditions in a row only the first acts on the verdict.
+func judgedBy(g *graph.Graph, cond *graph.Node) (out []string) {
+	ups, _ := g.Producers(cond.ID)
+	for _, id := range ups {
+		a := g.Node(id)
+		if a.Type == graph.Agent && a.Cfg.Mode == "ro" && (cond.Cfg.On != "verdict" || slices.Contains(g.VerdictReaders(id), cond)) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// noteRouted records what a condition's pass judged. A counted edge sends the work back and judges nothing.
 func (e *eng) noteRouted(tx Tx, c *card, g *graph.Graph, node string, ed graph.Edge) {
 	if ed.Counted() {
 		return
 	}
-	for _, up := range g.Edges {
-		if up.To == node && up.Kind == graph.Next {
-			e.noteJudged(tx, c, g, up.From)
-		}
+	for _, id := range judgedBy(g, g.Node(node)) {
+		e.noteJudged(tx, c, g, id)
 	}
 }
 

@@ -24,9 +24,14 @@ R=$(mkrun hr2); role_json $R $H $WIRE $MODEL $BASE; wake hr2 rw $DIR --env FACTO
 [ $RC = 1 ] && jq -e '.problems[0]|(.code=="broker_down" and .class=="environment")' $R/outbox/ready.json >/dev/null && pass "ready with a broker that has no socket: exit 1, an ENVIRONMENT problem (it comes back by itself)" || fail "ready without socket ($RC): $(cat $R/outbox/ready.json 2>/dev/null)"
 R=$(mkrun hr3); role_json $R $H $WIRE $MODEL $BASE; wake hr3 ro $DIR --env FACTORY_MODE=rw -- /opt/harness/run ready
 [ $RC = 1 ] && jq -e '.problems[]|select(.code=="workdir_mode" and .class=="configuration")' $R/outbox/ready.json >/dev/null && pass "ready: a work directory mounted read-only in a read-write run is a CONFIGURATION problem" || fail "ready workdir mode ($RC): $(cat $R/outbox/ready.json 2>/dev/null)"
+R=$(mkrun hr4); role_json $R $H $WIRE $MODEL $BASE; wake hr4 ro $DIR --env FACTORY_MODE=ro -- /opt/harness/run ready
+[ $RC = 0 ] && grep -q '"ready": *true' $R/outbox/ready.json && pass "ready: a read-only work directory in a run told ro is ready (a chat that reads code, PAR-221)" || fail "ready ro ($RC): $(cat $R/outbox/ready.json 2>/dev/null)"
 hgo hs1 oneshell ok start; [ $RC = 0 ] && pass "start: exit 0" || { fail "start exit $RC"; tail -n 3 $R/outbox/*err*.txt 2>/dev/null | sed 's/^/      /'; }
 for k in session model turns input_tokens output_tokens tool_calls stop_reason exit summary; do jq -e "has(\"$k\")" $R/outbox/result.json >/dev/null 2>&1 && : || fail "result.json lacks $k"; done; pass "result.json has the contract's keys"
 ls $R/outbox/turn-*.txt >/dev/null 2>&1 && [ -s "$(ls $R/outbox/turn-*.txt | head -n 1)" ] && pass "turn-<ts>.txt holds the answer" || fail "no turn file"
+hgo hp1 parts ok start; t=$(ls $R/outbox/turn-*.txt 2>/dev/null | head -n 1)
+[ $RC = 0 ] && grep -q FIRST-PART "$t" && grep -q LAST-PART "$t" && pass "text, a tool call, text: the turn file holds the whole answer" || fail "an answer in two parts: exit $RC, turn file: $(head -c 300 "$t" 2>/dev/null)"
+R=$RUNS/hs1
 [ -s $R/state/session ] && pass "/state/session holds the session id" || fail "no session id"
 # the contract's event kinds are the product's own table (pkg/runlog kinds, the one definition), read from it: a second list here missed sys and err (the start line's kind)
 KINDS=$(sed -n 's/^var kinds = map\[string\]string{\(.*\)}$/\1/p' "$(dirname "$0")/../../pkg/runlog/runlog.go" | grep -o '"[a-z_]*":' | tr -d '":' | jq -Rsc 'split("\n") | map(select(length > 0))')

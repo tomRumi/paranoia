@@ -14,7 +14,7 @@ done
 echo "$out" | grep -q -- '--- SKIP: TestTheGatewayReachesTheRealTarget' && pass "the real-target test is skipped here on purpose: it needs the vault (ci/box/M5.4.sh)"
 # the rest of pkg/broker (the gateway rules) is fast's (go test ./...); not run again here
 # the wall: a RAW call to the target's host from the run's network is refused at squid; allowed, the same call works (so the refusal is the list, not a broken path)
-# the target and the provider are the owner's (a vps_config checkout): the server that fills a project's target slot, and the first provider
+# the target and the provider are the owner's (a checkout of the config repository): the server that fills a project's target slot, and the first provider
 tgt=$(owner_target)
 [ -n "$tgt" ] || { skip_owner "a raw call to the owner's target host is refused at squid (the rule for any host off the list is ci/features/broker/walls.sh's)"; finish; exit 0; }
 host=$(jq -r '.url' "$OWNER_CFG/mcp/$tgt.json" | sed -E 's#https?://([^/:]+).*#\1#')

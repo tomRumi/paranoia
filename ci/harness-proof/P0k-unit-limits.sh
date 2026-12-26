@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Proof 0k: the long-running units the 2026-12-07 OOM concerned carry memory bounds (review 2026-12-12 B3): ao, both Forgejo runners and ollama each have MemoryHigh below
-# MemoryMax, so one of them that grows is throttled, then killed and restarted by itself, instead of the kernel's global OOM killing whatever it picks (it took claude-rc too).
+# MemoryMax, so one of them that grows is throttled, then killed and restarted by itself, instead of the kernel's global OOM killing whatever it picks.
 # The values come from a measurement on a running box. Read from where each unit is written: ops/units/ao.service, the runner scripts' unit text, and the
 # drop-in ops/memory/install.sh puts on ollama (which may be the box's own unit from Ollama's script).
 # And no package upgrade restarts a runner mid-job: on 2026-12-17 needrestart (after apt dist-upgrade) restarted forgejo-gates-runner and killed a 52-min gates run with no

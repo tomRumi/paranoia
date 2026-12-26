@@ -7,7 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Stop ends what the user's session is doing: the answer being written, the messages waiting behind it and a research still running. Each stopped message gets a line that says who
+// Stop ends what the user's session is doing: the answer being written, the messages waiting behind it, a research still running and any other run of the session that is still live
+// (one whose start podman did not answer has no waiting message left). Each stopped message gets a line that says who
 // stopped it. An answer that finished at the same moment wins: its run is ok, and its line is left to the turn.
 func (c *Chats) Stop(ctx context.Context, chatID, by int64) error {
 	if err := c.mine(ctx, chatID, by); err != nil {
@@ -65,11 +66,11 @@ func (c *Chats) Stop(ctx context.Context, chatID, by int64) error {
 				return err
 			}
 		}
-		research, err := liveResearch(ctx, tx, chatID)
+		live, err := liveRuns(ctx, tx, chatID)
 		if err != nil {
 			return err
 		}
-		for _, id := range research {
+		for _, id := range live {
 			if err := cancel(id); err != nil {
 				return err
 			}
@@ -94,4 +95,18 @@ func liveResearch(ctx context.Context, tx pgx.Tx, chatID int64) ([]int64, error)
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// liveRuns are the session's own runs that have not ended, and after them the researches they started.
+func liveRuns(ctx context.Context, tx pgx.Tx, chatID int64) ([]int64, error) {
+	rows, err := tx.Query(ctx, `SELECT id FROM ao.runs WHERE chat_id=$1 AND status IN ('starting','running') ORDER BY id`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	own, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	research, err := liveResearch(ctx, tx, chatID)
+	return append(own, research...), err
 }

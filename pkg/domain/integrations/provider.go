@@ -62,11 +62,15 @@ type Harness struct {
 	Proven        bool
 }
 
-// PairsWith is the harnesses that accept the sign-in kind (pkg/ready's pairing rule, host.go pair: the harness manifest's auth contains the provider's), proven first.
+// Accepts is whether a harness whose manifest lists the sign-in kinds auth works with a provider of kind k: none listed accepts any (as pkg/ready's pair has it). The save of a
+// Config, the Config form's harness picker and the provider page all ask here.
+func Accepts[K ~string](auth []K, k K) bool { return len(auth) == 0 || slices.Contains(auth, k) }
+
+// PairsWith is the harnesses that accept the sign-in kind, proven first.
 func PairsWith(hs []Harness, k AuthKind) []HarnessPair {
 	var out []HarnessPair
 	for _, h := range hs {
-		if slices.Contains(h.Auth, k) {
+		if Accepts(h.Auth, k) {
 			out = append(out, HarnessPair{Harness: h.Name, Version: h.Version, Proven: h.Proven})
 		}
 	}

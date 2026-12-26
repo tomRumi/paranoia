@@ -31,7 +31,7 @@ func TestACodeOnlyProjectReachesDoneWithNoOwnerWorkaround(t *testing.T) {
 	// Build: the engineer commits; the build gate asks a files project for the diff and the reviewer's own check, never for screenshots
 	w.WalkTo(id, "n10", "running")
 	w.GiveEvidence(id, EvDiff)
-	w.GiveEvidence(id, EvArtifact)
+	w.GiveEvidence(id, EvStep)
 	w.Finish(id, fakes.Exit{Result: PassResult("approve")})
 	w.Settle()
 	if v := w.View(id); v.State == "blocked" || v.Node == "n8" || v.Node == "n10" {

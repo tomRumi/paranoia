@@ -37,14 +37,14 @@ func TestAHangingPodmanRunBlocksNeitherCommandsNorOtherStarts(t *testing.T) {
 	t0 := time.Now()
 	r.waitState(ok, "waiting_gate", 6*time.Second)
 	if d := time.Since(t0); d > 4*time.Second {
-		t.Errorf("a healthy card needed %s to start behind a hanging one", d)
+		t.Errorf("a healthy card needed %s to start behind a hanging one (a busy server can cause this)", d)
 	}
 	t1 := time.Now()
 	if err := r.move(hang, "backlog"); err != nil {
 		t.Fatal(err)
 	}
 	if d := time.Since(t1); d > 2*time.Second {
-		t.Errorf("a command on the card with the hanging start waited %s for its row", d)
+		t.Errorf("a command on the card with the hanging start waited %s for its row (a busy server can cause this)", d)
 	}
 }
 

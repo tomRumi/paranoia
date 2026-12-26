@@ -38,9 +38,10 @@ type Deps struct {
 // W holds the screens.
 type W struct {
 	Deps
-	tpl    *template.Template
-	gmu    sync.Mutex
-	graphs map[int64]*graph.Graph
+	tpl     *template.Template
+	reduced graph.Reduced
+	gmu     sync.Mutex
+	graphs  map[int64]*graph.Graph
 }
 
 // Register adds the routes of the Work area to the shell's mux.
@@ -54,6 +55,7 @@ func Register(d Deps) *W {
 	m.HandleFunc("GET /board", a(true, w.boardIndex))
 	m.HandleFunc("GET /board/{slug}", a(true, w.boardPage))
 	m.HandleFunc("POST /board/{slug}/move", a(false, w.boardMove))
+	m.HandleFunc("GET /board/{slug}/closed", a(true, w.closedPage))
 	m.HandleFunc("GET /events", a(false, w.events))
 	m.HandleFunc("GET /cards/new", a(false, w.newCardDialog))
 	m.HandleFunc("GET /menu/projects", a(false, w.projMenu))
@@ -69,7 +71,10 @@ func Register(d Deps) *W {
 	m.HandleFunc("POST /cards/{key}/edit", a(false, w.cardEdit))
 	m.HandleFunc("POST /cards/{key}/tags", a(false, w.cardTags))
 	m.HandleFunc("POST /cards/{key}/priority", a(false, w.cardPriority))
+	m.HandleFunc("POST /cards/{key}/steps", a(false, w.cardSteps))
 	m.HandleFunc("POST /cards/{key}/criteria", a(false, w.cardCriteria))
+	m.HandleFunc("POST /cards/{key}/close", a(false, w.cardClose))
+	m.HandleFunc("POST /cards/{key}/reopen", a(false, w.cardReopen))
 	m.HandleFunc("GET /decisions", a(true, w.decisionsPage))
 	m.HandleFunc("GET /inbox", a(true, w.inboxPage))
 	m.HandleFunc("GET /inbox/{id}", a(true, w.inboxPage))

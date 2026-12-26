@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,6 +32,9 @@ func newLauncher(pool *pgxpool.Pool, runDir string) (engine.Launcher, engine.Rea
 			for _, w := range strings.Fields(sp.CardTitle) { // "mem=128m" in a title sets the memory limit of that card's runs
 				if m, ok := strings.CutPrefix(w, "mem="); ok {
 					l.Memory = m
+				}
+				if n, ok := strings.CutPrefix(w, "pids="); ok {
+					l.Pids, _ = strconv.Atoi(n)
 				}
 			}
 			return l

@@ -7,7 +7,7 @@
 # suite) runs when engine-backend is selected, which is a change to a path the engine owns, to its map entry, or to the CI rig. The steps run through ci/chain.sh in a clone with its own .git, under
 # /srv/ao_ci/ci.lock (the chain takes it once), the first red stops the rest.
 # A docs-only change runs the gates only. A base that cannot be found selects every suite.
-# Output: one "RED <gate>" line per red gate or step, then one summary line; exit 1 on any red, 3 when /srv has too little room for the engine suite.
+# Output: one "RED <gate>" line per red gate or step, every part a gate or step did not run, then one summary line; exit 1 on any red, 3 when /srv has too little room for the engine suite.
 # The job removes everything it makes (owner rule 2026-11-23: a job is done only when what it made is gone): one EXIT trap deletes the job's directory under MERGE_GATES_WORK (default
 # TMPDIR, else /tmp): the logs (their tails are printed where a gate is red), the harness-contract copy, the suites' clone and a Go build cache of the job's own (GOCACHE here and
 # AO_JOB_GOCACHE for ci/lib.sh, which pins the shared cache for every other caller). It runs on a green run, a red one, a refusal (exit 3) and a cancelled one (TERM, INT, HUP).
@@ -88,7 +88,10 @@ chain_gate() {
   ran=$(awk '{print $1}' "$done_f" | tr '\n' ' ')
 }
 
+# Every part a gate or a step said it did not run (ci/lib.sh skip, ci/features/run.sh): a green verdict never hides one. Before cleanup removes the logs.
+not_run() { local f; for f in "$L"/*.log "$J"/chain/*/*.log; do [ ! -f "$f" ] || sed -nE "s/^(NOT RUN  |PART .* NOT RUN).*/merge-gates: $(basename "$f" .log): &/p" "$f"; done | awk '!seen[$0]++'; }
 summary() {
+  not_run
   [ $bad = 0 ] || { echo "merge-gates: $bad gate(s) red on $head"; exit 1; }
   echo "merge-gates: all gates green on $head${ran:+ (suites: ${ran% })}"; exit 0
 }

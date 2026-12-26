@@ -153,7 +153,7 @@ const twice = p => p.evaluate(() => { const n = {}; for (const e of document.que
     const paths = [...new Set([...await q.$$eval('#side a[href^="/"]', a => a.map(x => x.getAttribute('href'))), '/card/DEMO-901', '/card/DEMO-902', '/decisions?f=decided', '/integrations/providers/keyed', '/integrations/providers/keyed/models', '/agents/engineer/config', '/agents/researcher/config', '/projects/demo/settings', '/projects/demo/environment'])].filter(h => !h.startsWith('/chat/deputy-owner') && h !== '/logout');
     for (const path of paths) {
       await q.goto(L.B + path, { waitUntil: 'load' }); await q.waitForSelector('#pane.show #pane-chat-form'); await q.waitForTimeout(200);
-      const f = (await q.evaluate(over.measure)).map(over.fmt), s = (await q.evaluate(readable.measure, readable.RULES)).map(readable.fmt);
+      const s = (await readable.look(q)).map(readable.fmt), f = (await q.evaluate(over.measure)).map(over.fmt);
       L.ok(`${w}px ${scheme} ${path} with the pane open: nothing overflows or is crushed`, !f.length, f.slice(0, 5).join('; '));
       L.ok(`${w}px ${scheme} ${path} with the pane open: readable`, !s.length, s.slice(0, 4).join('; '));
     }

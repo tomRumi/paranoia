@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -42,6 +43,7 @@ type Evidence struct {
 	Label    string          `json:"label"`
 	Required bool            `json:"required"`
 	Check    json.RawMessage `json:"check,omitempty"`
+	MadeBy   string          `json:"made_by,omitempty"` // the agent step whose runs alone supply this entry; "": any run of the placement
 }
 
 // EvidenceList reads a list of entries; a consult node writes a bare true, which is not a list and reads as empty.
@@ -94,6 +96,9 @@ type Cfg struct {
 	Topics         string       `json:"topics,omitempty"`
 	Channel        string       `json:"channel,omitempty"`
 	When           string       `json:"when,omitempty"`
+	Runs           string       `json:"runs,omitempty"`           // agent step: "" always, PerCard decided per card
+	NeededWhen     string       `json:"needed_when,omitempty"`    // the owner's words on when a PerCard step is needed
+	GoesWithStep   bool         `json:"goes_with_step,omitempty"` // owner gate: left out with the PerCard step directly before it
 }
 
 // MarshalJSON writes the settings without Env and TimeoutMinutes, so a graph written back never names an env slot or a time limit again.
@@ -104,6 +109,9 @@ func (c Cfg) MarshalJSON() ([]byte, error) {
 	p.TimeoutMinutes = 0
 	return json.Marshal(p)
 }
+
+// PerCard is the value of Cfg.Runs of a step that may be left out per card.
+const PerCard = "per_card"
 
 // Node is one box of the graph.
 type Node struct {
@@ -224,12 +232,26 @@ const CouldNotFinish = "could_not_finish"
 // for, so nothing is held back until one exists.
 func (g *Graph) ExpectsChange() bool {
 	for i := range g.Nodes {
-		if n := &g.Nodes[i]; n.Type == Gate && n.Cfg.Gate != "none" {
-			for _, ev := range n.Cfg.Evidence {
-				if ev.Required && ev.Kind == "diff" {
-					return true
-				}
-			}
+		if n := &g.Nodes[i]; n.Type == Gate && n.Cfg.Gate != "none" && asksDiff(n) {
+			return true
+		}
+	}
+	return false
+}
+
+func asksDiff(n *Node) bool {
+	for _, ev := range n.Cfg.Evidence {
+		if ev.Required && ev.Kind == "diff" {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Graph) diffAhead(id string) bool {
+	for _, gate := range g.GatesFrom(id) {
+		if asksDiff(g.Node(gate)) {
+			return true
 		}
 	}
 	return false
@@ -237,39 +259,53 @@ func (g *Graph) ExpectsChange() bool {
 
 // ProposalGate says whether the step `node` is a step that judges a PROPOSAL: an agent gate (the node itself, or the first one ahead of it) that asks for no diff in a workflow whose other gates do, so the
 // change is made at a later step and the card's branch has no change yet, by design (Approve proposal). approver says the node is that gate itself, the one that judges; else it is the step whose
-// work the gate judges (Propose). Both the briefs (pkg/render) and the broker's wait for a change (ExpectsChange) read the same graph, so what a role is told and what the broker holds agree.
+// work the gate judges (Propose). A gate with no gate asking for a diff still ahead of it judges a change that was made, not a proposal. Both the briefs (pkg/render) and the broker's wait for a change (ExpectsChange) read the same graph, so what a role is told and what the broker holds agree.
 func (g *Graph) ProposalGate(node string) (approver, ok bool) {
 	if !g.ExpectsChange() {
 		return false, false
 	}
 	for _, gn := range g.GatesJudging(node) {
-		if gn.Cfg.Gate != "agent" {
-			continue
-		}
-		asksDiff := false
-		for _, ev := range gn.Cfg.Evidence {
-			asksDiff = asksDiff || ev.Required && ev.Kind == "diff"
-		}
-		if !asksDiff {
+		if gn.Cfg.Gate == "agent" && !asksDiff(gn) && g.diffAhead(gn.ID) {
 			return gn.ID == node, true
 		}
 	}
 	return false, false
 }
 
-// VerdictsAfter lists the verdict words an agent node accepts: the values of the condition node(s) its outgoing edges lead to that read `verdict`, in graph order. Empty: no such condition follows
-// (a gate, another agent, a stage), and the role's own rules apply. This is the one place the vocabulary of a step is read; ready.md and submit_result both ask it.
+// GateWords are the verdicts of a run an agent's gate reads: the engine goes on, sends the work back or asks the owner by them.
+var GateWords = []string{"approve", "send_back", "escalate"}
+
+// VerdictsAfter lists the verdict words a step accepts: the values of the condition node(s) that read its `verdict` first (VerdictReaders), in graph order; else GateWords where an agent's gate reads the
+// run's verdict. Empty: the role's own rules apply. This is the one place the vocabulary of a step is read; ready.md and submit_result both ask it.
 func (g *Graph) VerdictsAfter(id string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, e := range g.Out(id) {
-		n := g.Node(e.To)
-		if n == nil || n.Type != Condition || n.Cfg.On != "verdict" {
-			continue
+	if out := g.conditionWords(id); len(out) > 0 {
+		return out
+	}
+	if g.ReadByGate(id) {
+		return slices.Clone(GateWords)
+	}
+	return nil
+}
+
+// ReadByGate says whether an agent's gate reads the verdict of a run at this node (the node is that gate and reviews itself, or the gate consumes the node's run) and no verdict condition routes on it.
+func (g *Graph) ReadByGate(id string) bool {
+	if len(g.conditionWords(id)) > 0 {
+		return false
+	}
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		if n.Type == Gate && n.Cfg.Gate == "agent" && (n.Cfg.Consumes == id || n.ID == id && n.Cfg.Consumes == "") {
+			return true
 		}
+	}
+	return false
+}
+
+func (g *Graph) conditionWords(id string) []string {
+	var out []string
+	for _, n := range g.VerdictReaders(id) {
 		for _, v := range n.Cfg.Values {
-			if !seen[v] {
-				seen[v] = true
+			if !slices.Contains(out, v) {
 				out = append(out, v)
 			}
 		}

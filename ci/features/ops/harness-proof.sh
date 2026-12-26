@@ -66,11 +66,10 @@ rm $P/harness-trees/fake/1/extra; ln -s /etc/passwd $P/harness-trees/fake/1/link
 rm $P/harness-trees/fake/1/link; rm $P/harness-trees/SHA256SUMS; out=$(prebuilt_ok $P abc); [ $? != 0 ] && grep -q 'SHA256SUMS is missing' <<<"$out" && pass "trees without their SHA256SUMS are refused" || fail "no SHA256SUMS passed: $out"
 
 echo "== 4. ops/deploy.sh: trees with --proof, else the seed's fake as before"
-sw=$(sed -n '/^# ---------- the swap/,/^# the scripts the app runs/p' ops/deploy.sh)
-grep -q 'if \[ -f "$R/harness-trees/PROOFS.json" \]' <<<"$sw" && grep -q 'aorun harness install $APP_HOME/harness/$n/$v --proof "$R/harness-trees/PROOFS.json" --current' <<<"$sw" && pass "a release with harness-trees/ installs every tree with its proof, made current" || fail "deploy does not install the trees with --proof"
-grep -q 'rsync -a --delete "$d/" $APP_HOME/harness/$n/$v/' <<<"$sw" && pass "each tree is copied with its modes kept (rsync -a)" || fail "the tree copy does not keep modes"
-grep -q 'rm -f $APP_HOME/harness/fake/run $APP_HOME/harness/fake/manifest.json' <<<"$sw" && pass "the seed's old harness/fake files go when the trees come" || fail "the stale harness/fake files stay"
-[ "$(grep -c -- '--contract-ok' <<<"$sw")" = 1 ] && grep -q 'aorun seed --seed-dir $R/seed --harness-dir $APP_HOME/harness/fake --never-hosts-file $NEVER ${CONTRACT_OK:+--contract-ok}' <<<"$sw" && pass "CONTRACT_OK is used once, for the release without trees (the seed's harness/fake, as before)" || fail "CONTRACT_OK use changed"
+sw=$(sed -n '/^# ---------- the harness records/,/^STEP="preparing the connectors"/p' ops/deploy.sh)
+grep -q 'if \[ -f "$R/harness-trees/PROOFS.json" \]' <<<"$sw" && grep -q 'aorun harness install $V/app/harness/$n/$v --proof "$R/harness-trees/PROOFS.json" --current' <<<"$sw" && pass "a release with harness-trees/ installs every tree with its proof, made current" || fail "deploy does not install the trees with --proof"
+grep -q 'copy_tree "$d" "$V/app/harness/$n/$v"' ops/versions.sh && grep -q '\*) cp -a "$1" "$2";;' ops/versions.sh && pass "each tree is copied into the new version with its modes kept (cp -a)" || fail "the tree copy does not keep modes"
+[ "$(grep -c -- '--contract-ok' <<<"$sw")" = 1 ] && grep -q 'aorun seed --seed-dir $R/seed --harness-dir $V/app/harness-release/fake --never-hosts-file $NEVER ${CONTRACT_OK:+--contract-ok}' <<<"$sw" && pass "CONTRACT_OK is used once, for the release without trees (the seed's harness/fake, as before)" || fail "CONTRACT_OK use changed"
 ad=$(grep -v '^ *#' ops/autodeploy.sh)
 grep -q 'GIT_DIR=$MAO MAIN_REF=refs/heads/main HMS_REPO=$MHMS BUILD_HOME=$B HARNESS_PROVER=$prover timeout -k 1m "${RELEASE_MAX:-45m}" bash "$(dirname "$0")/release-build.sh" --prove "$t" "$tip"' <<<"$ad" \
   && ! grep -q 'archive --format' <<<"$ad" && ! grep -q 'CONTRACT_OK' <<<"$ad" && pass "the box's deploy (ops/autodeploy.sh): the product's release with every tree proven, bounded, no source release" || fail "autodeploy does not release with ops/release-build.sh --prove"

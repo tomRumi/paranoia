@@ -352,7 +352,7 @@ func (a agentRepo) ProvenHarnesses(_ context.Context, provider string) ([]agents
 	var out []agents.HarnessOpt
 	for n, h := range a.st.harnesses {
 		if h.Proven {
-			out = append(out, agents.HarnessOpt{Name: n, Version: a.st.hver[n], Works: auth != "" && slices.Contains(h.Auth, auth)})
+			out = append(out, agents.HarnessOpt{Name: n, Version: a.st.hver[n], Works: auth != "" && integrations.Accepts(h.Auth, auth), Named: slices.Contains(h.Auth, auth)})
 		}
 	}
 	slices.SortFunc(out, func(x, y agents.HarnessOpt) int { return strings.Compare(x.Name, y.Name) })

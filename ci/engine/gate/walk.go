@@ -247,7 +247,7 @@ func (k *Walker) do(a Action) string {
 		if !ok {
 			return ""
 		}
-		items := []string{EvToolCall, EvReport, EvScreenshot, EvDiff, EvArtifact}
+		items := []string{EvToolCall, EvReport, EvScreenshot, EvDiff, EvStep}
 		it := items[a.A%len(items)]
 		w.GiveEvidence(id, it)
 		mc.give(it)
@@ -797,7 +797,7 @@ func (c *Coverage) Report(g *rules.Graph) string {
 		fmt.Fprintf(&b, "  %-40s %d\n", k, c.Moves[k])
 	}
 	gaps := c.Gaps(g)
-	fmt.Fprintf(&b, "GAPS (%d):\n", len(gaps))
+	fmt.Fprintf(&b, "GAPS (%d), not reached (information, not a failure):\n", len(gaps))
 	for _, x := range gaps {
 		fmt.Fprintf(&b, "  %s\n", x)
 	}

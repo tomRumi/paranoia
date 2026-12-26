@@ -1,6 +1,6 @@
 package seed
 
-// Import loads an export of pkg/configexport (the vps_config repository) into the database, by the seed's rule: it only adds. An entity that exists (by its name or slug) is
+// Import loads an export of pkg/configexport (the config repository) into the database, by the seed's rule: it only adds. An entity that exists (by its name or slug) is
 // left as it is, versions and all; a setting is filled only where nobody set it (a migration's default). It is for a fresh install, after `ao migrate` and before `ao seed`, and
 // refuses a database that already holds agent or workflow versions when no import came first (the seed first would keep the seed's and drop the files'). Its own import again adds
 // nothing. A version is written in the name of the actor config-import, so a later seed treats it as the owner's and never moves it; a version the files mark as the seed's own
@@ -60,25 +60,6 @@ func ImportOnto(ctx context.Context, pool *pgxpool.Pool, files map[string][]byte
 	return apply(ctx, pool, files, true, true)
 }
 
-// Outcome is what an import added and what it left as it was, by name ("agent engineer", "setting ntfy_url"); Rows and LeftRows count every row, the parts of an entity too.
-type Outcome struct {
-	Added, Left    []string
-	Rows, LeftRows int
-	ForSeed        []string // references to servers that are not in the files (the install's), left out
-	Retired        []string // workflows written as the files hold them although they ask for an evidence kind retired since (graph.SplitRetired)
-}
-
-func (o Outcome) String() string {
-	out := fmt.Sprintf("added %d rows, left %d that exist", o.Rows, o.LeftRows)
-	if len(o.ForSeed) > 0 {
-		out += "; left out, as the files do not hold the server (an install's, which `ao seed` or `ao memory seed` makes on this box): " + strings.Join(o.ForSeed, ", ")
-	}
-	if len(o.Retired) > 0 {
-		out += "; written as the files hold them, with an evidence kind retired since (its gate cannot pass until Update from template): " + strings.Join(o.Retired, ", ")
-	}
-	return out
-}
-
 // apply runs the import in one transaction; onto drops the fresh-install refusal (ImportOnto), commit false rolls it back (Plan).
 func apply(ctx context.Context, pool *pgxpool.Pool, files map[string][]byte, onto, commit bool) (Outcome, error) {
 	c, err := configexport.Parse(files)
@@ -115,7 +96,7 @@ type importer struct {
 	added      int
 	left       int
 	forSeed    []string // references to servers that are not in the files (the install's), left out
-	retired    []string // workflows written with an evidence kind retired since (Outcome.Retired)
+	retired    []Newer  // workflows written although they break a newer rule (Outcome.Retired)
 	addedNames []string // the entities added and left, by name (Outcome)
 	leftNames  []string
 }
@@ -228,6 +209,9 @@ func (im *importer) run() error {
 		return err
 	}
 	for _, k := range sorted(c.Settings) {
+		if slices.Contains(configexport.Retired, k) {
+			continue
+		}
 		n := im.added
 		if err := im.exec(`INSERT INTO ao.settings(key,value,updated_by) VALUES ($1,$2,$3) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_by=EXCLUDED.updated_by WHERE ao.settings.updated_by IS NULL`,
 			k, []byte(c.Settings[k]), im.by); err != nil {
@@ -404,7 +388,11 @@ func (im *importer) version(wid int64, what string, raw json.RawMessage, templat
 		return fmt.Errorf("%s breaks the workflow rules: %v", what, errs)
 	}
 	if len(retired) > 0 {
-		im.retired = append(im.retired, what)
+		n := Newer{Workflow: what}
+		for _, f := range retired {
+			n.Rules = append(n.Rules, f.Text)
+		}
+		im.retired = append(im.retired, n)
 	}
 	by, note := im.author(seed)
 	return im.exec(`WITH v AS (INSERT INTO ao.workflow_versions(workflow_id,version,graph,graph_sha256,note,created_by,template_version_id) VALUES ($1,1,$2,$3,$6,$4,$5) RETURNING id)

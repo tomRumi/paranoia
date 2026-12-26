@@ -343,6 +343,10 @@ func (f od) SaveOrderOf(_ context.Context, _ string, _ []string, by contract.Act
 	return f.r.hit("orders.SaveOrderOf", int64(by))
 }
 
+func (f od) SetWaitOf(_ context.Context, _, _, _ string, _ bool, by contract.ActorID) error {
+	return f.r.hit("orders.SetWaitOf", int64(by))
+}
+
 func services(r *rec) (actions.Services, *pv) {
 	p := &pv{r: r}
 	return actions.Services{Workflows: wf{r}, Agents: ag{r}, Environments: en{r}, Projects: pr{r}, Settings: st{r}, Providers: p, ToolServers: ts{r}, SkillSources: sk{r}, Skills: ls{r},
@@ -410,9 +414,11 @@ var sample = map[string]string{
 	"skill_sources_remove":   `{"name":"s"}`,
 	"memory_connect":         `{}`,
 	"environments_get":       `{"project":"shop"}`, "agents_get": `{"agent":"engineer"}`, "agents_get_common": `{}`, "agents_get_project": `{"project":"shop"}`,
-	"cards_edit": `{"card":"SHOP-1","title":"t","body":"b"}`, "cards_set_priority": `{"card":"SHOP-1","priority":"high"}`, "cards_set_list": `{"card":"SHOP-1","list":"later"}`,
+	"cards_edit": `{"card":"SHOP-1","title":"t","body":"b"}`, "cards_set_priority": `{"card":"SHOP-1","priority":"high"}`, "cards_set_steps": `{"card":"SHOP-1","off":[],"reason":"r"}`, "cards_set_list": `{"card":"SHOP-1","list":"later"}`,
+	"cards_close": `{"card":"SHOP-1","why":"unwanted"}`, "cards_reopen": `{"card":"SHOP-1"}`,
 	"cards_add_criteria": `{"card":"SHOP-1","criteria":["one"]}`, "cards_edit_criterion": `{"card":"SHOP-1","id":"A1","text":"two"}`, "cards_delete_criterion": `{"card":"SHOP-1","id":"A1"}`,
 	"projects_set_order": `{"project":"shop","cards":["SHOP-1"]}`,
+	"projects_set_wait":  `{"project":"shop","card":"SHOP-2","after":"SHOP-1"}`,
 	"moves_move":         `{"card":"SHOP-1","stage":"build","reason":"r"}`, "moves_block": `{"card":"SHOP-1","reason":"r"}`, "moves_unblock": `{"card":"SHOP-1","reason":"r"}`, "moves_rerun": `{"card":"SHOP-1","reason":"r"}`,
 	"setup_templates": `{}`, "setup_create_project": `{"slug":"newshop","prefix":"NS","workflow":"software","kind":"software"}`, "setup_code_hosts": `{}`, "setup_repos": `{"host":"forge"}`,
 	"setup_pick_repo": `{"project":"shop","host":"forge","repo":"o/shop"}`, "setup_create_repo": `{"project":"shop","host":"forge"}`,
@@ -583,10 +589,10 @@ func TestClassesAreTheSwitchesOfThePage(t *testing.T) {
 // here on purpose, in a change a reviewer reads: the list is the fence, not a pattern of names.
 var pinned = []string{
 	"agents.Agent", "agents.Common", "agents.Create", "agents.Project", "agents.SaveCommon", "agents.SaveConfig", "agents.SaveInstructions", "agents.SaveProject",
-	"cards.AddBacklogCriteria", "cards.BacklogProject", "cards.DeleteBacklogCriterion", "cards.EditBacklog", "cards.EditBacklogCriterion", "cards.SetList", "cards.SetPriorityBacklog", "codehosts.CreateRepoForProject", "codehosts.List", "codehosts.PickForProject", "codehosts.Repos",
+	"cards.AddBacklogCriteria", "cards.BacklogProject", "cards.Close", "cards.DeleteBacklogCriterion", "cards.EditBacklog", "cards.EditBacklogCriterion", "cards.Reopen", "cards.SetList", "cards.SetPriorityBacklog", "cards.SetSteps", "codehosts.CreateRepoForProject", "codehosts.List", "codehosts.PickForProject", "codehosts.Repos",
 	"deploy.Request", "deploy.RequestMemory", "deploy.StatusWords", "images.Builds", "images.Rebuild", "provision.Create", "provision.Templates",
 	"environments.CardLessTools", "environments.Find", "environments.PinImage", "environments.Save",
-	"orders.SaveOrderOf", "projects.Page", "projects.SaveSettings",
+	"orders.SaveOrderOf", "orders.SetWaitOf", "projects.Page", "projects.SaveSettings",
 	"providers.Add", "providers.AddModels", "providers.ChangeModel", "providers.Check", "providers.Remove", "providers.SetEnabled",
 	"schedules.Create", "schedules.List", "schedules.Remove", "schedules.Update",
 	"settings.Limits", "settings.SaveBuildLimits", "settings.SaveLimit", "settings.SaveRunLimits", "settings.SetPaused",
@@ -909,6 +915,7 @@ func TestThePolicyRefusesTheSystemProjectWhateverTheKind(t *testing.T) {
 		"projects_get_settings":          `{"project":"paranoia"}`,
 		"projects_save_settings":         `{"project":"paranoia","settings":{"Goals":"g"}}`,
 		"projects_set_order":             `{"project":"paranoia","cards":[]}`,
+		"projects_set_wait":              `{"project":"paranoia","card":"PAR-2","after":"PAR-1"}`,
 		"workflows_get":                  `{"slug":"ao-wf"}`,
 		"workflows_of_project":           `{"project":"paranoia"}`,
 		"workflows_save":                 `{"slug":"ao-wf","base":1,"graph":{"schema":1}}`,
@@ -1151,6 +1158,9 @@ var shape = map[string]struct {
 	"cards_edit":                     {"cards", false},
 	"cards_set_list":                 {"cards", false},
 	"projects_set_order":             {"projects", false},
+	"projects_set_wait":              {"projects", false},
+	"cards_close":                    {"cards", false},
+	"cards_reopen":                   {"cards", false},
 	"cards_add_criteria":             {"cards", false},
 	"cards_edit_criterion":           {"cards", false},
 	"cards_delete_criterion":         {"cards", false},
@@ -1159,6 +1169,7 @@ var shape = map[string]struct {
 	"moves_unblock":                  {"moves", false},
 	"moves_rerun":                    {"moves", false},
 	"cards_set_priority":             {"cards", false},
+	"cards_set_steps":                {"cards", false},
 	"setup_code_hosts":               {"setup", true},
 	"setup_create_project":           {"setup", false},
 	"setup_create_repo":              {"setup", false},
@@ -1285,11 +1296,13 @@ func TestTheSchedulesClassIsOffByDefaultAndCallsTheOwnersService(t *testing.T) {
 
 // The order is set only when the owner asks for it in a chat, whatever the switches say.
 func TestTheOrderIsSetOnlyWhenTheOwnerAsks(t *testing.T) {
-	r := &rec{}
-	g, pings, _ := gateway(r, allClasses()...)
-	_, err := g.Do(context.Background(), deputy, "projects_set_order", json.RawMessage(sample["projects_set_order"]))
-	var ref contract.Refusal
-	if !errors.As(err, &ref) || ref.Code != 403 || slices.Contains(r.calls, "orders.SaveOrderOf") || len(*pings) != 0 {
-		t.Errorf("err %v calls %v pings %v", err, r.calls, *pings)
+	for name, method := range map[string]string{"projects_set_order": "orders.SaveOrderOf", "projects_set_wait": "orders.SetWaitOf"} {
+		r := &rec{}
+		g, pings, _ := gateway(r, allClasses()...)
+		_, err := g.Do(context.Background(), deputy, name, json.RawMessage(sample[name]))
+		var ref contract.Refusal
+		if !errors.As(err, &ref) || ref.Code != 403 || slices.Contains(r.calls, method) || len(*pings) != 0 {
+			t.Errorf("%s: err %v calls %v pings %v", name, err, r.calls, *pings)
+		}
 	}
 }

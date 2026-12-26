@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -173,16 +174,14 @@ func (x *Research) deliver(ctx context.Context, chat, runID int64, o Outcome, la
 		msg := fmt.Sprintf("no answer from the researcher: run R-%d ended %s: %s", runID, o.Status, Text(why))
 		return "", "", errors.Join(errors.New(msg), x.say(ctx, chat, runID, "", "Research: "+msg+".", "", nil))
 	}
-	if c, cut := Cut(text, answerMax); cut {
-		text = c + "\n[cut: the answer was longer than " + fmt.Sprint(answerMax>>10) + " KB]"
-	}
+	text = cutMiddle(text, answerMax, "[cut: the answer was longer than "+fmt.Sprint(answerMax>>10)+" KB; its middle is left out here]")
 	// The screen (slice 10): the answer as the deputy-owner gets it is scored here, before the thread line and before the deputy-owner reads it, whether it came within the wait or after.
 	// A flagged or unscreened answer is still given and shown, marked suspect; nothing is dropped.
 	v := x.screen(ctx, text)
 	warn := Warning(v)
 	shown := text
 	if r := []rune(shown); len(r) > threadMax {
-		shown = string(r[:threadMax]) + " [cut here: the deputy-owner has the whole answer]"
+		shown = string(r[:threadMax/4]) + "\n\n[cut here: the deputy-owner has the whole answer]\n\n" + string(r[len(r)-(threadMax-threadMax/4):])
 	}
 	told := ""
 	if late {
@@ -200,6 +199,19 @@ func (x *Research) deliver(ctx context.Context, chat, runID int64, o Outcome, la
 		return "", "", lost
 	}
 	return text, warn, nil
+}
+
+// cutMiddle leaves out the middle of a text longer than max bytes and says so there: an answer's conclusion is at its end.
+func cutMiddle(s string, max int, note string) string {
+	if len(s) <= max {
+		return s
+	}
+	head, _ := Cut(s, max/4)
+	i := len(s) - (max - len(head))
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return head + "\n\n" + note + "\n\n" + s[i:]
 }
 
 // screen asks the broker to score the answer. No screen, a broker that fails, or an outcome it does not know is unscreened: never passed as clean.

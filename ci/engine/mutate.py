@@ -14,6 +14,7 @@ ENV = dict(os.environ, PATH='/usr/local/lib/paranoia/go/bin:' + os.environ['PATH
 C, T, R, E, K, G = 'pkg/engine/commands.go', 'pkg/engine/transition.go', 'pkg/engine/run.go', 'pkg/engine/engine.go', 'pkg/engine/connector.go', 'pkg/graph/graph.go'
 EV = 'pkg/evidence/evidence.go'
 SUB = 'pkg/engine/subtasks.go'
+CO = 'pkg/engine/condition.go'
 L = 'pkg/engine/launch.go'
 CARD = 'pkg/engine/card.go'
 CL = 'pkg/engine/classify.go'
@@ -25,7 +26,7 @@ M = [
  # --- hand moves (design 4.4 / 4.9)
  ('move-to-same-column-allowed', MV, 'if from == to {\n\t\treturn "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))\n\t}', 'if false {\n\t\treturn "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))\n\t}'),
  ('moves-table-not-consulted', DG, 'if !g.CanMove(cmd.Role, from, to) {', 'if false {'),
- ('blocked-returns-anywhere', MV, 'if c.State == "blocked" && to != backlog && to != gateFrom {', 'if false {'),
+ ('blocked-returns-anywhere', MV, 'if c.State != "blocked" || to == backlog || to == gateFrom {', 'if true {'),
  ('forward-move-skips-gates', DG, 'if to.Implicit || c.State == "idle" && !delegated(cmd) {', 'if true {'),
  ('gate-range-includes-target-stage', MV, 'if gi < fi || gi >= ti || gi >= firstAt {', 'if gi < fi || gi > ti || gi >= firstAt {'),
  ('gate-range-excludes-own-stage', MV, 'if gi < fi || gi >= ti || gi >= firstAt {', 'if gi <= fi || gi >= ti || gi >= firstAt {'),
@@ -75,7 +76,10 @@ M = [
  ('owner-gate-asks-nobody', T, '\tif e.d.Notify != nil {\n\t\tif _, err := e.d.Notify.Inbox(tx.ctx, tx.Tx, contract.InboxItem{Key: "gate:" + c.gateKey(n.ID), Kind: "approval"', '\tif false && e.d.Notify != nil {\n\t\tif _, err := e.d.Notify.Inbox(tx.ctx, tx.Tx, contract.InboxItem{Key: "gate:" + c.gateKey(n.ID), Kind: "approval"'),
  ('agent-fail-verdict-approves', T, 'case "send_back", "bug", "fail":\n\t\treturn e.doSendBack(tx, c, g, n, 0, r.summary, r.run)', 'case "send_back", "bug", "fail":\n\t\treturn e.approve(tx, c, g, n, 0, r.summary, r.run)'),
  ('unknown-verdict-approves', T, '\te.block(tx, c, "AGENT", fmt.Sprintf("Gate %q got the verdict %q, which is not approve, send_back or escalate.", n.Cfg.Name, r.v))\n\treturn nil', '\treturn e.approve(tx, c, g, n, 0, r.v, r.run)'),
- ('condition-reads-the-oldest-result', T, "WHERE card_id=$1 AND status='ok' AND result IS NOT NULL ORDER BY id DESC LIMIT 1`", "WHERE card_id=$1 AND status='ok' AND result IS NOT NULL ORDER BY id ASC LIMIT 1`"),
+ ('condition-reads-the-oldest-result', CO, "AND run_key LIKE ANY($3) ORDER BY id DESC LIMIT 1`", "AND run_key LIKE ANY($3) ORDER BY id ASC LIMIT 1`"),
+ ('condition-reads-another-placements-result', CO, 'fmt.Sprintf("card:%s:p%d:%s:%%", c.UID, c.Placement, s), ', 'fmt.Sprintf("card:%s:p%%:%s:%%", c.UID, s), '),
+ ('condition-reads-another-steps-result', CO, 'fmt.Sprintf("card:%s:p%d:%s:%%", c.UID, c.Placement, s), ', 'fmt.Sprintf("card:%s:p%d:%%", c.UID, c.Placement), '),
+ ('outside-call-keeps-the-claims-hold', E, "claimed_until = clock_timestamp() + $2::interval WHERE", "claimed_until = CASE WHEN $2::interval IS NULL THEN now() ELSE claimed_until END WHERE"),
  ('gate-uses-the-oldest-verdict', T, "AND run_key LIKE $2 ORDER BY id DESC LIMIT 1`", "AND run_key LIKE $2 ORDER BY id ASC LIMIT 1`"),
  ('gate-uses-another-placements-verdict', T, 'fmt.Sprintf("card:%s:p%d:%s:%%", c.UID, c.Placement, node)).Scan(&id, &v, &s)', 'fmt.Sprintf("card:%s:p%%:%s:%%", c.UID, node)).Scan(&id, &v, &s)'),
  ('enter-does-not-count-gate-visits', T, "due_at=now(), waiting_since=NULL, updated_at=now(), gate_seq=gate_seq+$3 WHERE id=$1`,\n\t\tc.ID, to, map[bool]int{true: 1}[gate]", "due_at=now(), waiting_since=NULL, updated_at=now(), gate_seq=gate_seq+$3 WHERE id=$1`,\n\t\tc.ID, to, 0*map[bool]int{true: 1}[gate]"),
@@ -152,7 +156,7 @@ M = [
  ('exit-gates-of-the-stage-left-ignored', MV, "\t\tti = fi + 1 // a move to a work stage needs", "\t\tti = fi // a move to a work stage needs"),
  ('move-to-done-checks-only-the-exit-gates', MV, "si.Kind != \"done\" && ti > fi+1 && !every {", "si.Kind != \"\" && ti > fi+1 && !every {"),
  # --- the gate fix round (2026-11-08): whose evidence counts, the owner's answer, the engine's lock order, outside calls that panic, the look and the commit, two containers
- ('evidence-of-the-whole-card-counts', EV, "return scope{sql: `r.run_key LIKE 'card:' || (SELECT uid::text FROM ao.cards WHERE id=$1) || ':p' || (SELECT placement_seq FROM ao.cards WHERE id=$1) || ':%'`}, true", "return scope{sql: `r.card_id = $1`}, true"),
+ ('evidence-of-the-whole-card-counts', EV, "s = scope{sql: `r.run_key LIKE 'card:' || (SELECT uid::text FROM ao.cards WHERE id=$1) || ':p' || (SELECT placement_seq FROM ao.cards WHERE id=$1) || ':%'`}", "s = scope{sql: `r.card_id = $1`}"),
  ('reviewers-own-evidence-from-any-run', EV, "return scope{sql: `r.agent_id = (SELECT agent_id FROM ao.runs WHERE id=$2) AND ` + fmt.Sprintf(placementOf, \"r.run_key\") + ` = (SELECT ` + fmt.Sprintf(placementOf, \"run_key\") + ` FROM ao.runs WHERE id=$2)`, args: []any{approver}}, true", "return scope{sql: `r.card_id = $1`}, true"),
  ('reviewers-own-evidence-from-another-agent', EV, "`r.agent_id = (SELECT agent_id FROM ao.runs WHERE id=$2) AND ` + fmt.Sprintf(placementOf", "`r.card_id = $1 AND ` + fmt.Sprintf(placementOf"),
  ('reviewers-own-evidence-from-another-placement', EV, "` = (SELECT ` + fmt.Sprintf(placementOf, \"run_key\") + ` FROM ao.runs WHERE id=$2)`", "` IS NOT NULL`"),
@@ -160,7 +164,7 @@ M = [
  # --- subtasks (slice 5, T-WIP): the children in position order, the parent waits for all of them, a Done child wakes its parent
  ('subtasks-placed-by-id-not-by-position', SUB, "ORDER BY child_position, id FOR UPDATE", "ORDER BY id FOR UPDATE"),
  ('parent-done-before-the-last-child', SUB, "if done == total {", "if done >= 0 {"),
- ('parent-does-not-wait-for-its-children', T, "if e.holdForChildren(tx, c, g, n, to) {", "if false && e.holdForChildren(tx, c, g, n, to) {"),
+ ('parent-does-not-wait-for-its-children', T, "if e.holdForChildren(tx, c, g, to) {", "if false && e.holdForChildren(tx, c, g, to) {"),
  ('a-done-child-does-not-wake-its-parent', T, "\t\te.wakeParent(tx, c)\n", ""),
  ('approval-of-the-agents-own-work-passes', T, 'if e.didTheWork(tx, c, r.run) {', 'if false && e.didTheWork(tx, c, r.run) {'),
  ('own-work-check-ignores-the-agent', T, 'w.agent_id=(SELECT agent_id FROM ao.runs WHERE id=$3)`, []any{c.ID', 'w.agent_id=w.agent_id AND $3>0`, []any{c.ID'),

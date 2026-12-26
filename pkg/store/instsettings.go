@@ -42,18 +42,7 @@ type settingsRepos struct{ repos }
 func (r settingsRepos) History() integrations.HistoryRepo { return historyRepo(r.repos) }
 func (r settingsRepos) Settings() settings.Repo           { return instSettings(r.repos) }
 func (r settingsRepos) Users() settings.UserRepo          { return instUsers(r.repos) }
-func (r settingsRepos) Projects() settings.ProjectRepo    { return instProjects(r.repos) }
 func (r settingsRepos) Providers() settings.ProviderRepo  { return instProviders(r.repos) }
-
-type instProjects repos
-
-func (p instProjects) WithRepo(ctx context.Context) ([]string, error) {
-	rows, err := p.q.Query(ctx, `SELECT slug FROM ao.projects WHERE connector IS NOT NULL AND archived_at IS NULL AND kind <> 'system' ORDER BY slug`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
 
 type instSettings repos
 

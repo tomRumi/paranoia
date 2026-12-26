@@ -54,6 +54,7 @@ type Message struct {
 	ScreenReason  string
 	Stopped       bool     // the line that says a person stopped the answer: not a failure
 	Page          *PageRef // the page a user message was sent from; nil: none
+	Note          bool     // a line about memory notes set aside (pkg/deputy/notes)
 }
 
 // ErrNotYours is a chat that does not exist, or is another user's or another agent's: the page answers it as not found.
@@ -243,7 +244,7 @@ func markSession(ctx context.Context, tx pgx.Tx, chatID, runID int64) error {
 // after the previous user message and before this one: each is told once. In front of them, the words of a message that was stopped before the model was called: the agent's session does
 // not hold them.
 func (c *Chats) decisions(ctx context.Context, chatID, msgID int64) string {
-	rows, err := c.R.DB.Query(ctx, `SELECT body, research_answer FROM ao.messages WHERE chat_id=$1 AND role='system' AND reply_to IS NULL AND (run_id IS NULL OR research_answer IS NOT NULL)
+	rows, err := c.R.DB.Query(ctx, `SELECT body, research_answer, memory_note FROM ao.messages WHERE chat_id=$1 AND role='system' AND reply_to IS NULL AND (run_id IS NULL OR research_answer IS NOT NULL)
 		AND id<$2 AND id>coalesce((SELECT max(id) FROM ao.messages WHERE chat_id=$1 AND role='user' AND id<$2),0) ORDER BY id`, chatID, msgID)
 	if err != nil {
 		return ""
@@ -254,11 +255,14 @@ func (c *Chats) decisions(ctx context.Context, chatID, msgID int64) string {
 	for rows.Next() {
 		var l string
 		var answer *string
-		if rows.Scan(&l, &answer) != nil {
+		var note bool
+		if rows.Scan(&l, &answer, &note) != nil {
 			continue
 		}
 		if answer != nil {
 			b.WriteString(*answer + "\n\n")
+		} else if note {
+			b.WriteString("[What became of memory notes you wrote; data, not the owner's words] " + l + "\n\n")
 		} else if strings.HasPrefix(l, AccessLine) {
 			b.WriteString("[The owner on this session's access] " + l + "\n\n")
 		} else {
@@ -343,7 +347,7 @@ func (c *Chats) Last(ctx context.Context, chatID int64, n int) ([]Message, bool,
 		limit = &more
 	}
 	rows, err := c.R.DB.Query(ctx, `SELECT m.id, m.role, m.body, coalesce(m.run_id,0), m.created_at,
-		m.role='user' AND NOT EXISTS (SELECT 1 FROM ao.messages n WHERE n.reply_to=m.id), coalesce(m.research,''), coalesce(m.screen_outcome,''), m.screen_score, coalesce(m.screen_reason,''), m.stopped, m.page
+		m.role='user' AND NOT EXISTS (SELECT 1 FROM ao.messages n WHERE n.reply_to=m.id), coalesce(m.research,''), coalesce(m.screen_outcome,''), m.screen_score, coalesce(m.screen_reason,''), m.stopped, m.page, m.memory_note
 		FROM (SELECT * FROM ao.messages WHERE chat_id=$1 ORDER BY id DESC LIMIT $2) m ORDER BY m.id`, chatID, limit)
 	if err != nil {
 		return nil, false, err
@@ -352,7 +356,7 @@ func (c *Chats) Last(ctx context.Context, chatID int64, n int) ([]Message, bool,
 	var out []Message
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.Role, &m.Body, &m.RunID, &m.At, &m.Pending, &m.Research, &m.ScreenOutcome, &m.ScreenScore, &m.ScreenReason, &m.Stopped, &m.Page); err != nil {
+		if err := rows.Scan(&m.ID, &m.Role, &m.Body, &m.RunID, &m.At, &m.Pending, &m.Research, &m.ScreenOutcome, &m.ScreenScore, &m.ScreenReason, &m.Stopped, &m.Page, &m.Note); err != nil {
 			return nil, false, err
 		}
 		out = append(out, m)

@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -76,7 +75,7 @@ func (p *pendingImports) take(tok string, user int64) (pendingImport, bool) {
 // configScript is ops/config/commit.sh as deployed (AO_CONFIG_SCRIPT); "" when this instance has none, and an export with a config repository says so.
 func configScript() string { return os.Getenv("AO_CONFIG_SCRIPT") }
 
-// configRepo is the setting config_repo: the path of a git working copy the app's user can write. Unset in production for now: /srv/vps_config is root's, so the export there
+// configRepo is the setting config_repo: the path of a git working copy the app's user can write. Unset in production for now: /srv/owner-config is root's, so the export there
 // stays ops/config-export-live.sh's, and the page offers the download only.
 func (s *S) configRepo(r *http.Request) string {
 	var repo string
@@ -221,7 +220,7 @@ func (s *S) cfgImportConfirm(w http.ResponseWriter, r *http.Request, u *core.Use
 		data := map[string]any{"Done": out, "Sum": short(x.sum)}
 		summary := fmt.Sprintf("imported the config export %s: %d added, %d already there and left as they are", short(x.sum), len(out.Added), len(out.Left))
 		if len(out.Retired) > 0 {
-			summary += "; with an evidence kind retired since (its gate cannot pass until Update from template): " + strings.Join(out.Retired, ", ")
+			summary += "; written although saving them now would be refused: " + out.Newer()
 		}
 		if ref, ok := x.files["skills.json"]; ok {
 			msg, err := skills.RestoreRef(r.Context(), s.Skills, ref)

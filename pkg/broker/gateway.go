@@ -393,14 +393,11 @@ func (g *gateway) callHandler(name, class string) mcp.ToolHandler {
 			}
 		}()
 		t0 := time.Now()
-		if g.lr.researchMarked(ctx) && !g.changesNothing(ctx, name) { // a run handed a marked research answer changes nothing on a tool server
+		if g.lr.researchMarked(ctx) && !g.sg.changesNothing(name, g.lr.b.ownerRead(ctx, g.sg.Name, name)) { // a run handed a marked research answer changes nothing on a tool server
 			return fail("refused", 0, "the call was not made: "+contract.ResearchRefused)
 		}
-		if g.sg.Keeps && !g.lr.secretsReadable() { // the check below could not be made in full: fail closed
-			return fail("refused", 0, fmt.Sprintf("the call was not made: a secret of this run could not be read just now, so it could not be checked that the call is free of it, and %s keeps what it is given for later runs to read. Try again in a moment.", g.sg.Name))
-		}
-		if g.sg.Keeps && g.lr.carriesSecret(req.Params.Arguments) {
-			return fail("refused", 0, fmt.Sprintf("the call was not made: it carries one of this run's secret values, and %s keeps what it is given for later runs to read. Write the fact without the value (say where the secret lives instead).", g.sg.Name))
+		if why := g.keepsRefusal(req.Params.Arguments); why != "" {
+			return fail("refused", 0, why)
 		}
 		res, status, words := g.send(ctx, name, req.Params.Arguments)
 		if naive.On("sentlast") && status != "error" {

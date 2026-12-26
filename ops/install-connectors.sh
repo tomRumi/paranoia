@@ -2,7 +2,7 @@
 # Root, repeatable. Installs each connector (design 4.6) to /srv/ao_broker/connectors/<connector name>/connector, root-owned and not writable by anyone else (pkg/connector refuses to
 # run it otherwise). A connector is a folder <name>/ holding the executable `connector` plus any files it needs next to it; the folder's NAME is the connector's name, and any project
 # (a row of ao.projects) may name it. Two sources, both installed: Paranoia's own connectors/ of this script's tree (the code hosts: forgejo, github), always; and CONNECTORS_DIR, the owner's
-# (a vps_config checkout's connectors/, R3), when given ("" = none). A name in both is refused: one name, one connector. The GUI only picks among the installed names; it never
+# (a checkout of the config repository's connectors/, R3), when given ("" = none). A name in both is refused: one name, one connector. The GUI only picks among the installed names; it never
 # installs. A name installed before and in neither source is left as it is. Paranoia's connectors/ holds the code hosts (forgejo, github) and the model provider modules (claude,
 # openrouter: profile provider, design v3 M3 §4.2).
 # --with-test-modules: also the product's test modules, seed/connectors/ of this tree (fake: a site connector; fake-provider: a model provider), each with "test": true in its
@@ -18,7 +18,7 @@ TEST=; [ -z "$TESTMODS" ] || TEST=$(cd "$(dirname "$0")/.." && pwd)/seed/connect
 [ -z "$FROM" ] || [ -d "$FROM" ] || { echo "install-connectors: $FROM is not a directory; nothing installed" >&2; exit 1; }
 # One rule for both sources (W7: no unreviewed code reaches the broker): root copies code that the broker runs with the vault's secrets, so a source tree must be root's and
 # writable by no one else, every file and folder in it. A tree another user can write (a checkout of the CI user's, a group-writable folder) is refused in words, before anything
-# is written. The owner's vps_config checkout for a deploy is therefore a root-owned one (AO_CONFIG_DIR, ops/deploy.sh).
+# is written. The owner's owner-config checkout for a deploy is therefore a root-owned one (AO_CONFIG_DIR, ops/deploy.sh).
 for src in "$OWN" ${TEST:+"$TEST"} ${FROM:+"$FROM"}; do
   [ -d "$src" ] || continue
   bad=$(find "$src" \( ! -uid 0 -o \( -perm /022 ! -type l \) \) -printf '%p (owner %u, mode %m)\n' -quit 2>&1) || bad="$src (cannot be read: $bad)"

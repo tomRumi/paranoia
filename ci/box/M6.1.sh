@@ -12,7 +12,7 @@ echo "== 1. scratch database, migrated and seeded; the project is given a connec
 install -m 755 $REL/bin/ao $T/ao   # root-owned: it runs as ao_app and, below, as ao_broker
 pgsu -c "CREATE DATABASE $DB" -c "GRANT CREATE ON DATABASE $DB TO ao_owner" >/dev/null
 as ao_app env AO_DSN="$D" $T/ao migrate >/dev/null
-as ao_app env AO_DSN="$D" $T/ao seed --projects-dir $REL/ci/fixtures/projects --seed-dir /srv/ao_app/seed --harness-dir /srv/ao_app/harness/fake --contract-ok >/dev/null 2>&1 || as ao_app env AO_DSN="$D" $T/ao seed --projects-dir $REL/ci/fixtures/projects --seed-dir $REL/seed --harness-dir $REL/harness/fake --contract-ok >/dev/null
+as ao_app env AO_DSN="$D" $T/ao seed --projects-dir $REL/ci/fixtures/projects --seed-dir /usr/local/lib/paranoia-live/app/current/app/seed --harness-dir /usr/local/lib/paranoia-live/app/current/app/harness-release/fake --contract-ok >/dev/null 2>&1 || as ao_app env AO_DSN="$D" $T/ao seed --projects-dir $REL/ci/fixtures/projects --seed-dir $REL/seed --harness-dir $REL/harness/fake --contract-ok >/dev/null
 pgsu -d $DB -c "UPDATE ao.projects SET connector='fake', connector_config='{\"state_dir\":\"/srv/ao_broker/connector-work/$SLUG/state\"}' WHERE slug='$SLUG'" >/dev/null && pass "project $SLUG has the connector fake"
 echo "== 2. ops/install-connectors.sh puts the connector where only root can change it"
 mkdir -p $T/connectors/fake; cp $REL/seed/connectors/fake/connector $T/connectors/fake/connector; chmod 755 $T/connectors/fake/connector   # a connectors directory: the folder's name is the connector's

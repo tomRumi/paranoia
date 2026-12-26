@@ -195,7 +195,7 @@ func TestResearchPastTheWaitKeepsRunningAndItsAnswerLandsInTheThread(t *testing.
 	started := time.Now()
 	ans, err := rs.Ask(ctx, doRun, "What is the weather?")
 	if err != nil || !ans.Pending || ans.RunID == 0 || ans.Text != "" || time.Since(started) > 5*time.Second {
-		t.Fatalf("a researcher still working when the wait passed: %+v %v after %v", ans, err, time.Since(started))
+		t.Fatalf("a researcher still working when the wait passed: %+v %v after %v (over 5 s a busy server can be the cause)", ans, err, time.Since(started))
 	}
 	status := func() (s string) {
 		pool.QueryRow(ctx, `SELECT status FROM ao.runs WHERE id=$1`, ans.RunID).Scan(&s)

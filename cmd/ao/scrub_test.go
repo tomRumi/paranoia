@@ -77,6 +77,9 @@ func TestScrubCleansLogLinesOfTheNamedProjectOnly(t *testing.T) {
 	pool.Exec(ctx, `UPDATE ao.runs SET project_id=(SELECT id FROM ao.projects WHERE slug<>'demo' ORDER BY id LIMIT 1) WHERE id=$1`, r2)
 	for _, r := range []int64{r1, r2} {
 		pool.Exec(ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,1,'tool','TOKEN=`+leaked+` end')`, r)
+		if _, err := pool.Exec(ctx, `INSERT INTO ao.run_checks(run_id,card_id,command,state,exit_code,output,closed_at) SELECT id, card_id, 'echo `+leaked+`', 'done', 0, '`+leaked+` end', now() FROM ao.runs WHERE id=$1`, r); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("AO_DSN", dsn)
 	withStdin(t, leaked+"\n")
@@ -90,5 +93,13 @@ func TestScrubCleansLogLinesOfTheNamedProjectOnly(t *testing.T) {
 	}
 	if text(r1) != "TOKEN=[redacted] end" || !strings.Contains(text(r2), "LEAKEDvalue") {
 		t.Fatalf("project demo: %q, the other project: %q", text(r1), text(r2))
+	}
+	check := func(r int64) string {
+		var s string
+		pool.QueryRow(ctx, `SELECT command||' | '||output FROM ao.run_checks WHERE run_id=$1`, r).Scan(&s)
+		return s
+	}
+	if check(r1) != "echo [redacted] | [redacted] end" || !strings.Contains(check(r2), "LEAKEDvalue") {
+		t.Fatalf("check records: project demo %q, the other project %q", check(r1), check(r2))
 	}
 }

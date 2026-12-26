@@ -12,7 +12,7 @@ echo "== 1. the stack the broker needs (fake provider on the host, 127.0.0.1:182
 as ao_ci bash -c "cd $SRC && ci/stack up fakehost" >/tmp/m22-build.log 2>&1 && pass "fakehost up" || { fail "fakehost"; tail -n 5 /tmp/m22-build.log; finish; }
 install -m 755 $REL/bin/ao $T/ao   # root's build (the release), root-owned: what runs as ao_app and ao_broker below
 echo "== 2. the broker's binary and connectors cannot be written by the app (or an escape from a container would run as the broker at the next restart)"
-for p in /srv/ao_broker/bin /srv/ao_broker/connectors /srv/ao_broker/bin/ao-broker; do
+for p in /srv/ao_broker/bin /usr/local/lib/paranoia-live/app/current/broker/connectors /srv/ao_broker/bin/ao-broker; do
   [ -e $p ] || { fail "$p does not exist"; continue; }
   as ao_app test -w $p && fail "ao_app CAN write $p" || pass "sudo -u ao_app test -w $p fails ($(stat -c '%U:%G %a' $p))"
 done
@@ -21,7 +21,7 @@ as ao_app test -r /srv/ao_broker/approle/broker-secret-id && fail "ao_app can re
 echo "== 3. scratch database, migrated and seeded as ao_app; the broker's binary installed root-owned"
 pgsu -c "CREATE DATABASE $DB" -c "GRANT CREATE ON DATABASE $DB TO ao_owner" >/dev/null
 as ao_app env AO_DSN="$D" $T/ao migrate | sed 's/^/   /'
-as ao_app env AO_DSN="$D" $T/ao seed --projects-dir $REL/ci/fixtures/projects --seed-dir /srv/ao_app/seed --harness-dir /srv/ao_app/harness/fake --contract-ok | sed 's/^/   /' | head -n 2
+as ao_app env AO_DSN="$D" $T/ao seed --projects-dir $REL/ci/fixtures/projects --seed-dir /usr/local/lib/paranoia-live/app/current/app/seed --harness-dir /usr/local/lib/paranoia-live/app/current/app/harness-release/fake --contract-ok | sed 's/^/   /' | head -n 2
 install -o root -g ao_broker -m 0755 $REL/bin/ao-broker /srv/ao_broker/bin/ao-m22
 bt=$(role_token broker)
 VP=agent_orchestrator/services/ci/tester-login; VF=password
@@ -76,7 +76,7 @@ echo "== 8. ao serve holds no token: not in its environment, not in a file it ca
 pid=$(systemctl show -p MainPID --value ao.service)
 if [ "${pid:-0}" -gt 1 ]; then
   tr '\0' '\n' < /proc/$pid/environ | grep -iE 'hvs\.|secret_id|role_id|BAO_TOKEN|VAULT_TOKEN' >/dev/null && fail "ao serve's environment holds a vault credential" || pass "ao serve (pid $pid, user $(ps -o user= -p $pid)) has no vault token or AppRole value in its environment"
-  bad=0; for f in $(find /srv/ao_app /etc/ao_app -maxdepth 3 -type f -size -200k 2>/dev/null | grep -v '/runs/' | head -n 400); do
+  bad=0; for f in $(find /srv/ao_app /etc/ao_app /usr/local/lib/paranoia-live/app/current/etc -maxdepth 3 -type f -size -200k 2>/dev/null | grep -v '/runs/' | head -n 400); do
     for pat in "$(cat /srv/ao_broker/approle/broker-secret-id)" "$(cat /srv/ao_broker/approle/writer-secret-id)"; do secret_in "$pat" -q "$f" 2>/dev/null && { bad=1; echo "   FOUND an AppRole secret-id in $f"; }; done; grep -qE 'hvs\.[A-Za-z0-9]{20}' "$f" 2>/dev/null && { bad=1; echo "   FOUND a vault token shape in $f"; }
   done
   [ $bad = 0 ] && pass "no AppRole secret-id and no vault token in any file under /srv/ao_app or /etc/ao_app" || fail "a credential in the app's files"

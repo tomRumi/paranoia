@@ -23,6 +23,8 @@ type Check struct {
 	// Class and Detail are set on a failure (Failed): what went wrong in the owner's terms, and the raw text behind Text (the "Details" disclosure). Both are empty on a success and on a failure saved before they existed (Owner classes it then).
 	Class  Class
 	Detail string
+	// Lacks is HostCheckAnswer.Lacks of a check just run; it is not kept with the row.
+	Lacks []string `json:"-"`
 }
 
 // UseKind names what uses a credential.

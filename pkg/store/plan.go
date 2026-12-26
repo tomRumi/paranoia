@@ -326,6 +326,22 @@ type Redactor interface {
 	Redact(ctx context.Context, runKey string, text []byte) ([]byte, error)
 }
 
+// CleanQuote is an agent's text before it is quoted into a stored reason or record (PAR-238): the run's own values out by the broker, then secret shapes by mask, which works without a
+// broker. On an error, and with no mask, the text must not be quoted. Bound it after this, never before.
+func CleanQuote(ctx context.Context, red Redactor, mask func([]byte) []byte, runKey, text string) (string, error) {
+	if mask == nil {
+		return "", errors.New("no mask for secret shapes")
+	}
+	b := []byte(text)
+	if red != nil {
+		var err error
+		if b, err = red.Redact(ctx, runKey, b); err != nil {
+			return "", err
+		}
+	}
+	return string(mask(b)), nil
+}
+
 // redactReceived passes every name of the harness half through the broker in one call (a NUL joins them: cleaned names hold none) and puts the answers back in place.
 func redactReceived(ctx context.Context, q Execer, run int64, r environment.Received, red Redactor) (environment.Received, error) {
 	if red == nil {

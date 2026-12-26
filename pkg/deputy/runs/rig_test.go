@@ -81,6 +81,13 @@ func (r *rig) view(card int64) view {
 	return v
 }
 
+func (r *rig) close(card int64) {
+	r.t.Helper()
+	if err := (&store.Cards{DB: r.pool}).Close(r.ctx, r.keys(card)[0], "unwanted", "", "", contract.ActorID(r.user), "owner"); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *rig) card(project, title string) int64 {
 	r.t.Helper()
 	var id int64

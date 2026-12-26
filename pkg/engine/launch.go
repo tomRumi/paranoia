@@ -250,7 +250,7 @@ func (e *eng) markRunning(x Tx, c *card, l *launching, how string) error {
 	if x.X(`UPDATE ao.runs SET status='running', started_at=now() WHERE id=$1 AND status='starting'`, l.runID).RowsAffected() == 0 {
 		return nil
 	}
-	g := e.graphFor(x.ctx, x, c.WFV)
+	g := e.cardGraph(x.ctx, x, c)
 	node := l.spec.Node
 	if n := g.Node(node); n != nil {
 		node = n.Cfg.Name
@@ -417,7 +417,7 @@ func (e *eng) notReadyStreak(x Tx, c *card, run int64) (n int, age time.Duration
 
 // readyPause is how long a card waits before its environment is asked about again: ReadyRetry after the first run in a row that was not ready, doubled for each further one, at most
 // the setting backoff_minutes. "In a row": notReadyInARow. A problem that lasts (a proxy that stays down, an environment that cannot reach its provider) would otherwise make a run, a
-// network and a container every few seconds for as long as it lasts (TV-1, 2026-11-12).
+// network and a container every few seconds for as long as it lasts (seen on 2026-11-12).
 func (e *eng) readyPause(x Tx, c *card, run int64) time.Duration {
 	n := e.notReadyInARow(x, c, run)
 	limit := time.Duration(setting(x, "backoff_minutes", 5)) * time.Minute

@@ -83,6 +83,11 @@ func (g *gallery) ids() map[string]int64 {
 
 func sqlf(f string, a ...any) []string { return []string{fmt.Sprintf(f, a...)} }
 
+// codeOnly makes the project a files project and takes the read away from the reviewer of the gallery's proposal approval.
+func codeOnly(g *gallery) []string {
+	return []string{`UPDATE ao.projects SET evidence='{"kind":"files"}'::jsonb`, fmt.Sprintf(`DELETE FROM ao.tool_calls WHERE run_id IN (SELECT id FROM ao.runs WHERE card_id=%d AND node_id='n7')`, g.Past)}
+}
+
 // historyf corrupts history, which is append-only by trigger: the corruption switches the guard off inside its own transaction, which is rolled back.
 func historyf(f string, a ...any) []string {
 	return []string{`ALTER TABLE ao.history DISABLE TRIGGER history_append_only`, fmt.Sprintf(f, a...)}
@@ -132,6 +137,15 @@ var corruptions = []corruption{
 	}},
 	{"approval-has-evidence", "a reviewer's approval whose only calls are on a server that keeps notes (a recall is not a read of the target)", func(g *gallery) []string {
 		return sqlf(`INSERT INTO ao.mcp_servers(name,transport,url,ro_strategy,require_tools,keeps) VALUES ('target','http','http://x/mcp','gateway_allowlist','{}',true) ON CONFLICT (name) WHERE removed_at IS NULL DO UPDATE SET keeps=true`)
+	}},
+	{"approval-has-evidence", "a reviewer's approval of a code-only project on hand-written log lines alone", func(g *gallery) []string {
+		return append(codeOnly(g), sqlf(`INSERT INTO ao.log_lines(run_id,seq,kind,text) SELECT id, s.n, 'tool', s.t FROM ao.runs, (VALUES (900001,'Bash {"command":"git diff"}'),(900002,'result ok')) s(n,t) WHERE card_id=%d AND node_id='n7'`, g.Past)...)
+	}},
+	{"approval-has-evidence", "a reviewer's approval of a code-only project on an attached file alone", func(g *gallery) []string {
+		return append(codeOnly(g), sqlf(`INSERT INTO ao.evidence(card_id,run_id,kind,title,created_by) SELECT card_id,id,'reviewer_check','checks',%d FROM ao.runs WHERE card_id=%d AND node_id='n7'`, g.W.Owner, g.Past)...)
+	}},
+	{"approval-has-evidence", "a reviewer's approval of a code-only project on factory calls alone", func(g *gallery) []string {
+		return append(codeOnly(g), sqlf(`INSERT INTO ao.tool_calls(run_id,server,tool,class,allowed,status) SELECT id,'factory','submit_result','write',true,'ok' FROM ao.runs WHERE card_id=%d AND node_id='n7'`, g.Past)...)
 	}},
 	{"approval-has-evidence", "a reviewer's approval that names no run", func(g *gallery) []string {
 		return sqlf(`UPDATE ao.decisions SET run_id=NULL WHERE card_id=%d AND gate_node_id='n7'`, g.Past)

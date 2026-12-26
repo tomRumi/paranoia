@@ -220,7 +220,12 @@ func (s *S) configModels(w http.ResponseWriter, r *http.Request, u *core.User) {
 	if !found {
 		return
 	}
-	s.Core.Plain(w, 200, s.render("agent_models", modelFields{Name: r.PathValue("name"), Provider: q.Get("provider"), Model: q.Get("model"), Sub: q.Get("subagent_model"), Models: ch.Models, Harnesses: harnessOpts(ch.Harnesses), CanEdit: u.CanDecide()}.holding(saved)))
+	model := q.Get("model")
+	// a "Latest" picked on the provider chosen before, with no such model here, is not carried over: only the one the agent holds on this provider stays listed
+	if _, f := agents.ParseChoice(model); f != "" && agents.LatestModel(f, ch.Models) == "" && (saved.Provider != q.Get("provider") || saved.ModelFamily != f) {
+		model = ""
+	}
+	s.Core.Plain(w, 200, s.render("agent_models", modelFields{Name: r.PathValue("name"), Provider: q.Get("provider"), Model: model, Sub: q.Get("subagent_model"), Models: ch.Models, Harnesses: harnessOpts(ch.Harnesses), CanEdit: u.CanDecide()}.holding(saved)))
 }
 
 func (s *S) configSave(w http.ResponseWriter, r *http.Request, u *core.User) {

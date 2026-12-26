@@ -48,10 +48,18 @@ var (
 	startBound   = 5 * time.Minute
 )
 
+// leftover is what the last process left: its runs, and the time before which a container is its.
+type leftover struct {
+	before time.Time
+	runs   []int64
+}
+
 // Runner starts and follows card-less runs. Ready, when set, proves a run ready before its container starts (the same readiness the engine asks).
 type Runner struct {
+	left     *leftover // what Sweep has not finished
 	DB       *pgxpool.Pool
-	Redact   store.Redactor // may be nil: the broker, which takes the run's own secrets out of what the harness says it received
+	Redact   store.Redactor      // may be nil: the broker, which takes the run's own secrets out of what the harness says it received
+	Mask     func([]byte) []byte // masks secret shapes in an agent's text before it is quoted; nil: nothing is quoted
 	L        Launcher
 	Ready    func(ctx context.Context, sp contract.WakeSpec) error
 	RunDir   string
@@ -132,8 +140,8 @@ func (r *Runner) Insert(ctx context.Context, t Turn, link ...func(pgx.Tx, int64)
 		VALUES ($1,$2,$3,$4,'work','starting',$5,$6,(SELECT id FROM ao.instruction_versions WHERE project_id IS NULL ORDER BY version DESC LIMIT 1),$7,$8,$9,$10,$11,$12,$13,'chat',NULLIF($14::bigint,0),
 			(SELECT g.id FROM ao.goals_versions g JOIN ao.projects p ON p.id=g.project_id WHERE p.id=coalesce(NULLIF($14::bigint,0),(SELECT id FROM ao.projects WHERE kind='system'))
 				AND btrim(p.goals)<>'' ORDER BY g.version DESC LIMIT 1),
-			-- attended: a chat turn a person typed (its chat has no schedule and is not the deputy-owner's own for a project): the one fact that opens its egress and holds its writes (migration 0744)
-			$2::text='chat' AND $3::bigint IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=$3::bigint AND (ch.schedule_id IS NOT NULL OR ch.runs_project_id IS NOT NULL)),
+			-- attended: a chat turn a person typed (its chat has no schedule, is not the deputy-owner's own for a project and does not decide memory notes): the one fact that opens its egress and holds its writes (migration 0744)
+			$2::text='chat' AND $3::bigint IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=$3::bigint AND (ch.schedule_id IS NOT NULL OR ch.runs_project_id IS NOT NULL OR ch.decides_notes)),
 			-- a session about a project works by that project's instructions too
 			CASE WHEN $2::text='chat' THEN (SELECT id FROM ao.instruction_versions WHERE project_id=NULLIF($14::bigint,0) ORDER BY version DESC LIMIT 1) END)
 		ON CONFLICT (run_key) DO NOTHING`, t.RunKey, t.Kind, chat, agentID, t.Mode, avID, evID, digest, hvID, provID, model, effort, ContainerName(t.RunKey), t.Project)
@@ -323,7 +331,8 @@ func (r *Runner) Run(ctx context.Context, runID int64, t Turn) Outcome {
 			if r.stoppedFor(ctx, runID, removeBound) { // the graceful stop did not take: the container is removed
 				return r.end(ctx, runID, name, "cancelled", "", nil)
 			}
-			if v, perr := progress.Check(ctx, r.DB, cmp.Or(r.Unit, time.Minute), runID); perr == nil && v.Hung { // the one hung-run rule; an error means it could not tell, and the run goes on
+			clean := func(line string) (string, error) { return r.cleanQuote(ctx, runID, line) }
+			if v, perr := progress.Check(ctx, r.DB, cmp.Or(r.Unit, time.Minute), runID, clean); perr == nil && v.Hung { // the one hung-run rule; an error means it could not tell, and the run goes on
 				why := v.Words
 				if err != nil {
 					said, _ := Cut(Text(err.Error()), 160)
@@ -529,19 +538,51 @@ func Cut(s string, n int) (string, bool) {
 	return s[:n], true
 }
 
-// Sweep is the chat instance's own clean-up at start: every container of the instance is removed (a turn in flight did not survive the restart), and every live chat or check run is
-// marked lost in words. Networks are the launcher's (SweepNetworks), called by the wiring.
+// Sweep clears what the last process left: its containers, and its chat and check runs, which end as lost. It is called before this process starts a turn. When podman does not answer,
+// or does not remove a container, that run stays live (its container may be) and Sweep returns the error; a later call finishes the job and touches nothing this process made.
 func (r *Runner) Sweep(ctx context.Context) (int, error) {
+	again := r.left != nil
+	if !again {
+		rows, err := r.DB.Query(ctx, `SELECT id FROM ao.runs WHERE kind IN ('chat','check') AND status IN ('starting','running')`)
+		if err != nil {
+			return 0, err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return 0, err
+		}
+		r.left = &leftover{before: time.Now().Truncate(time.Second), runs: ids}
+	}
 	inv, err := r.L.Inventory(ctx)
 	if err != nil {
 		return 0, err
 	}
+	var alive []string
+	var failed error
 	for _, c := range inv {
-		r.L.Remove(ctx, c.Name)
+		if again && !c.Created.Before(r.left.before) { // made since: this process made it
+			continue
+		}
+		if err := r.L.Remove(ctx, c.Name); err != nil {
+			alive, failed = append(alive, c.Name), fmt.Errorf("the container %s was not removed: %w", c.Name, err)
+		}
 	}
-	tag, err := r.DB.Exec(ctx, `UPDATE ao.runs SET status='lost', reason='the app restarted while this turn ran', ended_at=now() WHERE kind IN ('chat','check') AND status IN ('starting','running')`)
+	tag, err := r.DB.Exec(ctx, `UPDATE ao.runs SET status='lost', reason='the app restarted while this turn ran', ended_at=now() WHERE id = ANY($1) AND status IN ('starting','running')
+		AND NOT (container_name = ANY($2))`, r.left.runs, append([]string{}, alive...))
 	if err != nil {
 		return len(inv), err
 	}
-	return int(tag.RowsAffected()), nil
+	if failed == nil {
+		r.left = nil
+	}
+	return int(tag.RowsAffected()), failed
+}
+
+// cleanQuote is store.CleanQuote for one of this runner's runs.
+func (r *Runner) cleanQuote(ctx context.Context, run int64, text string) (string, error) {
+	var key string
+	if err := r.DB.QueryRow(ctx, `SELECT run_key FROM ao.runs WHERE id=$1`, run).Scan(&key); err != nil {
+		return "", err
+	}
+	return store.CleanQuote(ctx, r.Redact, r.Mask, key, text)
 }

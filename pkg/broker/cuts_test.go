@@ -59,7 +59,7 @@ func TestAnAdminErrorIsNeverCutInsideACharacter(t *testing.T) {
 	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, words, http.StatusBadGateway) }))
 	admin, opener := AdminClient{Sock: l.Addr().String()}, &Opener{Admin: l.Addr().String()}
 	for pad := range 4 {
-		words = strings.Repeat("x", pad) + strings.Repeat("időtúllépés 🙂 ", 40)
+		words = strings.Repeat("x", pad) + strings.Repeat("időtúllépés 🙂 ", 400) // longer than any path's limit
 		_, call := admin.Call(context.Background(), "demo", "restore_point", nil)
 		_, list := admin.Installed(context.Background())
 		_, redact := opener.Redact(context.Background(), "k", []byte("t"))

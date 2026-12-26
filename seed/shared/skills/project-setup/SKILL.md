@@ -82,7 +82,7 @@ Each save replaces the whole thing: read it first and send it back edited. The w
 4. The logins answer: tool_servers_check, providers_check.
 5. The memory tokens exist (Resources, Memory).
 6. The repository is writable.
-7. One empty CI job.
+7. One empty CI job. On a Forgejo a red job's log reaches the engineer only when the job posts it: add the step of docs/integrations.md, "The log of a red job", to the workflow (a first card can).
 8. One small card through the whole workflow.
 
 Say for each point what you saw. A point you could not see is "not seen", with who can see it. Starting an agent and running a command in an image have no action: the first small card proves them, so say "not seen" until it did.
@@ -91,6 +91,7 @@ Say for each point what you saw. A point you could not see is "not seen", with w
 
 - file_proposal puts them in the Backlog, in order, with the criteria a checker can grade (cards_add_criteria for a card that has none). The first card is small. The rest stay rough.
 - cards_set_priority and cards_set_list order them.
+- cards_set_steps chooses who works on a card, where the workflow marks steps "Runs: decided per card". Leave a step out only when the card clearly does not need it (answer its "needed when"); in doubt leave it on. No choice means every step.
 - Where the owner said that you start cards and the workflow allows it, start the first small card with moves_move. Otherwise say which card is ready to be started.
 
 ## 7. Show it

@@ -154,7 +154,7 @@ func TestACallIsFreedWhenSomethingOutsideItsGroupHoldsThePipe(t *testing.T) {
 	t0 := time.Now()
 	s.Remove(ctx, "x")
 	if d := time.Since(t0); d > 5*time.Second {
-		t.Fatalf("the call was held for %s by a helper outside its group; the bound was 0.4 s", d)
+		t.Fatalf("the call was held for %s by a helper outside its group; the bound was 0.4 s (a busy server can cause this)", d)
 	}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel2()
@@ -163,6 +163,6 @@ func TestACallIsFreedWhenSomethingOutsideItsGroupHoldsThePipe(t *testing.T) {
 		t.Fatal("an inspect cut short at its bound must be an error")
 	}
 	if d := time.Since(t0); d > 5*time.Second {
-		t.Fatalf("inspect was held for %s", d)
+		t.Fatalf("inspect was held for %s, its bound was 0.4 s (a busy server can cause this)", d)
 	}
 }

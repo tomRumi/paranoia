@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -213,23 +214,35 @@ func (a agentRepo) Harness(ctx context.Context, name string) (*agents.Harness, e
 	if err != nil {
 		return nil, err
 	}
-	var m struct {
-		Auth []string `json:"auth"`
-	}
-	if json.Unmarshal(manifest, &m) == nil {
-		h.Auth = m.Auth // a manifest that lists no sign-in kind (or cannot be read) accepts any
-	}
+	h.Auth = harnessAuth(manifest)
 	return &h, nil
 }
 
+// harnessAuth is the sign-in kinds a manifest lists; one that cannot be read lists none.
+func harnessAuth(manifest []byte) []string {
+	var m struct {
+		Auth []string `json:"auth"`
+	}
+	if json.Unmarshal(manifest, &m) != nil {
+		return nil
+	}
+	return m.Auth
+}
+
 func (a agentRepo) ProvenHarnesses(ctx context.Context, provider string) ([]agents.HarnessOpt, error) {
-	rows, err := a.q.Query(ctx, `SELECT h.name, h.version, coalesce(pr.auth = ANY (ARRAY(SELECT jsonb_array_elements_text(h.manifest->'auth'))), false)
+	rows, err := a.q.Query(ctx, `SELECT h.name, h.version, h.manifest, pr.auth
 		FROM ao.harness_versions h LEFT JOIN ao.providers pr ON pr.name=$1 AND pr.removed_at IS NULL WHERE h.is_current AND h.contract_ok_at IS NOT NULL ORDER BY h.name`, provider)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (x agents.HarnessOpt, err error) {
-		err = row.Scan(&x.Name, &x.Version, &x.Works)
+		var manifest []byte
+		var auth *string // nil: no such provider, so no harness works with it
+		err = row.Scan(&x.Name, &x.Version, &manifest, &auth)
+		if auth != nil {
+			kinds := harnessAuth(manifest)
+			x.Works, x.Named = integrations.Accepts(kinds, *auth), slices.Contains(kinds, *auth)
+		}
 		return
 	})
 }

@@ -22,7 +22,7 @@ func (e *eng) transition(ctx context.Context, tx Tx, c *card) error {
 	if c.State == "ready" && e.restoreTick(tx, c) { // the owner chose to restore (the Restore button, or "restore" at a failed Live check): that call comes before anything the card was doing
 		return nil
 	}
-	g := e.graphFor(ctx, tx, c.WFV)
+	g := e.cardGraph(ctx, tx, c)
 	n := g.Node(c.Node)
 	if n == nil {
 		return fmt.Errorf("graph has no node %q", c.Node)
@@ -70,6 +70,9 @@ func (e *eng) enter(tx Tx, c *card, g *graph.Graph, to string) error {
 	}
 	if g.Node(to) == nil {
 		return fmt.Errorf("graph has no node %q", to)
+	}
+	if e.holdForChildren(tx, c, g, to) {
+		return nil
 	}
 	gate := g.Node(to).Type == graph.Gate
 	// The stage the card is in changes WITH its position, in the same write: a card that takes a back edge (a QA bug) is in Build from this commit on, not from the
@@ -525,9 +528,6 @@ func (e *eng) approve(tx Tx, c *card, g *graph.Graph, n *graph.Node, by contract
 	if !ok {
 		return fmt.Errorf("gate %s has no next edge", n.ID)
 	}
-	if e.holdForChildren(tx, c, g, n, to) {
-		return nil
-	}
 	return e.enter(tx, c, g, to)
 }
 
@@ -569,31 +569,4 @@ func (e *eng) lastVerdict(tx Tx, c *card, node string) verdict {
 		r.summary = *s
 	}
 	return r
-}
-
-func (e *eng) conditionTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
-	if pn, live := publishBefore(g, n); pn != nil { // this Live check was started because the publish state was unknown: the owner is asked with what it saw, nothing is routed
-		var st string
-		if tx.QueryRow(tx.ctx, `SELECT status FROM ao.effects WHERE key=$1`, e.publishKey(tx, c, pn)).Scan(&st) == nil && st == "unknown" {
-			return e.unknownAfterLiveCheck(tx, c, g, pn, live)
-		}
-	}
-	var v *string
-	err := tx.QueryRow(tx.ctx, `SELECT result->>$2 FROM ao.runs WHERE card_id=$1 AND status='ok' AND result IS NOT NULL ORDER BY id DESC LIMIT 1`, c.ID, n.Cfg.On).Scan(&v)
-	if err != nil && err != pgx.ErrNoRows {
-		panic(err)
-	}
-	if v == nil {
-		e.block(tx, c, "AGENT", fmt.Sprintf("No route at %q: the last result has no %q.", n.Cfg.Name, n.Cfg.On))
-		return nil
-	}
-	ed, ok := g.EdgeOf(n.ID, *v)
-	if !ok {
-		e.block(tx, c, "AGENT", fmt.Sprintf("No route at %q: the result %q is not one of %v.", n.Cfg.Name, *v, n.Cfg.Values))
-		return nil
-	}
-	e.hist(tx, 0, "card", "card.routed", c, 0, fmt.Sprintf("%s: %s", n.Cfg.Name, *v))
-	why := fmt.Sprintf("%s reported %s", n.Cfg.Name, *v)
-	e.noteRouted(tx, c, g, n.ID, ed)
-	return e.applyEdge(tx, c, g, ed, why)
 }

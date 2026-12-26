@@ -94,3 +94,11 @@ func TestAfterResearchSwitches(t *testing.T) {
 		t.Error("cards (backlog triage) is free after research; every other class is held")
 	}
 }
+
+// A run_check command at its time limit still ends inside one tool call, with the shortest waits the Limits page allows.
+func TestToolCallLimitHoldsARunCheck(t *testing.T) {
+	got, err := ToolCallLimit(context.Background(), rows{ResearchWaitMin.Name: "1", SSHTimeoutSeconds.Name: "1"})
+	if err != nil || got < RunCheckLimit+ToolCallMargin {
+		t.Errorf("tool-call limit %s (%v), want at least %s", got, err, RunCheckLimit+ToolCallMargin)
+	}
+}

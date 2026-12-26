@@ -212,11 +212,12 @@ func TestTheDeliverTextPointsAtTheDeltaAndSkillsAreListed(t *testing.T) {
 	}
 }
 
-// A previous started run that ended failed (nudged: no result), timed out or ok is the anchor and the wake is resumed; its outcome does not matter.
+// A previous run that worked and ended failed (nudged: no result), timed out or ok is the anchor and the wake is resumed; its outcome does not matter.
 func TestAnyOutcomeOfAStartedRunGivesAResumedWakeAnchoredOnIt(t *testing.T) {
 	for i, c := range []struct{ status, result string }{{"failed", ""}, {"timeout", ""}, {"ok", `{"verdict":"pass","summary":"S"}`}} {
 		ctx, pool := resumedCard(t, "dn", 320+i)
-		pool.Exec(ctx, `UPDATE ao.runs SET status=$2, reason=CASE WHEN $2='ok' THEN NULL ELSE 'x' END, result=NULLIF($3,'')::jsonb WHERE run_key='dn-prev'`, c.status, c.result)
+		must(t, ctx, pool, `UPDATE ao.runs SET status=$1::text, reason=CASE WHEN $1::text='ok' THEN NULL ELSE 'x' END, result=NULLIF($2,'')::jsonb WHERE run_key='dn-prev'`, c.status, c.result)
+		must(t, ctx, pool, `INSERT INTO ao.log_lines(run_id, seq, kind, text) SELECT id, 1, 'tool', 'read /inbox/ready.md' FROM ao.runs WHERE run_key='dn-prev'`)
 		addHistory(t, ctx, pool, "dn-now", "comment", "card.comment", "OLD-COMMENT", "3 hours")
 		addHistory(t, ctx, pool, "dn-now", "comment", "card.comment", "AFTER-FIRST-RUN", "1 hour")
 		files, err := rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: "dn-now", Verb: "deliver", Message: "Your last turn ended and no result was submitted.", Nudge: true})
@@ -224,8 +225,10 @@ func TestAnyOutcomeOfAStartedRunGivesAResumedWakeAnchoredOnIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := string(files["inbox/delta.md"])
-		if !strings.HasPrefix(string(files["inbox/ready.md"]), "Wake: resumed.") || !strings.Contains(d, "AFTER-FIRST-RUN") || strings.Contains(d, "OLD-COMMENT") {
-			t.Errorf("%s: resumed, anchored on the previous started run:\n%s\n%s", c.status, files["inbox/ready.md"], d)
+		// a run that did not end well may not have dealt with what it was given, so the delta then counts from further back and says so
+		further := c.status != "ok"
+		if !strings.HasPrefix(string(files["inbox/ready.md"]), "Wake: resumed.") || !strings.Contains(d, "AFTER-FIRST-RUN") || strings.Contains(d, "OLD-COMMENT") != further || strings.Contains(d, "did not end well") != further {
+			t.Errorf("%s: resumed, counted from the right run:\n%s\n%s", c.status, files["inbox/ready.md"], d)
 		}
 	}
 }

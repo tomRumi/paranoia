@@ -17,9 +17,10 @@
 #   gitsync.sh head <bare> <branch>                  the commit <branch> holds; nothing when the branch is missing or holds nothing beyond main.
 #   gitsync.sh unseen <bare> <head> [<seen>]         the commits of <head> that nobody who saw <seen> has seen, one "sha<TAB>author<TAB>subject" a line: all beyond <seen> and main but clean merges of
 #                                                    main (two parents, one of them main's, the tree exactly what git merges by itself). No <seen>, or one <head> does not build on: everything beyond main.
+#   gitsync.sh tip <bare>                           the commit time of main; nothing when there is no main.
 #   gitsync.sh has <bare> <rev>                      exit 0 when the bare repository holds the commit <rev> (the product asks before it goes to the code host for it).
 #   gitsync.sh snapshot <bare> <work> <image> [<rev>]  an agent's /work with no card (a chat, a check): in a helper, clone the repository into <work> if it is empty and put the tree at <rev> (a full
-#                                                    commit id), with no <rev> at main, as a detached head. The tree is reset every time (nothing in it is kept, nothing is ever taken back). A <rev> the repository does not hold: exit 10.
+#                                                    commit id), with no <rev> at main, as a detached head, and print that commit. The tree is reset every time (nothing in it is kept, nothing is ever taken back). A <rev> the repository does not hold: exit 10.
 #   prepare, takeback and snapshot exit 9 when <image> is not on this box.
 # A project whose repository is on the code host (LLD 4.2) keeps <bare> as the host's working copy. git talks to the host HERE, on <bare> only (the helpers keep --network none); the token
 # comes in the environment (GIT_CONFIG_* = http.extraHeader), never on a command line:
@@ -31,9 +32,11 @@
 #   gitsync.sh setaside <bare> <branch> <ref>       drop <branch> while it is exactly what <ref> keeps, so the next pull takes the host's
 #   gitsync.sh kept <bare>                          the kept refs
 #   gitsync.sh forget <bare> <ref>                  drop one kept ref (its card is Done)
+# The helpers of one project take turns when they write to <bare>: a lock on <bare>.lock (nothing may delete that file), held for the write only and gone with the process that holds it. A helper
+# that only reads, or finds nothing to write, does not wait. It waits until just before its caller's time is up (AO_GIT_DEADLINE, epoch seconds), then exit 11, in words.
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-G() { git -c http.followRedirects=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.file.allow=always -c transfer.fsckObjects=true "$@"; }
+G() { git -c maintenance.auto=false -c http.followRedirects=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.file.allow=always -c transfer.fsckObjects=true "$@"; }
 # the helper: the same flags for both directions. HOME is a tmpfs; the configuration that matters comes from the environment and beats whatever a hostile .git/config says.
 helper() { # <podman run arguments after the flags: mounts, -e, the image, the command>
   podman run --rm --name "aogit-$(date +%s)-$$-$RANDOM" --label ao.git=1 --timeout 120 --network none --read-only --cap-drop ALL --security-opt no-new-privileges --userns keep-id:uid=2001,gid=2001 --user 2001:2001 \
@@ -59,12 +62,27 @@ inmain() {
 }
 # a helper image that is not on this box is exit 9 (prepare and takeback), said in words before podman is asked to start it: podman would try to pull a localhost image and fail on the network
 needimage() { podman image exists "$1" || { echo "the image $1 is not built on this box" >&2; exit 9; }; }
-mkbare() { [ -d "$1" ] || { mkdir -p "$1"; G init -q --bare -b main "$1"; G --git-dir="$1" config core.hooksPath /dev/null; G --git-dir="$1" config transfer.fsckObjects true; }; }
-cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|head|unseen|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
+# lock <bare>: this process's turn to write, held until it ends (or tidy closes it). Silent while it waits: TakeBack reads a wordless exit 1 as "the branch has moved on".
+lock() {
+  mkdir -p "$(dirname "$1")"; exec 9>>"$1.lock"
+  local now rc=0 w; now=$(date +%s); w=$(( ${AO_GIT_DEADLINE:-$((now + 142))} - now - 2 )); [ "$w" -gt 0 ] || w=0
+  flock -w "$w" -E 11 9 || rc=$?
+  [ "$rc" != 11 ] || echo "another helper of this project was still writing to the shared repository; this one changed nothing" >&2
+  [ "$rc" = 0 ] || exit "$rc"
+}
+# tidy <bare>: end the turn, then git's own background tidy, which G keeps the writing commands from starting: a child would inherit the lock. git before 2.47 has no --detach and detaches by itself.
+tidy() {
+  exec 9>&-
+  local rc=0; G --git-dir="$1" maintenance run --auto --quiet --detach >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 129 ] || G --git-dir="$1" maintenance run --auto --quiet >/dev/null 2>&1 || :
+}
+# mkbare <bare>, with the lock held: made aside and renamed, so a helper that is killed leaves no half-made repository and a reader never sees one
+mkbare() { [ -d "$1" ] || { rm -rf "$1.new"; G init -q --bare -b main "$1.new"; G --git-dir="$1.new" config core.hooksPath /dev/null; G --git-dir="$1.new" config transfer.fsckObjects true; mv -T "$1.new" "$1"; }; }
+cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|head|unseen|tip|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
 case $cmd in
 init)
   bare=$1; src=${2:-}
-  mkbare "$bare"
+  lock "$bare"; mkbare "$bare"
   if [ -n "$src" ] && ! G --git-dir="$bare" rev-parse -q --verify refs/heads/main >/dev/null 2>&1; then
     w=$(mktemp -d); idx=$(mktemp -u); trap 'rm -rf "$w" "$idx"' EXIT
     cp -R "$src"/. "$w"/; rm -rf "$w/.git"
@@ -74,7 +92,7 @@ init)
     c=$(G --git-dir="$bare" -c user.name=agent_orchestrator -c user.email=paranoia@localhost commit-tree "$tree" -m "seed: the project's first files")
     G --git-dir="$bare" update-ref refs/heads/main "$c"
   fi
-  echo "$bare" ;;
+  tidy "$bare"; echo "$bare" ;;
 prepare)
   bare=$1; work=$2; image=$3; branch=$4; needimage "$image"
   helper -v "$work":/work:rw -v "$bare":/repo:ro -e B="$branch" -e RO="${5:-}" "$image" sh -c '
@@ -135,17 +153,21 @@ takeback)
     # nothing new is an empty bundle, which git refuses: the last commit goes then, so that the fetch below still makes or checks the branch
     if [ "$(git rev-list --count "refs/heads/$B" --stdin </tmp/not 2>/dev/null)" = 0 ]; then set -- -1; else set -- --stdin; fi
     git bundle create /out/x.bundle "refs/heads/$B" "$@" </tmp/not >/dev/null 2>/out/err || { echo "cannot bundle $B: $(tr "\n" " " </out/err)" >&2; exit 6; }'
-  G --git-dir="$bare" fetch -q "$out/x.bundle" "refs/heads/$branch:refs/heads/$branch"; echo "$branch" ;;
+  lock "$bare"   # only now: the helper above may take as long as it has, and it only reads the repository
+  G --git-dir="$bare" fetch -q "$out/x.bundle" "refs/heads/$branch:refs/heads/$branch"; tidy "$bare"; echo "$branch" ;;
 update)
   bare=$1; branch=$2
-  h=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch^{commit}") || exit 0
-  m=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/main^{commit}")
-  if G --git-dir="$bare" merge-base --is-ancestor "$h" "$m"; then exit 0; fi   # nothing beyond main
   # printed: the head, and after it the commit of main that this update brought in, if it did
-  if G --git-dir="$bare" merge-base --is-ancestor "$m" "$h"; then
-    b=$(inmain "$bare" "$h" "$m") || b=""   # a clean merge of main at the tip (its push may have failed last time) is still said
-    echo "$h $b"; exit 0
-  fi
+  settled() { # ends the script when there is nothing to write; else h and m are the two heads
+    h=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch^{commit}") || exit 0
+    m=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/main^{commit}")
+    if G --git-dir="$bare" merge-base --is-ancestor "$h" "$m"; then exit 0; fi   # nothing beyond main
+    if G --git-dir="$bare" merge-base --is-ancestor "$m" "$h"; then
+      b=$(inmain "$bare" "$h" "$m") || b=""   # a clean merge of main at the tip (its push may have failed last time) is still said
+      echo "$h $b"; exit 0
+    fi
+  }
+  settled; lock "$bare"; settled
   rc=0; out=$(G --git-dir="$bare" merge-tree --write-tree --name-only --no-messages "$h" "$m") || rc=$?
   if [ "$rc" = 1 ]; then echo CONFLICT; printf '%s\n' "$out" | tail -n +2; exit 3; fi
   [ "$rc" = 0 ] || exit "$rc"
@@ -169,6 +191,8 @@ unseen)
     list=$(G --git-dir="$bare" rev-list "$h" "^$m")
     say ${list:-$h}
   fi ;;
+tip)
+  G --git-dir="$1" log -1 --format=%ct refs/heads/main 2>/dev/null || : ;;
 has)
   [[ $2 =~ ^[0-9a-f]{7,40}$ ]] || exit 1
   G --git-dir="$1" cat-file -e "$2^{commit}" 2>/dev/null ;;
@@ -185,7 +209,7 @@ snapshot)
       if f=$(git --git-dir=/repo rev-parse -q --verify "$R^{commit}"); then git fetch -q /repo "$f" 2>/tmp/err || { echo "cannot read $R of the project repository: $(tr "\n" " " </tmp/err)" >&2; exit 5; }; fi
     fi
     git cat-file -e "$t^{commit}" 2>/dev/null || { find . -mindepth 1 -delete; echo "the project repository does not hold the revision $R" >&2; exit 10; }
-    git checkout -q -f --detach "$t" && git clean -qfdx' ;;
+    git checkout -q -f --detach "$t" && git clean -qfdx && git rev-parse HEAD' ;;
 diff)
   bare=$1; branch=$2
   G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1 || exit 0
@@ -194,12 +218,23 @@ diff)
     head -c 200000; more=$(head -c 1 | wc -c); cat >/dev/null
     [ "$more" -eq 0 ] || printf '\n[cut: this record holds the first 200000 bytes of the change; the branch holds all of it]\n'; } ;;
 pull)
-  bare=$1; url=$2; branch=$3; base=${4:-main}; mkbare "$bare"
-  G --git-dir="$bare" fetch -q --no-tags "$url" "+refs/heads/$base:refs/heads/main"   # the host's base branch is main here
-  rc=2; [ -z "$branch" ] || { rc=0; G --git-dir="$bare" ls-remote --exit-code "$url" "refs/heads/$branch" >/dev/null || rc=$?; }
-  [ "$rc" = 0 ] || [ "$rc" = 2 ] || exit "$rc"   # 2: the host has no such branch yet (or none was asked for)
-  if [ "$rc" = 0 ]; then
-    G --git-dir="$bare" fetch -q --no-tags "$url" "+refs/heads/$branch:refs/remotes/host/$branch"
+  bare=$1; url=$2; branch=$3; base=${4:-main}
+  # what the host has, asked before the turn
+  adv=$(G --git-dir="$bare" ls-remote "$url" "refs/heads/$base" ${branch:+"refs/heads/$branch"})
+  at() { awk -v r="$1" '$2 == r { print $1 }' <<<"$adv"; }   # the exact name: ls-remote matches the end of one
+  hb=$(at "refs/heads/$base"); hr=""; [ -z "$branch" ] || hr=$(at "refs/heads/$branch")
+  # nothing to write: main is the host's base branch, and the host has no card branch or ours holds it
+  current() {
+    [ -n "$hb" ] && [ "$(G --git-dir="$bare" rev-parse -q --verify refs/heads/main 2>/dev/null)" = "$hb" ] &&
+      { [ -z "$hr" ] || G --git-dir="$bare" merge-base --is-ancestor "$hr" "refs/heads/$branch" 2>/dev/null; }
+  }
+  if current; then echo "$branch"; exit 0; fi
+  lock "$bare"
+  if current; then echo "$branch"; exit 0; fi   # another helper brought it while this one waited
+  mkbare "$bare"
+  # the host's base branch is main here; one fetch for both, to keep the turn short
+  G --git-dir="$bare" fetch -q --no-tags "$url" "+refs/heads/$base:refs/heads/main" ${hr:+"+refs/heads/$branch:refs/remotes/host/$branch"}
+  if [ -n "$hr" ]; then
     r=$(G --git-dir="$bare" rev-parse "refs/remotes/host/$branch")
     if ! l=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch"); then G --git-dir="$bare" update-ref "refs/heads/$branch" "$r"
     elif G --git-dir="$bare" merge-base --is-ancestor "$l" "$r"; then G --git-dir="$bare" update-ref "refs/heads/$branch" "$r" "$l"
@@ -207,18 +242,18 @@ pull)
       echo "the card branch $branch on the code host and the copy on this box have both moved on: a person has to settle it (on the host: ${r:0:12}, here: ${l:0:12})" >&2; exit 8
     fi
   fi
-  echo "$branch" ;;
+  tidy "$bare"; echo "$branch" ;;
 push)
   bare=$1; url=$2; branch=$3
   G --git-dir="$bare" push -q --no-verify "$url" "refs/heads/$branch:refs/heads/$branch"; echo "$branch" ;;
 keep)     # <bare> <branch> <ref>: remember in <ref> what <branch> holds (the host refused its push)
-  G --git-dir="$1" update-ref "$3" "refs/heads/$2" ;;
+  lock "$1"; G --git-dir="$1" update-ref "$3" "refs/heads/$2" ;;
 setaside) # <bare> <branch> <ref>: drop <branch> only while it is still what <ref> keeps
-  G --git-dir="$1" update-ref -d "refs/heads/$2" "$3" ;;
+  lock "$1"; G --git-dir="$1" update-ref -d "refs/heads/$2" "$3" ;;
 kept)     # <bare>
   G --git-dir="$1" for-each-ref --format='%(refname)' refs/unpushed ;;
 forget)   # <bare> <ref>: nothing outside refs/unpushed/
   [[ $2 == refs/unpushed/* ]] || { echo "$2 is not a kept ref" >&2; exit 2; }
-  G --git-dir="$1" update-ref -d "$2" ;;
+  lock "$1"; G --git-dir="$1" update-ref -d "$2" ;;
 *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac

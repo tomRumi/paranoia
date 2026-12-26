@@ -27,7 +27,7 @@ func TestTheDecisionDutyIsStatedAtExactlyTheStepsThatOweIt(t *testing.T) {
 	if _, err := pool.Exec(ctx, `WITH a AS (INSERT INTO ao.actors(kind,name) VALUES ('user','boss-of-du') RETURNING id) INSERT INTO ao.users(id,login,display_name,role,password_hash) SELECT id,'boss-of-du','boss','owner','x' FROM a`); err != nil {
 		t.Fatal(err)
 	}
-	owes := map[string]string{"n3": "Refinement gate", "n6": "", "n7": "Approve proposal", "n8": "", "n10": "Build gate", "n11": "Build gate", "n13": "Publish gate", "n20": ""}
+	owes := map[string]string{"n3": "Refinement gate", "n6": "", "n7": "Approve proposal", "n8": "", "n10": "Build gate", "n11": "", "n13": "Publish gate", "n20": ""}
 	for node, gate := range owes {
 		pool.Exec(ctx, `UPDATE ao.runs SET node_id=$2 WHERE id=$1`, run, node)
 		files, err := rendered(t, ctx, pool, &render.Renderer{Pool: pool}, contract.WakeSpec{RunKey: key, Verb: "deliver"})

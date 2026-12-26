@@ -26,8 +26,21 @@ func (e *eng) Place(ctx context.Context, ptx pgx.Tx, card int64, stage string, b
 		if c.State != "idle" {
 			return contract.Refuse(409, "%s is %s; only a card in Backlog can be placed", c.key(), c.State)
 		}
+		if err := refuseClosed(tx, c); err != nil {
+			return err
+		}
 		return e.place(tx, c, stage, by, m)
 	})
+}
+
+// refuseClosed: a closed card (Backlog list "closed") is not moved or placed until it is reopened.
+func refuseClosed(tx Tx, c *card) error {
+	var closed bool
+	tx.Q1(`SELECT backlog_list='closed' FROM ao.cards WHERE id=$1`, []any{c.ID}, &closed)
+	if closed {
+		return contract.Refuse(409, "%s is closed. Reopen it first.", c.key())
+	}
+	return nil
 }
 
 func (e *eng) currentVersion(tx Tx, project int64) (int64, *graph.Graph) {
@@ -41,7 +54,12 @@ func (e *eng) currentVersion(tx Tx, project int64) (int64, *graph.Graph) {
 
 // place pins the current workflow version, counts the placement up and puts the card at the entry of a work stage (design 4.9).
 func (e *eng) place(tx Tx, c *card, stage string, by contract.ActorID, m *manifestOut) error {
-	v, g := e.currentVersion(tx, c.Project)
+	v, full := e.currentVersion(tx, c.Project)
+	off := full.LeftOut(graph.ParseChoice(c.Choice))
+	if why := full.ChoiceProblem(off); why != "" { // the workflow may have changed since the choice was made
+		return contract.Refuse(409, "%s cannot start with its choice of who works on it: %s. Choose again (Who works on this card).", c.key(), why)
+	}
+	g := e.reducedFor(tx.ctx, tx, v, c.Choice)
 	if !g.Placeable(stage) {
 		return contract.Refuse(409, "%q is not a stage a card can be placed in", stage)
 	}
@@ -73,8 +91,19 @@ func (e *eng) place(tx Tx, c *card, stage string, by contract.ActorID, m *manife
 	c.Placement++
 	e.supersedeFrom(tx, c, g, si.Node)
 	e.hist(tx, by, "card", "card.placed", c, 0, "placed in "+si.Name)
+	c.WFV = v
+	e.histLeftOut(tx, c, full, off)
 	notify(tx)
 	return nil
+}
+
+// histLeftOut writes one line per step this placement runs without, with the reason its choice gave.
+func (e *eng) histLeftOut(tx Tx, c *card, full *graph.Graph, off []string) {
+	ch := graph.ParseChoice(c.Choice)
+	for _, id := range off {
+		n := full.Node(id)
+		e.hist(tx, 0, "gate", "step.skipped", c, 0, n.Cfg.Name+" ("+n.Cfg.Agent+"): not run, left out for this card: "+ch.Reason)
+	}
 }
 
 // setPlacement is the ONE write that puts a card at a stage's node: a new placement of a clean card. A command places a card (place); a parent places its subtasks (holdForChildren).
@@ -89,12 +118,14 @@ func (e *eng) setPlacement(tx Tx, card, wfv int64, node, stage string) {
 //
 // A blocked card is judged by the stage it was blocked in, so Blocked is never a way around a gate.
 func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) (string, error) {
-	var wfv int64 = c.WFV
-	var g *graph.Graph
+	if err := refuseClosed(tx, c); err != nil {
+		return "", err
+	}
+	wfv, g := c.WFV, (*graph.Graph)(nil)
 	if wfv == 0 || c.State == "idle" {
 		_, g = e.currentVersion(tx, c.Project)
 	} else {
-		g = e.graphFor(tx.ctx, tx, wfv)
+		g = e.cardGraph(tx.ctx, tx, c)
 	}
 	backlog, blocked := g.Implicit["backlog"].Key, g.Implicit["blocked"].Key
 	from, gateFrom := c.Stage, c.Stage // from: the column the moves table talks about; gateFrom: the stage whose gates the card has to have passed
@@ -105,6 +136,7 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 		from, gateFrom = blocked, c.BlockedIn
 	}
 	to, prevState, prevPlacement := cmd.ToStage, c.State, c.Placement
+	toInfo, known := g.StageByKey(to)
 	if why := delegatedRefusal(tx, c, cmd); why != "" {
 		return "", contract.Refuse(409, "%s", why)
 	}
@@ -114,7 +146,7 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 	if from == to {
 		return "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))
 	}
-	if _, ok := g.StageByKey(to); !ok {
+	if !known {
 		return "", contract.Refuse(409, "there is no stage %q", to)
 	}
 	if c.State == "blocked" && e.twoStepsBack(tx, c, g, cmd, gateFrom, to) {
@@ -128,14 +160,9 @@ func (e *eng) move(tx Tx, c *card, cmd contract.Command, manifest *manifestOut) 
 	if why := e.mayMove(tx, c, g, cmd, from, to); why != "" {
 		return "", contract.Refuse(409, "%s", why)
 	}
-	if c.State == "blocked" && to != backlog && to != gateFrom {
-		back := "the Backlog"
-		if gateFrom != "" && gateFrom != backlog {
-			back = name(g, gateFrom) + " or the Backlog"
-		}
-		return "", contract.Refuse(409, "%s is Blocked in %s. It can only go back to %s, not to %s.", c.key(), name(g, gateFrom), back, name(g, to))
+	if err := onlyBack(c, g, gateFrom, to); err != nil {
+		return "", err
 	}
-	toInfo, _ := g.StageByKey(to)
 	if why := e.passRefusal(tx, c, g, cmd, gateFrom, toInfo); why != "" {
 		return "", contract.Refuse(409, "%s", why)
 	}
@@ -224,4 +251,17 @@ func name(g *graph.Graph, key string) string {
 		return s.Name
 	}
 	return key
+}
+
+// A Blocked card goes back to where it stopped, or to the Backlog.
+func onlyBack(c *card, g *graph.Graph, gateFrom, to string) error {
+	backlog := g.Implicit["backlog"].Key
+	if c.State != "blocked" || to == backlog || to == gateFrom {
+		return nil
+	}
+	back := "the Backlog"
+	if gateFrom != "" && gateFrom != backlog {
+		back = name(g, gateFrom) + " or the Backlog"
+	}
+	return contract.Refuse(409, "%s is Blocked in %s. It can only go back to %s, not to %s.", c.key(), name(g, gateFrom), back, name(g, to))
 }

@@ -39,9 +39,26 @@ func (f cd) EditBacklog(_ context.Context, _ string, title, body *string, tags *
 	f.r.edit = []any{title, body, tags}
 	return f.r.hit("cards.EditBacklog", int64(by))
 }
+func (f cd) SetSteps(_ context.Context, _ string, _ []string, _ map[string]string, _ string, by contract.ActorID) error {
+	return f.r.hit("cards.SetSteps", int64(by))
+}
 func (f cd) SetPriorityBacklog(_ context.Context, _, _ string, by contract.ActorID) error {
 	return f.r.hit("cards.SetPriorityBacklog", int64(by))
 }
+func (f cd) Close(_ context.Context, _, _, _, _ string, by contract.ActorID, role string) error {
+	if role != "owner" {
+		return errors.New("asked as " + role)
+	}
+	return f.r.hit("cards.Close", int64(by))
+}
+
+func (f cd) Reopen(_ context.Context, _ string, by contract.ActorID, role string) (string, error) {
+	if role != "owner" {
+		return "", errors.New("asked as " + role)
+	}
+	return "", f.r.hit("cards.Reopen", int64(by))
+}
+
 func (f cd) SetList(_ context.Context, _, _ string, by contract.ActorID, role string) error {
 	if role != "owner" {
 		return errors.New("the store refuses a login without the owner role: " + role)
@@ -173,15 +190,15 @@ func TestEachNewActionNeedsItsOwnSwitchAndWorksWhenOn(t *testing.T) {
 			t.Errorf("%s pinged %d times, want %d", a.Name, len(*pings), want)
 		}
 	}
-	if n != 16 {
-		t.Errorf("%d actions in the new classes, want 16", n)
+	if n != 19 {
+		t.Errorf("%d actions in the new classes, want 19", n)
 	}
 }
 
 // A triage reaches only a card waiting in a Backlog of an ordinary project: one in a stage (the workflow's, its gates and moves are the owner's), one of the system project and one that does
 // not exist are refused, and nothing is written.
 func TestATriageRefusesACardOutsideTheBacklogAndTheSystemProject(t *testing.T) {
-	cardActions := []string{"cards_edit", "cards_set_priority", "cards_set_list", "cards_add_criteria", "cards_edit_criterion", "cards_delete_criterion"}
+	cardActions := []string{"cards_edit", "cards_set_priority", "cards_set_steps", "cards_set_list", "cards_add_criteria", "cards_edit_criterion", "cards_delete_criterion", "cards_close", "cards_reopen"}
 	for _, a := range cardActions {
 		for _, card := range []string{"SHOP-9", "PARA-1", "SHOP-77"} {
 			r := &rec{}

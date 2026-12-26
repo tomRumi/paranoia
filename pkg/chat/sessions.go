@@ -155,8 +155,13 @@ func (c *Chats) StartAbout(ctx context.Context, agent string, by int64, key, tex
 		err = c.R.DB.QueryRow(ctx, `SELECT ch.id FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE a.name=$1 AND ch.created_by=$2 AND ch.first_key=$3`, agent, by, key).Scan(&chatID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false, fmt.Errorf("there is no agent %s to chat with", agent)
+		} else if err != nil {
+			return 0, false, err
 		}
-		return chatID, true, err
+		if _, err := stored(ctx, tx, chatID, key, text, pics); err != nil && !errors.Is(err, pgx.ErrNoRows) { // no such message: the key only made the session
+			return chatID, true, err
+		}
+		return chatID, true, nil
 	} else if err != nil {
 		return 0, false, err
 	}

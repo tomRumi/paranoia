@@ -3,7 +3,7 @@ package broker
 // The typed result (design 4.3, 19): submit_result carries a verdict and a summary, and from a checker also the graded acceptance criteria and what it ruled out. The broker checks it at once, as a tool
 // error the agent can fix inside its run, so a result that would only fail at the gate never gets that far. The rules are written here and nowhere else:
 //   - the verdict is one of the words the graph accepts at this step (the values of the verdict condition that follows the run's node: store.RunVerdicts), or could_not_finish; where no such condition
-//     follows, any word is taken and the role's own rules apply. The same words are in the run's ready.md;
+//     follows, an agent's gate that reads the verdict accepts graph.GateWords, and elsewhere any word is taken. The same words are in the run's ready.md;
 //   - could_not_finish carries a cause (infra, owner or agent) and needs (one line, what is missing or wrong): the engine blocks the card with that tag and reason;
 //   - a reviewer or tester (the roles that check) names what it ruled out, and grades every criterion row of the card (ao.card_criteria, by the row's id) on its own, with what it saw. The grades
 //     are written with the result, the latest grade wins, and a card with no criteria cannot be graded: the checker is told to say so (could_not_finish);
@@ -162,43 +162,48 @@ func (lr *liveRun) checkResult(ctx context.Context, r typedResult) error {
 		return fmt.Errorf("criteria must grade every criterion of the card on its own (pass or fail, with what you saw); missing: %s", strings.Join(missing, ", "))
 	}
 	if passes(r.Verdict) && len(failed) > 0 {
-		return fmt.Errorf("the verdict %q cannot carry a failed criterion (%s): report the failure (bug or send_back) or grade the criterion again", r.Verdict, strings.Join(failed, ", "))
+		return lr.reworded(ctx, fmt.Errorf("the verdict %q cannot carry a failed criterion (%s): report the failure (bug or send_back) or grade the criterion again", r.Verdict, strings.Join(failed, ", ")))
 	}
-	if role == "tester" && r.Verdict == "pass" {
+	if role == "tester" && passes(r.Verdict) {
 		return lr.checkProof(ctx)
 	}
 	return nil
 }
 
-// holdGrades: before a change exists a checker gives its verdict and no grades (real run 3: A1 graded fail at the proposal step). stop says the rest of the criteria check is not owed.
+// holdGrades: at a step that takes no grades (evidence.GradesHeld) a checker gives its verdict only (real run 3: A1 graded fail at the proposal step). stop says the rest of the criteria check is not owed.
 func (lr *liveRun) holdGrades(ctx context.Context, r typedResult, role string) (stop bool, err error) {
-	waiting, err := lr.noChangeYet(ctx)
-	if err != nil {
-		return false, fmt.Errorf("the result could not be checked, so it was not recorded: %v", err)
+	g, node, err := store.RunStep(ctx, lr.b.Pool, lr.grant.RunID)
+	if err != nil || g == nil {
+		return false, unchecked(err)
 	}
-	if waiting && len(r.Criteria) > 0 {
-		return false, fmt.Errorf("the card's branch has no change yet, so there is nothing to grade the criteria against: send the result with your verdict and no criteria, and grade them once a change exists")
+	held, err := evidence.GradesHeld(ctx, lr.b.Pool, g, node, lr.grant.CardID)
+	if err != nil || held == "" {
+		return false, unchecked(err)
 	}
-	if waiting && role == "tester" && r.Verdict == "pass" { // no grades are owed before a change exists, but a tester's pass still owes its proof
+	if len(r.Criteria) > 0 {
+		return false, fmt.Errorf("%s, so no criteria are graded here: send your verdict and no criteria", held)
+	}
+	if role == "tester" && passes(r.Verdict) { // no grades are owed here, but a tester's pass still owes its proof
 		return true, lr.checkProof(ctx)
 	}
-	return waiting, nil
+	return true, nil
 }
 
-// noChangeYet: the run's workflow expects a change (a gate asks for a diff) and the product's record of the card's branch shows none. Criteria are graded on a change; before one exists a checker
-// gives its verdict only. A workflow that asks for no diff, a project with no repository and a card the product has no record of are never held back.
-func (lr *liveRun) noChangeYet(ctx context.Context) (bool, error) {
-	var raw []byte
-	if err := lr.b.Pool.QueryRow(ctx, `SELECT w.graph FROM ao.runs r JOIN ao.workflow_versions w ON w.id=r.workflow_version_id WHERE r.id=$1`, lr.grant.RunID).Scan(&raw); errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	} else if err != nil {
-		return false, err
+// unchecked words a read that failed while a result was checked; nil stays nil.
+func unchecked(err error) error {
+	if err == nil {
+		return nil
 	}
-	g, err := graph.Parse(raw)
+	return fmt.Errorf("the result could not be checked, so it was not recorded: %v", err)
+}
+
+// reworded is a refusal in the words this run's step accepts (proof.Reword).
+func (lr *liveRun) reworded(ctx context.Context, refusal error) error {
+	g, node, err := store.RunStep(ctx, lr.b.Pool, lr.grant.RunID)
 	if err != nil {
-		return false, err
+		return unchecked(err)
 	}
-	return evidence.AwaitsChange(ctx, lr.b.Pool, g, lr.grant.CardID)
+	return errors.New(proof.Reword(refusal.Error(), g != nil && g.ReadByGate(node)))
 }
 
 // checkProof: a tester's pass needs the proof its project's declared evidence kind asks for (pkg/proof, the one rule; the kinds are per project, not per outside system). The pages the card
@@ -206,9 +211,6 @@ func (lr *liveRun) noChangeYet(ctx context.Context) (bool, error) {
 // declares no kind is refused in words (the owner sets the kind in the project's settings): a pass without a kind of proof is a pass without evidence. Then, when the project has a connector, the target's own `health` is asked
 // (Broker.Health): content the record cannot hold (what the console said) is measured by the target, and a target that does not work refuses the pass.
 func (lr *liveRun) checkProof(ctx context.Context) error {
-	unchecked := func(err error) error {
-		return fmt.Errorf("the result could not be checked, so it was not recorded: %v", err)
-	}
 	var raw []byte
 	if err := lr.b.Pool.QueryRow(ctx, `SELECT coalesce(evidence,'{}'::jsonb) FROM ao.projects WHERE id=$1`, lr.grant.ProjectID).Scan(&raw); err != nil {
 		return unchecked(err)
@@ -228,11 +230,12 @@ func (lr *liveRun) checkProof(ctx context.Context) error {
 		if d.Kind == "" {
 			say = fmt.Errorf("a pass is refused: %s", strings.Join(rule.Missing, "; "))
 		}
+		say = lr.reworded(ctx, say)
 		return &configRefusal{say: say, problem: ready.Problem{Code: graph.CodeEvidenceKind, Class: ready.Configuration, Text: rule.Owner + " Then press Re-run on the card.",
 			Fix: &ready.Fix{Href: "/projects/" + lr.grant.Project + "/settings#evidence_kind", Label: "Open the project's settings"}}}
 	}
 	if len(rule.Missing) > 0 {
-		return fmt.Errorf("a pass on this project needs your own evidence (evidence kind %q), and the broker's record of your run lacks it: %s. Do this, then submit again. If it really does not work, submit bug (or fail) instead", d.Kind, strings.Join(rule.Missing, "; "))
+		return lr.reworded(ctx, fmt.Errorf("a pass on this project needs your own evidence (evidence kind %q), and the broker's record of your run lacks it: %s. Do this, then submit again. If it really does not work, submit bug (or fail) instead", d.Kind, strings.Join(rule.Missing, "; ")))
 	}
 	if lr.b.Health != nil && d.Kind != "" {
 		words, err := lr.b.Health(ctx, lr.grant.ProjectID, touched)
@@ -240,7 +243,7 @@ func (lr *liveRun) checkProof(ctx context.Context) error {
 			return unchecked(fmt.Errorf("the target's health could not be asked: %v", err))
 		}
 		if words != "" {
-			return fmt.Errorf("the broker asked the target's health itself and it does not work: %s. A pass is refused on a target like this: report bug or fail, and say what is broken", words)
+			return lr.reworded(ctx, fmt.Errorf("the broker asked the target's health itself and it does not work: %s. A pass is refused on a target like this: report bug or fail, and say what is broken", words))
 		}
 	}
 	return nil

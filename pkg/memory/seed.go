@@ -78,7 +78,7 @@ func Seed(call Call, ns string, notes []string) (int, error) {
 		}
 		want[strings.Join(strings.Fields(n), " ")] = true
 	}
-	l, err := listAll(call, ns, "active")
+	l, err := ListAll(call, ns, "active")
 	if err != nil {
 		return 0, err
 	}
@@ -90,7 +90,7 @@ func Seed(call Call, ns string, notes []string) (int, error) {
 			}
 		}
 	}
-	if l, err = listAll(call, ns, "active"); err != nil {
+	if l, err = ListAll(call, ns, "active"); err != nil {
 		return 0, err
 	}
 	for _, n := range l.Notes {

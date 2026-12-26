@@ -172,7 +172,7 @@ func (e *eng) gateAnswer(ctx context.Context, tx Tx, c *card, cmd contract.Comma
 	if cmd.Item != 0 && !e.itemOpen(ctx, tx, c, cmd.Item) { // the request the sender answered must still be open (it closes whenever the card leaves the gate)
 		return drop2(fmt.Sprintf("That request is closed: %s left the gate, or it was answered. Reload the page.", c.key()))
 	}
-	g := e.graphFor(ctx, tx, c.WFV)
+	g := e.cardGraph(ctx, tx, c)
 	n := g.Node(c.Node)
 	if n.Type == graph.Stage { // the wait in front of Done for the grades (holdForGrades): Approve makes the card look again; there is nothing to send back to
 		if cmd.Kind == "send_back" {
@@ -259,13 +259,13 @@ func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	e.hist(tx, cmd.By, "card", "decision.decided", c, 0, fmt.Sprintf("D-%d %s: %s", *dec, title, said))
 	if dkind == "choice" {
 		if c.WFV != 0 && c.State == "ready" {
-			if at := e.graphFor(ctx, tx, c.WFV).Node(c.Node); at != nil && at.Type == graph.Stage && at.Cfg.Kind == "done" {
+			if at := e.cardGraph(ctx, tx, c).Node(c.Node); at != nil && at.Type == graph.Stage && at.Cfg.Kind == "done" {
 				tx.X(`UPDATE ao.cards SET due_at=now() WHERE id=$1`, c.ID)
 			}
 		}
 		return applied("decided")
 	}
-	g := e.graphFor(ctx, tx, c.WFV)
+	g := e.cardGraph(ctx, tx, c)
 	n := g.Node(node)
 	switch cmd.Option {
 	case "mark done", "publish again", "restore", "keep":
@@ -400,7 +400,7 @@ func (e *eng) rerun(ctx context.Context, tx Tx, c *card, cmd contract.Command, d
 	if c.Node == "" { // blocked in the Backlog: it stopped at no step
 		return drop2(fmt.Sprintf("%s was blocked in the Backlog, so there is no step to run again. Move it back to the Backlog.", c.key()))
 	}
-	g := e.graphFor(ctx, tx, c.WFV)
+	g := e.cardGraph(ctx, tx, c)
 	said := ""
 	if delegated(cmd) { // a re-run takes the card out of Blocked, so the table is asked for that move
 		if why := delegatedRefusal(tx, c, cmd); why != "" {

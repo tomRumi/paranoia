@@ -26,9 +26,9 @@ const SKIP = /\/logout|\/download|\/export|\/raw|\/static\/|\/stream|\/events|\.
       here = `${path} ${w} ${scheme}`;
       const r = await q.goto(L.B + path, { waitUntil: 'load' }).catch(e => ({ status: () => String(e.message).split('\n')[0] }));
       if (r.status() !== 200) { put(`answers ${r.status()}`, here); continue; }
-      await q.waitForTimeout(150);
+      const hard = await readable.look(q);
       if (scheme === 'light') for (const f of await q.evaluate(over.measure)) put(over.fmt(f), here);
-      for (const f of await q.evaluate(readable.measure, readable.RULES)) put(readable.fmt(f), here);
+      for (const f of hard) put(readable.fmt(f), here);
       // the app scrolls inside its panes: the window grows by the longest one's hidden part, so the picture holds all of it
       const tall = Math.min(5000, await q.evaluate(() => document.documentElement.scrollHeight + Math.max(0, ...[...document.querySelectorAll('main, main *')].filter(e => /auto|scroll/.test(getComputedStyle(e).overflowY)).map(e => e.scrollHeight - e.clientHeight))));
       if (tall > h) await q.setViewportSize({ width: w, height: tall });

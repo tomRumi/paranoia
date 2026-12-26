@@ -36,6 +36,10 @@ curl -s https://example.org/contact | grep form
 ) as x(no,title,body,scope,prio,stage,state,detail,node);
 update ao.cards set blocked_tag='INFRA', blocked_fix='{"href":"/health#box-images","label":"Open Box images on Health"}' where no=903;
 update ao.cards set done_at=now()-interval '1 day' where no=904;
+-- a closed card (PAR-41): off the board, listed behind the Backlog's "Closed 1"
+with c as (insert into ao.cards(project_id,no,title,priority,stage_key,backlog_list,workflow_version_id,state,state_detail,created_by)
+  select p.id, 905, 'Add a visitor counter to the footer','normal','backlog','closed',w.current_version_id,'idle','',(select id from ao.actors where name='uitest') from ao.projects p join ao.workflows w on w.id=p.workflow_id where p.slug='demo' returning id, project_id, created_by)
+insert into ao.history(actor_id,kind,action,project_id,card_id,summary,after) select created_by,'card','card.closed',project_id,id,'closed the card: merged into DEMO-901','{"why":"merged","into":"DEMO-901","note":"The counter is part of the new form page."}' from c;
 insert into ao.runs(run_key,kind,agent_id,status,mode,agent_version_id,env_version_id,image_digest,harness_version_id,provider_id,model,effort,container_name,project_id,card_id,node_id,stage_key,fail_tag,reason,started_at,ended_at,result)
 select 'ui-run-'||c.no,'step',a.id,case when c.no=903 then 'failed' else 'ok' end,'rw',av.id,(select e.current_version_id from ao.envs e where e.project_id=c.project_id),
  'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',(select min(id) from ao.harness_versions),(select min(id) from ao.providers),'a-model-name-that-is-rather-long/v2-preview','high',
@@ -44,10 +48,17 @@ select 'ui-run-'||c.no,'step',a.id,case when c.no=903 then 'failed' else 'ok' en
  now()-interval '25 minutes',now()-interval '5 minutes',jsonb_build_object('verdict','done','summary','The form is on the page and answers. **Checked:** both sizes, with and without a name.')
 from ao.cards c join ao.projects p on p.id=c.project_id, ao.agents a join lateral (select id from ao.agent_versions where agent_id=a.id order by id desc limit 1) av on true
 where p.slug='demo' and a.name='engineer' and c.no between 901 and 904;
+-- the commands of run_check (PAR-23) on DEMO-901: one that passed, one that failed, one cut at the time limit
+insert into ao.run_checks(run_id,card_id,command,state,exit_code,output,why,closed_at)
+select r.id,r.card_id,x.command,x.state,x.code,x.output,x.why,now()-interval '6 minutes' from ao.runs r, (values
+ (1,'testdb go test ./web/screens/form/...','done',1,E'--- FAIL: TestTheFormWantsAName\n    form_test.go:41: got 200, want 422',null),
+ (2,'npx playwright test forms/contact.spec.ts --reporter=line --config=ci/pw/a/very/long/path/that/never/breaks/because/it/has/no/spaces.config.ts','unfinished',null,'Running 4 tests','the command was still running at the time limit of 10m0s and was ended'),
+ (3,'git diff origin/main --stat && testdb go test ./web/screens/form/...','done',0,E' form/contact.html | 24 ++++++\nok   form 0.412s',null)
+) as x(n,command,state,code,output,why) where r.run_key='ui-run-901' order by x.n;
 insert into ao.inbox_items(idempotency_key,kind,card_id,run_id,gate_node_id,from_actor,title,body,status,options)
 select 'ui-'||c.no, x.kind, c.id, r.id, x.gate, (select id from ao.actors where kind='system' limit 1), x.title, x.body, 'open', x.options::jsonb
 from ao.cards c join ao.projects p on p.id=c.project_id join ao.runs r on r.card_id=c.id join (values
- (901,'approval','n4','DEMO-901: Approve the work','A visitor can send the contact form and gets an answer page',$d${"what":"Put the new contact form on the live site, in place of the old one.","why":"The new form is built and tested. The old form has lost **three messages** since Monday, and nobody noticed.","options":[{"label":"Publish the new form today","consequence":"Paranoia replaces the old form in a few minutes. The tester then sends one message through it.","pros":"No more lost messages. The team sees each one at once.","cons":"The page that thanks the visitor is in English only.","cost_risk":"No cost. Low risk: only the contact page changes.","undo":"Yes: the engineer puts the old form back in one step.","leads_to":"go_on"},{"label":"Translate the thank-you page first","consequence":"The engineer adds the Hungarian text, then the card comes back to this gate.","pros":"Every visitor reads the answer in the right language.","cons":"The old form stays for one more day and may lose messages.","cost_risk":"About one hour of work by the engineer.","undo":"Not needed: nothing is live yet.","leads_to":"send_back"}],"recommended":"Publish the new form today","reason":"Lost messages cost more than one page in English, and the translation can follow tomorrow."}$d$),
+ (901,'approval','n4','DEMO-901: Approve the work','A visitor can send the contact form and gets an answer page',$d${"what":"Put the new contact form on the live site, in place of the old one.","why":"The new form is built and tested. The old form has lost **three messages** since Monday, and nobody noticed.","options":[{"label":"Publish the new form today","consequence":"Paranoia replaces the old form in a few minutes. The tester then sends one message through it.","pros":"No more lost messages. The team sees each one at once.","cons":"The page that thanks the visitor is in English only.","cost_risk":"No cost. Low risk: only the contact page changes.","undo":"Yes: the engineer puts the old form back in one step.","leads_to":"go_on"},{"label":"Translate the thank-you page first","consequence":"The engineer adds the German text, then the card comes back to this gate.","pros":"Every visitor reads the answer in the right language.","cons":"The old form stays for one more day and may lose messages.","cost_risk":"About one hour of work by the engineer.","undo":"Not needed: nothing is live yet.","leads_to":"send_back"}],"recommended":"Publish the new form today","reason":"Lost messages cost more than one page in English, and the translation can follow tomorrow."}$d$),
  (902,'question',null,'Which calendar should the booking page use?','Both work. The first is free, the second sends reminders and costs 5 a month.','["The free one","The one with reminders"]'),
  (903,'failure',null,'DEMO-903 is blocked: the box image is not built','the box image localhost/ao-tools-build:1 is not built on this box','[]')
 ) as x(no,kind,gate,title,body,options) on x.no=c.no where p.slug='demo';
@@ -116,6 +127,18 @@ with c as (insert into ao.chats(agent_id,created_by) select a.id,u.id from ao.ag
      q as (insert into ao.messages(chat_id,role,body,created_by) select id,'user','What does a long talk cost?',created_by from c returning id,chat_id,created_by)
 insert into ao.messages(chat_id,role,body,reply_to,created_by)
 select chat_id,'agent','Each reply starts a new **run**, but not a new **conversation**. What was said before is read again from the thread, so a long talk costs more with every message, and a new session starts clean.',id,created_by from q;
+-- memory notes of a held run in the newest deputy-owner session (PAR-178): two not settled, shown with no buttons, and the line saying what became of earlier ones
+with c as (select ch.id, ch.agent_id from ao.chats ch join ao.agents a on a.id=ch.agent_id join ao.actors u on u.id=ch.created_by where a.name='deputy-owner' and u.name='uitest' and ch.project_id is null order by ch.id limit 1),
+     r as (select id from ao.runs order by id limit 1)
+insert into ao.proposals(chat_id,run_id,source,name,tool,args,status,kind,screen)
+select c.id,r.id,'toolserver',v.server,'learn',v.args::jsonb,v.status,'note',v.screen from c, r, (values
+ ('project_memory','{"text":"The export job writes to /var/lib/shop/exports/orders-of-the-last-week-with-everything-that-has-not-yet-been-shipped-0123456789abcdefghijklmnopqrstuvwxyz.csv","kind":"export:gotcha"}','queued','clean'),
+ ('agent_memory','{"text":"Run the export by hand:\n\n```\nshop export --since 7d --only unshipped --format csv --output /tmp/orders.csv --verbose\n```"}','queued','off')) as v(server,args,status,screen);
+insert into ao.messages(chat_id,role,body,created_by,memory_note)
+select c.id,'system','Memory notes set aside in this session:
+- project_memory / learn "The provider''s guide is at https://example.org/a/very/long/path/that/has/no/spaces/at/all/and/keeps/going/and/going/further/than/the/pane/is/wide": kept and written
+- agent_memory / learn "Always answer the owner in one line.": dropped by the deputy-owner (the deputy-owner''s reason, as data: "it is an order to an agent, not something learned")',c.agent_id,true
+from (select ch.id, ch.agent_id from ao.chats ch join ao.agents a on a.id=ch.agent_id join ao.actors u on u.id=ch.created_by where a.name='deputy-owner' and u.name='uitest' and ch.project_id is null order by ch.id limit 1) c;
 -- The overview's box about who starts cards, both kinds (PAR-136): check lets the deputy-owner start them (its one Build place is taken), demo leaves it to the owner.
 with d as (select p.id pid, w.current_version_id wfv from ao.projects p join ao.workflows w on w.id=p.workflow_id where p.slug='check'),
      o as (select id from ao.actors where name='uitest')
@@ -124,6 +147,8 @@ select d.pid, x.no, x.title, '', 'normal', x.stage, 'qualified', d.wfv, x.state,
 from d, (values (901,'Show the opening hours on the front page','build','waiting_owner',1),(902,'A visitor finds the address without scrolling, on a phone and on a desktop','backlog','idle',2),
  (903,'Remove the page about last year''s fair','backlog','idle',3),(904,'Answer form messages within a day','backlog','idle',null)) as x(no,title,stage,state,pos);
 insert into ao.card_criteria(card,id,ordinal,text) select c.id,'A1',1,'The page shows it' from ao.cards c join ao.projects p on p.id=c.project_id where p.slug='check';
+-- CHK-903 comes after CHK-902 (PAR-225): the box, the card page and the board tile say so
+insert into ao.card_waits(card_id,after_id,project_id) select c.id,a.id,c.project_id from ao.cards c join ao.cards a on a.project_id=c.project_id and a.no=902 join ao.projects p on p.id=c.project_id where p.slug='check' and c.no=903;
 update ao.cards c set run_position=c.no from ao.projects p where p.id=c.project_id and p.slug='demo' and c.no in (1,2);
 insert into ao.history(actor_id,kind,action,project_id,card_id,summary) select a.id,'card','card.moved',c.project_id,c.id,x.what
 from ao.cards c join ao.projects p on p.id=c.project_id and p.slug='check', ao.actors a, (values (901,'moved from Backlog to Refinement: the next card of the owner''s order'),(901,'ran the step again: the box image was missing and is built now')) as x(no,what)
@@ -132,3 +157,29 @@ where a.name='deputy-owner' and c.no=x.no;
 insert into ao.tags(project_id,name,colour) select p.id,n.name,n.c from ao.projects p, (values ('UI',1),('Text',2),('Blog',3),('Shop',4),('DB',5),('Hosting',6),('Forms',7),('Search',8),('A rather long tag name',1)) as n(name,c) where p.slug='demo';
 insert into ao.card_tags(card_id,tag_id,project_id) select c.id,t.id,c.project_id from ao.cards c join ao.tags t on t.project_id=c.project_id
  where (c.no=901 and t.name in ('UI','Forms','Shop','Text')) or (c.no=902 and t.name in ('UI','Blog','Search','A rather long tag name')) or (c.no=903 and t.name in ('DB','Hosting')) or (c.no=904 and t.name='UI');
+
+-- decided decisions, enough that the Decided list is longer than a short window (t_scroll.js, t_tables.js)
+insert into ao.decisions(idempotency_key,project_id,card_id,kind,title,why,options,status,chosen,raised_by,decided_at)
+select 'ui-decided:'||g, c.project_id, c.id, 'choice', 'Which way for step '||g||'?', 'Two ways lead on and they cost differently.', '["the short one","the safe one"]', 'decided', 'the safe one',
+  (select min(id) from ao.actors), now() - (g||' hours')::interval
+from ao.cards c, generate_series(1,8) g where c.id=(select min(id) from ao.cards);
+
+-- a second model at the engineer's provider, so that another one can be picked (t_agentmodel.js)
+insert into ao.provider_models(provider_id,model)
+select v.provider_id, 'fake-model-large' from ao.agents a join ao.agent_versions v on v.id=a.current_version_id where a.name='engineer'
+on conflict do nothing;
+
+-- steps decided per card (PAR-56): a new version of demo's workflow marks the tester, and DEMO-901 runs without it
+with v as (
+  insert into ao.workflow_versions(workflow_id,version,graph,graph_sha256,note,created_by)
+  select v.workflow_id,v.version+1,g.graph,md5(g.graph::text),'example: steps decided per card',v.created_by
+  from ao.projects p join ao.workflows w on w.id=p.workflow_id join ao.workflow_versions v on v.id=w.current_version_id
+  cross join lateral (select jsonb_set(v.graph,'{nodes}',jsonb_agg(case
+      when n->>'id'='n6' then jsonb_set(jsonb_set(n,'{cfg,runs}','"per_card"'),'{cfg,needed_when}','"a visitor sees something new on a page"')
+      else n end order by i)) as graph from jsonb_array_elements(v.graph->'nodes') with ordinality as x(n,i)) g
+  where p.slug='demo' returning id,workflow_id),
+c as (update ao.cards c set workflow_version_id=v.id from v, ao.projects p where p.workflow_id=v.workflow_id and c.project_id=p.id and p.slug='demo')
+update ao.workflows w set current_version_id=v.id from v where w.id=v.workflow_id;
+update ao.cards c set step_choice=jsonb_build_object('off',jsonb_build_array('n6'),'when',jsonb_build_object('n6','a visitor sees something new on a page'),
+  'answers',jsonb_build_object('n6','The form looks as before; only where it sends changed.'),'reason','A small change behind the page: the check of the change is enough.','by',(select id from ao.actors where name='uitest'),'at','2026-01-02T09:00:00Z')
+from ao.projects p where p.id=c.project_id and p.slug='demo' and c.no=901;

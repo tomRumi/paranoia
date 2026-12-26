@@ -2,7 +2,8 @@
 # Everything an ao_ci run can do: checks and every feature suite script (ci/features/<feature>/*.sh, both tiers of ci/features.yaml). Writes /srv/ao_ci/data/last-run.json.
 # What the file says is true of ONE revision and of what ran: it is stamped with the revision the run STARTED on and is not ok if REVISION is another when the run ends (ops/sync.sh refuses to write
 # under the lock, so this is the second line of defence); an item is green only when its log says ITEM RESULT: ALL PASS (checks: CHECKS OK), not when it exits 0; an item that SKIPPED a part is not green
-# unless every skipped part names the root half that runs it (lib.sh skip_covered) and that half is one `ci/box/run.sh all` runs: last-run.json then lists it under "skipped", with what covers it.
+# unless every skipped part names the root half that runs it (lib.sh skip_covered) and that half is one `ci/box/run.sh all` runs: its result is then "not-run" (never true: this run did not run that part),
+# last-run.json lists it under "skipped" with the half, the end of the output names it, and the run stays ok.
 # It does NOT run the root halves (ci/box/M*.sh: they need sudo, the real users, OpenBao, real model keys). It says so, in the output and in
 # last-run.json under "not_run", and ops/slice-end.sh runs them (ci/box/run.sh all). A green run-all alone is not a slice-end.
 #
@@ -29,12 +30,12 @@ export RUNALL_FORM=$FORM; [ $FORM = full ] && export CI_FORM=full || export CI_F
 $SRC/ci/lock.sh --held || exec env CI_LOCK_WAIT=${CI_LOCK_WAIT:-10800} CI_MAX=${CI_MAX:-$([ $FORM = full ] && echo 5h40min || echo 2h)} CI_JOB="run-all $FORM" $SRC/ci/lock.sh $SRC/ci/run-all "$@"
 start=$(date -u +%FT%TZ); T0=$(date +%s); REV0=$(cat REVISION 2>/dev/null); R=$DATA/runall; rm -rf $R; mkdir -p $R
 rm -f $DATA/last-run.json   # a run that is stopped must not leave the last run's "ok":true to be read as its own (a stopped slice run was once taken for green)
-covered() { # item log : true when every skipped part of the item names a root half that ci/box/run.sh all runs; writes what covers it (or that nothing does) to $R/<item>.skip
+covered() { # item log : "not-run" when every skipped part of the item names a root half that ci/box/run.sh all runs; writes which half would run it (or that none does) to $R/<item>.skip
   local n=$1 log=$2 parts halves h ok=true; parts=$(sed -n 's/^ITEM RESULT: SKIPPED (\([0-9]*\) part.*/\1/p' "$log"); halves=$(sed -n 's/^SKIP COVERED BY: //p' "$log" | sort -u)
   [ "$(grep -c '^SKIP COVERED BY: ' "$log")" = "$parts" ] || ok=false
   for h in $halves; do [ -f ci/box/$h.sh ] && ! grep -qE "^ *([A-Za-z0-9.]+\|)*$h(\|[A-Za-z0-9.]+)*\) *continue" ci/box/run.sh || ok=false; done
-  if [ $ok = true ]; then echo "\"$n\":\"covered by the root half ci/box/${halves//$'\n'/.sh, ci/box/}.sh (ci/box/run.sh all, run by ops/slice-end.sh)\"" > $R/$n.skip
-  else echo "\"$n\":\"NOT RUN and not covered: a skipped part names no root half that ci/box/run.sh all runs\"" > $R/$n.skip; fi; echo $ok; }
+  if [ $ok = true ]; then echo "\"$n\":\"NOT RUN: ci/box/${halves//$'\n'/.sh, ci/box/}.sh (ci/box/run.sh all, run by ops/slice-end.sh)\"" > $R/$n.skip
+  else echo "\"$n\":\"NOT RUN and not covered: a skipped part names no root half that ci/box/run.sh all runs\"" > $R/$n.skip; fi; [ $ok = true ] && echo '"not-run"' || echo false; }
 run() { local n=$1 want=$2; shift 2; local t=$(date +%s) log="$DATA/out-$n.log" v=false   # green = the log says $want, not "exited 0" (ci/lib.sh: SKIPPED exits 0)
   export AO_ITEM_PID=$BASHPID   # this lane: what its items attach to in the stack is recorded under it (ci/services.sh others_attached), so the owner can tell another lane's item from its own
   if "$@" >"$log" 2>&1; then if grep -qx "$want" "$log"; then v=true; elif grep -q '^ITEM RESULT: SKIPPED' "$log"; then v=$(covered $n "$log"); fi; fi
@@ -42,7 +43,7 @@ run() { local n=$1 want=$2; shift 2; local t=$(date +%s) log="$DATA/out-$n.log" 
   echo "\"$n\":$v" > $R/$n.res; echo $(( $(date +%s) - t )) > $R/$n.sec; }
 ci/stack up pg >/dev/null 2>&1 || true   # the checks' tests need the Postgres; the rest of the stack comes after the checks have built bin/ (the wall stack installs bin/aclhelper)
 run checks 'CHECKS OK' ci/checks.sh
-[ "$(cat $R/checks.res)" = '"checks":true' ] && export RUNALL_CHECKED=1
+case $(cat $R/checks.res) in *false) ;; *) export RUNALL_CHECKED=1 ;; esac
 # The stack has ONE owner (ci/stack): brought up here, once, before any lane starts; every item only attaches (ci/stack need), so no lane can recreate what another lane is using. A part whose container
 # already runs on this tree's inputs is left alone (that is also what keeps its daemons out of the unit's cgroup: what starts inside it dies with the unit unless KillMode=process).
 STACKRED=""; stackup=$(ci/stack up 2>&1) || { STACKRED="the shared stack did not come up: $(echo "$stackup" | tail -n 3 | tr '\n"' '  ')"; echo "ci/run-all: RED: $STACKRED" >&2; }
@@ -70,6 +71,8 @@ skipped=(); for f in $R/*.skip; do skipped+=("$(cat $f)"); done
 changed=""; REV1=$(cat REVISION 2>/dev/null); [ "$REV1" = "$REV0" ] || { ok=false; changed="the source changed under the run: it started on ${REV0:-nothing} and REVISION now says ${REV1:-nothing}; the results are not a verdict on either revision"; echo "ci/run-all: RED: $changed" >&2; }
 printf '{"started":"%s","finished":"%s","seconds":%d,"form":"%s","revision":"%s","ok":%s,"changed":"%s","leak":"%s","results":{%s},"skipped":{%s},"seconds_by_item":{%s},"not_run":{%s}}\n' "$start" "$(date -u +%FT%TZ)" $(( $(date +%s) - T0 )) $FORM "$REV0" $ok "$changed" "$leak" "$(IFS=,; echo "${results[*]}")" "$(IFS=,; echo "${skipped[*]}")" "$(IFS=,; echo "${times[*]}")" "$(IFS=,; echo "${notrun[*]}")" > $DATA/last-run.json
 cat $DATA/last-run.json
+parts=$(grep -l '"not-run"$' $R/*.res | sed 's#.*/##; s#\.res$##' | tr '\n' ' ')
+[ -z "$parts" ] || echo "NOT RUN in part (see skipped): $parts" >&2
 echo "NOT RUN BY run-all (see not_run): ${#notrun[@]} root halves; run ops/slice-end.sh for the complete picture" >&2
 ci/cleanup.sh   # still under the CI lock: old work and soak trees and dangling images go (ci/cleanup.sh)
 [ $ok = true ]

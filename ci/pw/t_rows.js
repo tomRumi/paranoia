@@ -1,8 +1,8 @@
 // PAR-109: a row that opens one page is the link (data-go); any other row keeps its own links and does not light up. Saves nothing.
 // Needs BASE, LOGIN, PASSWORD, BROWSER and the example data of ci/ui/example.sql: testdb ci/ui/run.sh test t_rows.js
-const L=require('./lib.js');const B=L.B;
+const L=require('./lib.js');const B=L.B;const {faded,WAIT}=require('./readable.js');
 const bg=r=>r.evaluate(e=>[e,...e.children].map(x=>getComputedStyle(x).backgroundColor+getComputedStyle(x).boxShadow).join());
-async function lights(p,row){await p.mouse.move(0,0);await L.sleep(250);const a=await bg(row);await row.hover({position:{x:4,y:4}});await L.sleep(250);return a!==await bg(row)}
+async function lights(p,row){const still=()=>p.evaluate(faded,WAIT);await p.mouse.move(0,0);await still();const a=await bg(row);await row.hover({position:{x:4,y:4}});await still();return a!==await bg(row)}
 (async()=>{const b=await L.launch();
  for(const [width,height] of [[1440,900],[390,844]]){
   const ctx=await b.newContext({viewport:{width,height}});const p=await ctx.newPage();const at=width+' px: ';

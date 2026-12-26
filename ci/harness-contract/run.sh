@@ -92,8 +92,8 @@ grun u '{"sleep":0}' "$gate_ready"
 kinds=$(grep '"name":"attach_evidence"' $T/u/calls | sed 's/.*"kind":"\([a-z_]*\)".*/\1/' | sort | tr '\n' ' ')
 [ $RC = 0 ] && [ "$kinds" = "diff report screenshot " ] && pass "gate section: the fake attaches each required kind the gate names (report, screenshot, diff; the two own checks are a read and a command, not files), by the factory tool" || fail "gate section: attach calls ($RC): $kinds"
 f=$(ls $T/u/outbox/evidence/*.png 2>/dev/null | head -n 1); [ -n "$f" ] && [ "$(head -c 4 "$f" | tail -c 3)" = PNG ] && pass "the screenshot is a real PNG file under /outbox/evidence" || fail "the screenshot is not a PNG file"
+grep -q '^/mcp/factory .*"name":"run_check"' $T/u/calls && pass "the reviewer's command is one run_check call of the factory server" || fail "no run_check call"
 grep -q '^/mcp/target .*"name":"list_items"' $T/u/calls && ! grep -q 'update_item\|^/mcp/project_memory' $T/u/calls && pass "the reviewer's read is one read-class tool call on a server other than the notes server" || fail "the read call: $(cut -c1-120 $T/u/calls | tr '\n' '|')"
-grep -q 'result ok' $T/u/outbox/events.jsonl && pass "the own check is a command that ended ok, logged as the real harnesses log it" || fail "no command line in events.jsonl"
 grun v '{"sleep":0,"tool":"attach_evidence","tool_title":"scripted"}' "$gate_ready"
 [ $RC = 0 ] && [ "$(attached v)" = 1 ] && grep -q '"title":"scripted"' $T/v/calls && pass "a scripted tool wins: one evidence item, the scripted one, and nothing of the gate section" || fail "scripted tool: $(attached v) attach calls ($RC)"
 # a work step that is asked for a diff changes code the way a real agent does: it writes a file in /work (the card's clone, branch checked out) and commits it, which is what the product takes back into the

@@ -12,6 +12,8 @@
 #   run_streamed ...   an agent process whose stdout is kept raw and translated into events.jsonl WHILE it runs
 #   supervise ...      waits for it; stops it at the turn cap only when the role sets one (max_turns; none by default, 13 Nov)
 #   exit_class TEXT    the one table from an error text to an exit code (design 8.2)
+#   answer_text        stdin: the main conversation's blocks in order; stdout: the answer of the turn file, every text of them
+#   limits_watch       /outbox/limits.json when this shell ends: what the container's own counters say (PAR-231)
 #   skill_dirs         the skills the launcher mounted, one /skills/<name> per line (each a folder with a SKILL.md)
 #   received_write SOURCE SKILLS TOOLS [REPO]   /outbox/received.json (design v3 M4 §6.3), names only: the skills and tools as the harness says (JSON arrays), plus the files under /run/secrets
 #                      and which credential variables are set (SECRET_NAMES: the known ones and the launcher's FACTORY_SECRET_ENV)
@@ -86,6 +88,17 @@ redact_run_files() {
   local f
   find /outbox /state/home/.claude/projects /state/pi/sessions -type f -size -64M \( -name '*.jsonl' -o -name '*.json' -o -name '*.txt' -o -name '*.md' \) 2>/dev/null | while IFS= read -r f; do redact_stored "$f"; done
 }
+
+# --- the container's own limits (PAR-231). Written from an EXIT trap with shell builtins only: at the process limit no new process can be made, not even cat. FACTORY_CGROUP_DIR and
+# FACTORY_LIMITS_FILE move the two ends for the test. The app reads the numbers; a file that is missing means "not known".
+CGROUP_DIR="${FACTORY_CGROUP_DIR:-/sys/fs/cgroup}"; LIMITS_FILE="${FACTORY_LIMITS_FILE:-/outbox/limits.json}"
+limits_write() {
+  local k v max=null oom=null kill=null
+  { while read -r k v; do [ "$k" = max ] && max="$v"; done < "$CGROUP_DIR/pids.events"; } 2>/dev/null
+  { while read -r k v; do case "$k" in oom) oom="$v";; oom_kill) kill="$v";; esac; done < "$CGROUP_DIR/memory.events"; } 2>/dev/null
+  printf '{"pids_max":%s,"oom":%s,"oom_kill":%s}\n' "$max" "$oom" "$kill" > "$LIMITS_FILE" 2>/dev/null
+}
+limits_watch() { rm -f "$LIMITS_FILE"; trap limits_write EXIT; }
 
 # --- the broker's socket, as a loopback port (design 8.1 cmd/sockfwd)
 SOCK=/run/factory/broker.sock
@@ -214,6 +227,24 @@ limit_json() {
 }
 # a final statement for a run that cannot produce one (the last events, never nothing)
 last_statement() { jq -rs '[.[]|select(.kind=="llm" and (.text//"")!="")]|last|.text // empty' /outbox/events.jsonl 2>/dev/null; }
+
+# --- the answer (PAR-189). An agent that writes, uses a tool and writes again has said all of it, and the program's own "result" is only the last part.
+# answer_text : stdin is a JSON array of the main conversation's blocks in order, {t:"text",text} and {t:"tool"}; stdout is every text, a blank line between. A remark (one short line of plain
+# words said before a tool call) is a Markdown quote, which the thread draws muted. An answer that ends on a tool call says so. Over the reader's limit (pkg/chat replyMax, 256 KB) the
+# oldest parts go, and a line says so. Nothing when there is no text.
+answer_text() {
+  jq -r 'def trim: sub("^\\s+";"") | sub("\\s+$";"");
+    def size: map(utf8bytelength + 2) | add;
+    def remark: length<=200 and (test("\n|^(#|[-*+] |[0-9]+[.)] |[|]|>|```)") | not);
+    [.[] | if .t=="text" then .text |= trim else . end | select(.t=="tool" or .text!="")] as $b
+    | [range(0; $b|length) as $i | $b[$i] | select(.t=="text") | .text as $s
+       | if $b[$i+1].t=="tool" and ($s|remark) then "> " + $s else $s end] as $p
+    | select($p|length>0)
+    | ($p | until(length==1 or size<=250000; .[1:])) as $k
+    | (if ($k|length) < ($p|length) then ["(Earlier parts of this answer were left out: it was too long.)"] else [] end) + $k
+      + (if $b[-1].t=="tool" and all($b[] | select(.t=="text") | .text; remark) then ["(The agent ended this turn without a final answer.)"] else [] end)
+    | join("\n\n")' 2>/dev/null
+}
 
 # --- what the run received (design v3 M4 §6.3, part of the harness contract): names only, never a value. Written after the agent program has ended, so it says what the harness saw.
 skill_dirs() { local d; for d in /skills/*/; do [ -f "${d}SKILL.md" ] && echo "${d%/}"; done; return 0; }

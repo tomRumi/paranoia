@@ -9,5 +9,8 @@ Type=oneshot
 Environment=AO_FORGEJO_URL=http://127.0.0.1:3030 AO_SRC_REPO=@SRC_REPO@ HMS_SRC_REPO=@HMS_SRC_REPO@
 ExecStart=/bin/bash -c 'r=$$(head -c 40 /var/lib/paranoia/deployed.ao_app) && [[ $$r =~ ^[0-9a-f]{40}$$ ]] || { echo "no deployed commit recorded in /var/lib/paranoia/deployed.ao_app"; exit 1; }; exec bash /usr/local/lib/paranoia/$$r/ops/autodeploy.sh'
 TimeoutStartSec=3h
+# an update that was killed with the unit: the previous version is put back right away (ops/settle.sh; without a mark it does nothing)
+ExecStopPost=-/bin/bash -c '[ ! -f /usr/local/lib/paranoia-live/app/settle.sh ] || exec bash /usr/local/lib/paranoia-live/app/settle.sh full'
+TimeoutStopSec=20min
 Nice=10
 IOSchedulingClass=idle

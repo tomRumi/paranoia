@@ -124,7 +124,7 @@ func (h *H) engineTile(ctx context.Context, now string) Tile {
 
 func (h *H) cardsTile(ctx context.Context, now string) Tile {
 	t := Tile{Key: "cards", Icon: "layers", Label: "Cards per stage", Source: "ao.cards, not done", At: now, Href: "/board"}
-	rows, err := h.DB.Query(ctx, `SELECT stage_key, count(*), count(*) FILTER (WHERE state='blocked') FROM ao.cards WHERE state<>'done' GROUP BY stage_key ORDER BY count(*) DESC`)
+	rows, err := h.DB.Query(ctx, `SELECT stage_key, count(*), count(*) FILTER (WHERE state='blocked') FROM ao.cards WHERE state<>'done' AND backlog_list<>'closed' GROUP BY stage_key ORDER BY count(*) DESC`)
 	if err != nil {
 		return unread(t, err)
 	}

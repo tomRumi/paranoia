@@ -30,6 +30,7 @@ type card struct {
 	Connector *string
 	GateSeq   int    // how many times the card entered a gate node (migration 0004): part of every outside key of a gate
 	BlockedIn string // the stage a blocked card was blocked in ("" when it is not blocked)
+	Choice    []byte // ao.cards.step_choice: the steps of its workflow this card leaves out
 	ask       *call  // set by a transition that needs an outside call (see call)
 	cmd, role string // set while a command acts on the card: every history row it writes names the command and the role (the checker pairs them)
 	blockTag  string // set while the block row is written
@@ -57,10 +58,10 @@ func (e *eng) loadCard(tx Tx, id int64) *card {
 	var rounds []byte
 	tx.Q1(`SELECT c.id, c.uid::text, c.no, c.project_id, c.title, c.stage_key, coalesce(c.workflow_version_id,0), c.placement_seq,
 		coalesce(c.engine_node,''), c.state, c.attempts, c.wip_held, c.rounds,
-		p.prefix, p.slug, p.max_agents, coalesce(p.review_rounds,0), p.active, p.connector, c.gate_seq, coalesce(c.blocked_from_stage,'')
+		p.prefix, p.slug, p.max_agents, coalesce(p.review_rounds,0), p.active, p.connector, c.gate_seq, coalesce(c.blocked_from_stage,''), c.step_choice
 		FROM ao.cards c JOIN ao.projects p ON p.id = c.project_id WHERE c.id=$1`, []any{id},
 		&c.ID, &c.UID, &c.No, &c.Project, &c.Title, &c.Stage, &c.WFV, &c.Placement, &c.Node, &c.State, &c.Attempts, &c.WipHeld, &rounds,
-		&c.Prefix, &c.Slug, &c.MaxAgents, &c.RoundsMax, &c.Active, &c.Connector, &c.GateSeq, &c.BlockedIn)
+		&c.Prefix, &c.Slug, &c.MaxAgents, &c.RoundsMax, &c.Active, &c.Connector, &c.GateSeq, &c.BlockedIn, &c.Choice)
 	c.Rounds = map[string]int{}
 	if len(rounds) > 0 {
 		if err := json.Unmarshal(rounds, &c.Rounds); err != nil {

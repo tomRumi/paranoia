@@ -107,7 +107,10 @@ type CardsAPI interface {
 	BacklogProject(ctx context.Context, key string) (string, error)
 	EditBacklog(ctx context.Context, key string, title, body *string, tags *[]string, by contract.ActorID) error
 	SetPriorityBacklog(ctx context.Context, key, prio string, by contract.ActorID) error
+	SetSteps(ctx context.Context, key string, off []string, answers map[string]string, reason string, by contract.ActorID) error
 	SetList(ctx context.Context, key, list string, by contract.ActorID, role string) error
+	Close(ctx context.Context, key, why, into, note string, by contract.ActorID, role string) error
+	Reopen(ctx context.Context, key string, by contract.ActorID, role string) (string, error)
 	AddBacklogCriteria(ctx context.Context, key string, texts []string, by contract.ActorID) ([]string, error)
 	EditBacklogCriterion(ctx context.Context, key, id, text string, by contract.ActorID) error
 	DeleteBacklogCriterion(ctx context.Context, key, id string, by contract.ActorID) error
@@ -126,6 +129,8 @@ type MovesAPI interface {
 // OrdersAPI is the order of a project's cards, in which the deputy-owner starts them (pkg/deputy/runs).
 type OrdersAPI interface {
 	SaveOrderOf(ctx context.Context, project string, keys []string, by contract.ActorID) error
+	// SetWaitOf makes a card come after another one, or takes that away (PAR-225).
+	SetWaitOf(ctx context.Context, project, card, after string, remove bool, by contract.ActorID) error
 }
 
 // NewProject is the New project dialog's input.

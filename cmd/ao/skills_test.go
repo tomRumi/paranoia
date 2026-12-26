@@ -209,7 +209,7 @@ func TestSkillsSeedSetsTheListsOnlyWhereTheyAreEmpty(t *testing.T) {
 }
 
 // A deploy runs `ao seed` and `ao skills seed` over a box that already has them. On a seeded box they write no config: no new version of any kind, and the export (what
-// vps_config commits) is the same, byte for byte. Red before: the architect, whose role lists no skill, got a new, identical version at every deploy.
+// owner-config commits) is the same, byte for byte. Red before: the architect, whose role lists no skill, got a new, identical version at every deploy.
 func TestDeploySeedsWriteNoConfigOnASeededBox(t *testing.T) {
 	ctx := context.Background()
 	dsn := dbtest.New(t)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"agent_orchestrator/pkg/graph"
+	"agent_orchestrator/pkg/runlimit"
 )
 
 func cardPanelHTML(t *testing.T, vm cardPage) string {
@@ -139,5 +140,21 @@ func TestALongBlockReasonIsFoldedUnderItsStart(t *testing.T) {
 	head, rest, folded := strings.Cut(s, `<details class="long-text">`)
 	if !folded || strings.Contains(head, "END-reason") || !strings.Contains(rest, "END-reason") {
 		t.Errorf("a long reason is not folded with the whole text behind it:\n%.600s", s)
+	}
+}
+
+// PAR-231: a blocked card and the history row of a retried run say the limit and the last started call.
+func TestTheCardSaysTheLimitOfItsRun(t *testing.T) {
+	w := &W{}
+	w.tpl = template.Must(template.New("").Funcs(funcs()).ParseFS(tplFS, "templates/*.html"))
+	h := &runlimit.Hit{Memory: true, MemoryMax: "3g", LastCall: "Bash {<x>}"}
+	s := string(w.render("card_page", &cardPage{Key: "JR-1", BlockedText: "harness crash (exit 13)", blockLimit: blockLimit{Limit: h, LimitHref: runlimit.Href("jr1")}, Env: &envVM{Name: "e"}, Activity: []actVM{{ID: 9, Who: "system", Text: "retried", rowLimit: rowLimit{Limit: h}}}}))
+	for _, want := range []string{`id="blocked-limit"`, `href="/projects/jr1/container#env-limits"`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+	if n := strings.Count(s, "memory limit of 3 GB. Last tool call that had started: <code class=\"text-break\">Bash {&lt;x&gt;}</code>"); n != 2 {
+		t.Errorf("said %d times, want banner and history row:\n%s", n, s)
 	}
 }

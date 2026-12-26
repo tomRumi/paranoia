@@ -32,6 +32,7 @@ prints `fired / observed` per fault. A fault with no observed effect is visible 
 | H-lie | result.json says pass, exit 1 | exit 1 is not in the table: Blocked INFRA; never success | marker + run failed |
 | H-partial | writes half a result then SIGKILLs itself | exit 137, retried within node.retries | marker + exit 137 |
 | H-oom | allocates past the memory limit | 137 + OOMKilled: Blocked INFRA naming the limit | podman inspect OOMKilled=true |
+| H-limit | starts processes without end, or one of its processes is killed at the memory limit, and ends badly | retried or Blocked as its exit code says; the run keeps which limit and the last started call | ci/prod/t_exit.sh, pkg/engine/limit_test.go |
 | H-exit-N | exit 2, 10, 11, 12, 13, 15, 124, 143, 99 | each as in the table | exit code in the run row |
 | H-ask | the run asks the owner a question (the Inbox row the broker's ask_owner writes; the soak has no broker, so the launcher writes it) and ends its turn: exit 0, no result (ctl/ask-pct, 8%) | the card PARKS (waiting_owner, the run is `parked`, its slot is free) and waits for the owner; never a failure, never a nudge | marker + the run ended |
 | U-answer (the owner) | the load answers an open question after a think time (5-30 s) through the Inbox, now and then twice | the card resumes the agent's session with the answer as the message; the second click is the same answer, once | the answer was accepted |

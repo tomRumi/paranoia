@@ -50,10 +50,11 @@ type eng struct {
 	last    atomic.Int64 // unix nano of the last loop turn
 	lastErr atomic.Value
 
-	gmu    sync.Mutex
-	graphs map[int64]*graph.Graph
-	smu    sync.Mutex // one sweep of everything at a time, cmu one sweep of a card (sweep.go)
-	cmu    sync.Mutex
+	gmu     sync.Mutex
+	graphs  map[int64]*graph.Graph
+	reduced graph.Reduced
+	smu     sync.Mutex // one sweep of everything at a time, cmu one sweep of a card (sweep.go)
+	cmu     sync.Mutex
 
 	bg sync.WaitGroup // after-commit work in flight (stopping and removing containers)
 }
@@ -165,14 +166,23 @@ const retryBackoff = 2 * time.Second
 
 func pauseFor(attempt int) time.Duration { return time.Duration(attempt) * retryBackoff }
 
-// leaseFor is how long a claim holds a card: it outlasts the longest bounded step (TxTimeout is the bound of a transition and of an outside call to podman; a connector call has the bound of its project's limit, and tick moves the lease out to cover it as soon as the transition asks for one; the answer to a
-// call has a bound of its own) plus the pause for this attempt. Derived, so no second number can drift from the bound: a lease shorter than the step lets a second claim burn the
+// leaseFor is how long a claim holds a card while its transition runs: the bound of a transition plus the pause for this attempt. A transition that asks for an outside call gets a new hold
+// when it commits (tick), which covers the call and its answer. Derived, so no second number can drift from the bound: a lease shorter than the step lets a second claim burn the
 // attempts of a start that is still within its bound and Block a healthy card.
 func (e *eng) leaseFor(attempt int) time.Duration {
 	if naive.On("lease") { // A10: the lease is only the pause, shorter than the step it guards (the old 2 s x attempt)
 		return pauseFor(attempt)
 	}
 	return e.cfg.TxTimeout + pauseFor(attempt)
+}
+
+// callHold is how long a claim holds a card from the commit that asks for an outside call. The claim's own hold began with the transaction, and the step so far may have used most of
+// its bound: the new one covers what runs after the commit (the wakes), the call, its answer and the pause, so no second claim sends a call that is still running.
+func (e *eng) callHold(bound time.Duration, wakes, attempt int) time.Duration {
+	if naive.On("lease") {
+		return pauseFor(attempt)
+	}
+	return max(bound, e.cfg.TxTimeout) + e.cfg.TxTimeout*time.Duration(1+wakes) + pauseFor(attempt)
 }
 
 func (e *eng) janitorLoop(ctx context.Context) {
@@ -371,20 +381,17 @@ func (e *eng) tick(ctx context.Context, cl *claimed) error {
 		e.hook(pctx, x, "before_commit", c)
 		if ask = c.ask; ask == nil {
 			e.release(x, cl.ID)
-		} else if ask.bound > e.cfg.TxTimeout {
-			// a connector call outlasts the claim's lease (leaseFor covers a transition): the lease now covers the call, its answer and the pause, so no second claim re-asks an outside
-			// call that is still running. Under the same fence; the new value is this claim's identity from here on (cl), and a rollback leaves the old one.
-			return x.QueryRow(x.ctx, `UPDATE ao.cards SET claimed_until = now() + $2::interval WHERE id=$1 RETURNING claimed_until`, cl.ID, secs(ask.bound+e.cfg.TxTimeout+pauseFor(cl.Attempts))).Scan(&lease)
+			return nil
 		}
-		return nil
+		// Under the same fence; the new value is this claim's identity from here on (cl), and a rollback leaves the old one.
+		hold := e.callHold(ask.bound, len(x.post.wakes), cl.Attempts)
+		return x.QueryRow(x.ctx, `UPDATE ao.cards SET claimed_until = clock_timestamp() + $2::interval WHERE id=$1 RETURNING claimed_until`, cl.ID, secs(hold)).Scan(&lease)
 	})
 	cancel()
 	if err != nil || !ran || ask == nil {
 		return err
 	}
-	if lease != nil {
-		cl.Lease = lease
-	}
+	cl.Lease = lease
 	if ask.done != nil {
 		defer guard(func() error { ask.done(); return nil }) // the cleanup after the answer is a dependency's call too: a panic in it is one failed attempt (G2), not the end of the process
 	}
@@ -550,6 +557,19 @@ func (e *eng) Health(ctx context.Context) contract.Health {
 
 // notify nudges the loops of every engine process.
 func notify(tx Tx) { tx.X(`SELECT pg_notify('ao','')`) }
+
+// cardGraph is the workflow the card runs: its pinned version without the steps its choice leaves out.
+func (e *eng) cardGraph(ctx context.Context, tx Tx, c *card) *graph.Graph {
+	return e.reducedFor(ctx, tx, c.WFV, c.Choice)
+}
+
+func (e *eng) reducedFor(ctx context.Context, tx Tx, version int64, choice []byte) *graph.Graph {
+	g, err := e.reduced.For(version, e.graphFor(ctx, tx, version), choice)
+	if err != nil {
+		panic(err)
+	}
+	return g
+}
 
 func (e *eng) graphFor(ctx context.Context, tx Tx, id int64) *graph.Graph {
 	e.gmu.Lock()

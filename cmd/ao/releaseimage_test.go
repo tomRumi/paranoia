@@ -113,7 +113,7 @@ func TestTheDeputyEnvironmentFollowsTheReleasesImage(t *testing.T) {
 		if _, after, _ := d.now(); after == before {
 			t.Fatalf("the release's %s was not followed", next)
 		}
-		d.save("tom", "", "", "2g")
+		d.save("ana", "", "", "2g")
 	}
 }
 
@@ -126,7 +126,7 @@ func TestAPutOffImageIsRepairedAndAChosenOneStays(t *testing.T) {
 	if ref, _, _ := d.now(); ref != "localhost/ao-tools-review" {
 		t.Fatalf("the broken install was not repaired: %s", ref)
 	}
-	for _, c := range []struct{ actor, note string }{{"tom", ""}, {"system", "ao env-image"}, {"config-import", "config import"}} {
+	for _, c := range []struct{ actor, note string }{{"ana", ""}, {"system", "ao env-image"}, {"config-import", "config import"}} {
 		d.save(c.actor, c.note, "docker.io/library/mine-"+c.actor, "")
 		ref, dig, ver := d.now()
 		record(t, release)

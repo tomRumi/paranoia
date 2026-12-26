@@ -546,7 +546,7 @@ func TestAnExportWithARetiredEvidenceKindIsRestoredAsItIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the export of a box with a version saved before the kind was retired is refused: %v", err)
 	}
-	if !strings.Contains(out, "retired since") || !strings.Contains(out, "demo") {
+	if !strings.Contains(out, "is retired") || !strings.Contains(out, "demo") {
 		t.Errorf("the import does not say it kept a retired kind: %s", out)
 	}
 	if _, err := seed.Apply(ctx, fresh, "../../seed", seed.Options{ProjectsDir: "../../ci/fixtures/projects", HarnessDir: t.TempDir(), ContractOK: true}); err != nil {

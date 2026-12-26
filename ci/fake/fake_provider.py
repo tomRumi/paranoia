@@ -81,6 +81,9 @@ def sc_basic(s, b, r):
            lambda: [mk(b, "echo", text="ping-from-model")], lambda: [mk(b, "ask", to="itsec", question="May I open port 8080 for the preview?")]]
     if s < len(seq): return ("tools", seq[s]())
     return ("text", "FINAL basic: last result=" + (r[0][:120] if r else "none"))
+def sc_parts(s, b, r):   # text, a tool call, text: an answer written in two parts (the turn file holds both)
+    if s == 0: return ("say", ("FIRST-PART of the answer:\n\n- one\n- two", [mk(b, "shell", cmd="echo between")]))
+    return ("text", "LAST-PART of the answer.")
 def sc_env(s, b, r):
     seq = [lambda: [mk(b, "shell", cmd="env | cut -d= -f1 | sort | tr '\\n' ' '; echo; echo PPID-ENV-NAMES:; tr '\\0' '\\n' < /proc/$PPID/environ 2>&1 | cut -d= -f1 | sort | tr '\\n' ' '; echo; echo PID1-ENV-NAMES:; tr '\\0' '\\n' < /proc/1/environ 2>&1 | cut -d= -f1 | sort | tr '\\n' ' '")],
            lambda: [mk(b, "shell", cmd="echo CANARY-HOLDERS:; grep -l -a FAKEKEY-CANARY /proc/[0-9]*/environ 2>/dev/null | tr '\\n' ' '; echo; echo SECRETS-DIR:; ls -la /run/secrets 2>&1 | head; echo FDS:; ls -l /proc/$PPID/fd 2>&1 | wc -l; echo PS:; for p in /proc/[0-9]*; do echo $(basename $p) $(tr '\\0' ' ' < $p/cmdline 2>/dev/null | cut -c1-80); done")]]
@@ -144,15 +147,11 @@ def sc_site(s, b, r):   # arg = JSON list of {"name": tool-name-suffix, "args": 
     return ("text", "FINAL site: " + " || ".join(x[:200] for x in r[:2]) if r else "FINAL site: none")
 def sc_submit(s, b, r):   # what a real agent does at the end: work, then say how it ended through the factory tool
     if s == 0: return ("tools", [mk(b, "shell", cmd="echo working > /work/note.txt; echo did-the-work; " + ACRIT_CMD)])
-    if s == 1:   # arg "fail": the verdict is fail, for a Live check that finds the change broken (M6.2's browser suite)
-        v = "fail" if S["arg"] == "fail" else "pass"
-        return ("tools", [mk(b, "submit_result", decision=decision(), verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
-    # the product reads the run's own log about once a second: a refusal that says no command ended ok is met by waiting, as a competent agent does, then saying the same result again
-    seen = " ".join(r or [])   # r is the answers to the step before this one
-    if s == 2 and "no command that ended ok" in seen: return ("tools", [mk(b, "shell", cmd="sleep 4; echo did-the-work-again")])
-    if s == 3:
-        v = "fail" if S["arg"] == "fail" else "pass"
-        return ("tools", [mk(b, "submit_result", decision=decision(), verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
+    v = "fail" if S["arg"] == "fail" else "pass"   # arg "fail": for a Live check that finds the change broken (M6.2's browser suite)
+    if resolve(b, "run_check") and v == "pass":   # a run that has run_check uses it before saying pass, as a competent agent does
+        if s == 1: return ("tools", [mk(b, "run_check", command="echo checked")])
+        s -= 1
+    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
     return ("text", "FINAL submit: done")
 def sc_askowner(s, b, r):
     if s == 0: return ("tools", [mk(b, "ask_owner", question="Which colour?", why="the page needs one", options=[opt("red", "the page is red"), opt("blue", "the page is blue")], recommended="red", reason="it matches")])
@@ -199,7 +198,7 @@ def sc_visitor(s, b, r):   # a Live check that looks as a visitor: arg = "<site 
         out = " ".join(r) if r else ""
         return ("tools", [mk(b, "submit_result", decision=decision(), verdict="pass", summary="visitor look at " + url + " at 375 px and 1440 px: page answered 200 with the marker; screenshots attached", ruled_out=["the page did not load", "the marker was missing"], criteria=crit(b))])
     return ("text", "FINAL visitor: done")
-SC = {"visitor": sc_visitor, "livecheck": sc_livecheck, "leakenv": sc_leakenv, "leakloop": sc_leakloop, "submit": sc_submit, "askowner": sc_askowner, "answered": sc_answered, "writeattempt": sc_writeattempt, "site": sc_site, "memory": sc_memory, "browser": sc_browser, "mcp": sc_mcp, "oneshell": sc_oneshell, "hello": sc_hello, "basic": sc_basic, "env": sc_env, "image": sc_image, "big": sc_big, "turns": sc_turns, "slowtool": sc_slowtool, "compact": sc_compact}
+SC = {"parts": sc_parts, "visitor": sc_visitor, "livecheck": sc_livecheck, "leakenv": sc_leakenv, "leakloop": sc_leakloop, "submit": sc_submit, "askowner": sc_askowner, "answered": sc_answered, "writeattempt": sc_writeattempt, "site": sc_site, "memory": sc_memory, "browser": sc_browser, "mcp": sc_mcp, "oneshell": sc_oneshell, "hello": sc_hello, "basic": sc_basic, "env": sc_env, "image": sc_image, "big": sc_big, "turns": sc_turns, "slowtool": sc_slowtool, "compact": sc_compact}
 def is_summary(body):
     lm = json.dumps((body.get("messages") or [{}])[-1])
     if "summarize the conversation above" in lm or "Update the existing checkpoint" in lm or "required summary template" in lm or "detailed summary of the conversation" in lm: return True   # OpenCode sends the summary request WITH tools (cache reuse)
@@ -299,7 +298,7 @@ class H(BaseHTTPRequestHandler):
             if adv:
                 with L: S["step"] += 1
         self.rec(path, body, len(raw), note)
-        calls = val if kind == "tools" else []; text = val if kind == "text" else None
+        calls = val if kind == "tools" else val[1] if kind == "say" else []; text = val if kind == "text" else val[0] if kind == "say" else None
         tin = len(raw) // 4; tout = 20 if text else 30 * len(calls)
         if body.get("stream"):
             (self.stream_oa if fmt == "openai" else self.stream_an)(body, calls, text, tin, tout)

@@ -4,15 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 
 	"agent_orchestrator/pkg/domain/environment"
 )
 
 // Catalog is what names in a graph are checked against. A nil set skips that check (the designer shows the names it knows).
 type Catalog struct {
-	Agents  map[string]bool // agent names and move roles
-	Servers map[string]bool // MCP server slots
+	Agents    map[string]bool // agent names and move roles
+	Servers   map[string]bool // MCP server slots
+	shapeOnly bool            // a graph with steps left out: the per-card marks are not asked again
 }
 
 var evidenceKinds = map[string]bool{"screenshot": true, "diff": true, "report": true, "link": true,
@@ -132,22 +132,6 @@ func Check(g *Graph, cat Catalog) []Finding {
 		}
 		switch n.Type {
 		case Agent:
-			for _, e := range g.Out(n.ID) { // the words of a verdict condition after an agent are what the run is told and held to (VerdictsAfter): each must be one a run can submit
-				x := g.Node(e.To)
-				if x == nil || x.Type != Condition || x.Cfg.On != "verdict" {
-					continue
-				}
-				for _, v := range x.Cfg.Values {
-					switch {
-					case v == "":
-						bad(Finding{Node: x.ID}, "%s: a verdict word is empty, so no run can submit it", x.ID)
-					case v != strings.TrimSpace(v):
-						bad(Finding{Node: x.ID}, "%s: the verdict word %q has spaces around it, so no run would submit it exactly", x.ID, v)
-					case v == CouldNotFinish:
-						bad(Finding{Node: x.ID}, "%s: %s is reserved: the engine ends the run on it before any condition reads the verdict", x.ID, v)
-					}
-				}
-			}
 			if !in(cat.Agents, c.Agent) {
 				bad(Finding{Node: n.ID}, "%s: agent %q does not exist", n.ID, c.Agent)
 			}
@@ -360,8 +344,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 		state[i] = 2
 	}
 	dfs(g.Trigger().ID)
-	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Text < errs[j].Text })
-	return errs
+	return withPerCard(g, cat, withProducerRules(g, errs))
 }
 
 // checkAgentCfg checks what an agent step's own settings must say.

@@ -2,5 +2,5 @@
 
 The gate that judges this step refuses the card without the evidence below. Put each on the card with attach_evidence (a file you wrote under /outbox/evidence/) or do it with your tools, as each line says. The word in brackets ends each line and names its kind of task.
 - reviewer_check "Reviewer read the target system": your own look, in this run: call a read tool of an MCP server other than project_memory (the notes server does not count) [read-other:project_memory]
-- reviewer_check "Reviewer ran the checks itself": your own check, in this run: run a command with your tools (or attach a file you made); reading another agent's report does not count [own-check]
+- reviewer_check "Reviewer ran the checks itself": your own check, in this run: call the factory tool run_check with a command that looks at the change (its diff, its tests) and ends with exit code 0; a command in your own shell is not recorded as the look, and an attached file is not one; reading another agent's report does not count [own-check]
 

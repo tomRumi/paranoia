@@ -19,14 +19,13 @@ type state struct {
 	rows    map[string][]byte
 	by      map[string]int64
 	topics  map[int64]string
-	code    []string
 	keyed   []string
 	history []integrations.HistoryEntry
 }
 
 func (s state) clone() state {
 	s.rows, s.by, s.topics = maps.Clone(s.rows), maps.Clone(s.by), maps.Clone(s.topics)
-	s.code, s.keyed = slices.Clone(s.code), slices.Clone(s.keyed)
+	s.keyed = slices.Clone(s.keyed)
 	s.history = slices.Clone(s.history)
 	return s
 }
@@ -47,14 +46,6 @@ func (s *Store) Set(name, raw string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.st.rows[name] = []byte(raw)
-}
-
-// AddCodeProject adds a project that holds a repository.
-func (s *Store) AddCodeProject(slug string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.st.code = append(s.st.code, slug)
-	slices.Sort(s.st.code)
 }
 
 // AddUser adds a user with a topic.
@@ -119,13 +110,9 @@ type view struct {
 
 func (v *view) Settings() settings.Repo          { return (*rows)(v) }
 func (v *view) Users() settings.UserRepo         { return (*users)(v) }
-func (v *view) Projects() settings.ProjectRepo   { return (*projects)(v) }
 func (v *view) Providers() settings.ProviderRepo { return (*providers)(v) }
 
-type projects view
-
-func (p *projects) WithRepo(context.Context) ([]string, error) { return slices.Clone(p.st.code), nil }
-func (v *view) History() integrations.HistoryRepo              { return (*hist)(v) }
+func (v *view) History() integrations.HistoryRepo { return (*hist)(v) }
 
 type rows view
 

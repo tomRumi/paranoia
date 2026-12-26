@@ -14,6 +14,8 @@ skip pkg/broker TestTheGatewayReachesTheRealTargetMCP external: the real target 
 skip pkg/connector TestLiveForgejo external: a live Forgejo, a repository and a token (AO_TEST_FORGEJO_*, FORGEJO_TOKEN) plus the git image
 skip pkg/gitsync TestABundleThatFailsIsNotNothingCommitted box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
 skip pkg/gitsync TestAConflictBlocksAndNamesTheFiles box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
+skip pkg/gitsync TestACardlessRunSeesTheProjectAtTheRevisionItIsGivenAndNothingIsTakenBack box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
+skip pkg/gitsync TestASnapshotGoesToTheCodeHostOnlyWhenTheRevisionIsNotHeld box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
 skip pkg/gitsync TestAFailedCloneIsAnErrorNotAnEmptyRepository box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
 skip pkg/gitsync TestAHostileDotGitHasNoEffectOnTheHost box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
 skip pkg/gitsync TestARejectedFetchIsAnError box: git runs in a container of the tool image localhost/ao-tools-build:1 (AO_TEST_GIT_IMAGE); podman inside the test container
@@ -26,6 +28,9 @@ skip pkg/imagebuild TestBoxLimitsReachTheRunSteps box: the image builder in podm
 skip pkg/imagebuild TestBoxTheCheckReadsARealImage box: real images started in podman under the run walls (AO_BOX_IMAGEBUILD=1, AO_BOX_BASE; the unlabeled tool image localhost/ao-tools-build:1)
 skip pkg/imagebuild TestBoxTheWallHoldsForEveryRun box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallAListedNameThatLeadsToAPrivateAddressIsRefused box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
+skip pkg/launcher TestWallAScratchVolumeIsTheOnlyPlaceAReadOnlyRunWritesAndRemovingItLeavesNothing box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
+skip pkg/launcher TestWallTheResearchImageHasGitCurlAndAChromiumThatRunsJavaScript box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container; and the research image (AO_WALL_RESEARCH_IMAGE)
+skip pkg/launcher TestWallOpenEgressReachesAnyPublicNameAndTheOtherRulesStillHold box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallARunCannotBeGivenTheRealHost box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallAToolCredentialIsReadableAndNotWritableByTheAgent box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallControlANormalNetworkReachesTheBackendDirectly box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
@@ -40,6 +45,7 @@ skip pkg/launcher TestWallReadWriteModeWritesWorkAsTheEngineUser box: the wall s
 skip pkg/launcher TestWallRemoveTearsTheNetworkDown box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallResultFileIsReadThroughAgentfs box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallRunHasItsOwnInternalNetwork box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
+skip pkg/launcher TestWallSignIn box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallSquidKilledFailsClosed box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallSweepRemovesAListWithoutANetwork box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container
 skip pkg/launcher TestWallSweepRemovesOnlyOldOrphans box: the wall stack (ci/features/broker/walls.sh: squid, internal podman networks, the egress rules, real cgroups); podman inside the test container

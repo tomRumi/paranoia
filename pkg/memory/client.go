@@ -81,11 +81,11 @@ type Listing struct {
 
 // List reads the notes of one namespace (status "" = every status, "unverified" or "active"), all pages.
 func (c *Client) List(ctx context.Context, token, project, status string) (Listing, error) {
-	return listAll(func(tool string, args map[string]any) (string, error) { return c.Call(ctx, token, tool, args) }, project, status)
+	return ListAll(func(tool string, args map[string]any) (string, error) { return c.Call(ctx, token, tool, args) }, project, status)
 }
 
-// listAll pages through list_memory (hms answers at most 200 notes a call).
-func listAll(call Call, project, status string) (Listing, error) {
+// ListAll pages through list_memory (hms answers at most 200 notes a call).
+func ListAll(call Call, project, status string) (Listing, error) {
 	var all Listing
 	for off := 0; ; {
 		out, err := call("list_memory", map[string]any{"project": project, "status": status, "limit": ListMax, "offset": off})

@@ -206,7 +206,7 @@ func (s *Service) SetConfigRepo(ctx context.Context, by contract.ActorID, repo s
 		return err
 	}
 	if !filepath.IsAbs(repo) || filepath.Clean(repo) != repo {
-		return contract.Refuse(422, "Not saved: %q is not an absolute path (like /srv/vps_config).", repo)
+		return contract.Refuse(422, "Not saved: %q is not an absolute path (like /srv/owner-config).", repo)
 	}
 	if s.IsGitDir == nil {
 		return contract.Refuse(503, "Not saved: this instance cannot look at the disk.")

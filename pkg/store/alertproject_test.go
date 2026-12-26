@@ -50,7 +50,7 @@ func TestMigration0749ClosesTheAlertsOfProjectsThatAreGone(t *testing.T) {
 	x(`INSERT INTO ao.cards(project_id,no,title,stage_key,created_by,created_at) SELECT p.id,c.no,'c','build',(SELECT id FROM ao.actors WHERE name='system'),now()-c.age::interval
 		FROM ao.projects p, (VALUES ('live',1,'20 days'),('live',2,'1 day'),('old',1,'20 days')) c(slug,no,age) WHERE p.slug=c.slug`)
 	x(`INSERT INTO ao.alerts(key,episode,cause,text,opened_at) SELECT k,1,'c','t',now()-interval '10 days' FROM unnest(ARRAY['deputy-check:LIVE-1','deputy-check:LIVE-2','deputy-check:OLD-1',
-		'deputy-check:MFK-7','deputy-check-slot:live','deputy-check-slot:gone','ci.red']) k`)
+		'deputy-check:DEMO-7','deputy-check-slot:live','deputy-check-slot:gone','ci.red']) k`)
 	if _, err := store.Migrate(ctx, dsn, migrations.FS); err != nil {
 		t.Fatal(err)
 	}
