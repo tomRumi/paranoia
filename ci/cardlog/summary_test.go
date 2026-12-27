@@ -3,12 +3,17 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-type events struct{ strings.Builder }
+type events struct {
+	strings.Builder
+	list string // the box-tests list the summary reads; "": the repository's own
+}
 
 func (in *events) ev(kv map[string]string) {
 	b, _ := json.Marshal(kv)
@@ -25,8 +30,12 @@ func (in *events) test(pkg, name, action string, out ...string) {
 // summary runs ci/offbox/summary.py on the events of a red run: the whole output, and the end of it that the engineer is given.
 func (in *events) summary(t *testing.T) (all, end string) {
 	t.Helper()
-	cmd := exec.Command("python3", "-I", "../offbox/summary.py", "../offbox/box-tests.txt")
-	cmd.Env = []string{"OFFBOX_MIN_TESTS=0", "OFFBOX_UNLISTED_SKIPS=not-run"}
+	list := in.list
+	if list == "" {
+		list = "../offbox/box-tests.txt"
+	}
+	cmd := exec.Command("python3", "-I", "../offbox/summary.py", list)
+	cmd.Env = []string{"OFFBOX_MIN_TESTS=0"}
 	cmd.Stdin = strings.NewReader(in.String())
 	out, err := cmd.Output()
 	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
@@ -52,8 +61,14 @@ func TestWhatFailedIsInTheEndOfTheSummary(t *testing.T) {
 	test("m/c", "TestNoisy", "fail", append(noisy, "    c_test.go:999: the last word")...)
 	ev(map[string]string{"ImportPath": "m/d", "Action": "build-output", "Output": "d/d.go:3: undefined: nope\n"})
 	ev(map[string]string{"Package": "m/d", "Action": "fail", "FailedBuild": "m/d"})
+	var listed strings.Builder
 	for i := range 80 {
-		test("m/s", fmt.Sprintf("TestSkipped%d", i), "skip", "    s_test.go:1: needs a box")
+		test("agent_orchestrator/m/s", fmt.Sprintf("TestSkipped%d", i), "skip", "    s_test.go:1: needs a box")
+		fmt.Fprintf(&listed, "skip m/s TestSkipped%d box: a reason\n", i)
+	}
+	in.list = filepath.Join(t.TempDir(), "box-tests.txt")
+	if err := os.WriteFile(in.list, []byte(listed.String()), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	_, end := in.summary(t)
 	for _, want := range []string{"FAIL  m/a TestTop\n", "top says why", "FAIL  m/b TestSub/case_42\n", "case 42 says why", "FAIL  m/c TestNoisy\n", "the last word", "m/d (did not build)", "undefined: nope"} {
@@ -122,6 +137,38 @@ func TestWhatIsCutOffAndWhatDidNotBuild(t *testing.T) {
 	}
 	_, end := in.summary(t)
 	for _, want := range []string{"did not finish: TestCutOff", "panic: test timed out after 3s", "fatal: cannot open store", "m/hang", "m/quit", "m/lib (did not build)", "m/user1, m/user2", "undefined: nope"} {
+		if !strings.Contains(end, want) {
+			t.Errorf("the end of the summary lacks %q", want)
+		}
+	}
+	if t.Failed() {
+		t.Log(end)
+	}
+}
+
+// PAR-214 A3: a program that is not there is named with the test that needs it, at the very end, also beside 30 other failures. The messages are what Go, bash and sh really say.
+func TestAMissingProgramIsNamedWithItsTest(t *testing.T) {
+	var in events
+	err := exec.Command("ao-no-such-program").Run()
+	if err == nil {
+		t.Fatal("the planted program exists")
+	}
+	in.test("m/go", "TestRunsAProgram", "fail", "    a_test.go:9: "+err.Error())
+	for shell, program := range map[string]string{"bash": "ao-not-for-bash", "sh": "ao-not-for-sh"} {
+		script := filepath.Join(t.TempDir(), shell+"-step.sh")
+		if err := os.WriteFile(script, []byte("true\n"+program+" --flag\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := exec.Command(shell, script).CombinedOutput()
+		in.test("m/sh", "TestRunsAScriptIn_"+shell, "fail", "    b_test.go:9: exit status 127", "        "+strings.TrimSpace(string(out)))
+	}
+	for i := range 30 {
+		word := string([]rune{rune('a' + i/26), rune('a' + i%26)})
+		in.test("m/other", fmt.Sprintf("TestOther%d", i), "fail", "    c_test.go:1: the reason is "+word+" "+strings.Repeat("x", 150))
+	}
+	_, end := in.summary(t)
+	for _, want := range []string{"MISSING PROGRAM ao-no-such-program, needed by m/go TestRunsAProgram", "MISSING PROGRAM ao-not-for-bash, needed by m/sh TestRunsAScriptIn_bash",
+		"MISSING PROGRAM ao-not-for-sh, needed by m/sh TestRunsAScriptIn_sh"} {
 		if !strings.Contains(end, want) {
 			t.Errorf("the end of the summary lacks %q", want)
 		}

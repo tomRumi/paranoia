@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/domain/schedules"
 	"agent_orchestrator/pkg/memory/record"
@@ -44,7 +42,7 @@ func (c *Curator) merge(ctx context.Context, firing schedules.Claimed, p project
 		return err
 	}
 	if why != "" {
-		t.waits = append(t.waits, why)
+		t.waited(why)
 		return nil
 	}
 	bg := context.WithoutCancel(ctx)
@@ -82,13 +80,16 @@ func (c *Curator) merge(ctx context.Context, firing schedules.Claimed, p project
 	if u := unsorted.FindStringSubmatch(report); u != nil {
 		t.unsorted, _ = strconv.Atoi(u[1])
 	}
-	switch {
-	case n > 0:
+	if n > 0 {
 		if _, e := c.DB.Exec(bg, `UPDATE ao.memory_baseline SET merge_max=$2 WHERE project_id=$1`, p.id, mergeMax); e != nil {
 			return errors.Join(err, e)
 		}
-		return err
-	case limited(bg, c.DB, id):
+	}
+	switch {
+	case res.Limited: // the batch is not halved: the limit says nothing about its size
+		t.waited(metLimit)
+		return nil
+	case n > 0:
 		return err
 	case err != nil:
 		return c.smaller(bg, p, t, max, len(ids), oneLine(err.Error()))
@@ -109,12 +110,6 @@ func (c *Curator) smaller(ctx context.Context, p project, t *tally, max, n int, 
 	}
 	t.failed = append(t.failed, fmt.Sprintf("merging %d notes: %s%s", n, reason, next))
 	return nil
-}
-
-func limited(ctx context.Context, db *pgxpool.Pool, chatID int64) bool {
-	var l bool
-	db.QueryRow(ctx, `SELECT coalesce((SELECT exit_code=12 FROM ao.runs WHERE chat_id=$1 ORDER BY id DESC LIMIT 1), false)`, chatID).Scan(&l)
-	return l
 }
 
 // mergeMessage is the message of a merging run from the service's answer to `curate -pending`: its own prompt and then its batch, both as they are. No ids means nothing waits.

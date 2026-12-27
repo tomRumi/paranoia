@@ -55,6 +55,9 @@ func (e *eng) deputyRefusal(tx Tx, c *card, cmd contract.Command) string {
 	if c.State == "blocked" && ownerStopped(tx, c) {
 		return "the owner stopped " + c.key() + ": only the owner takes it up again."
 	}
+	if c.State == "blocked" && diskStopped(tx, c) {
+		return c.key() + " was stopped because its run filled the disk: only the owner takes it up again."
+	}
 	return ""
 }
 
@@ -87,10 +90,11 @@ func ownerStopped(tx Tx, c *card) bool {
 	return action == "run.cancelled" || action == "restore.asked" || action == "card.moved" && stage == "blocked" && role != deputyRole
 }
 
-// OwnerStopped is ownerStopped for the deputy-owner's waker, which leaves such a card alone.
+// OwnerStopped says whether the deputy-owner's waker leaves the card alone: the owner stopped it, or its run filled the disk.
 func OwnerStopped(ctx context.Context, ptx pgx.Tx, card_ int64) (stop bool, err error) {
 	err = guard(func() error {
-		stop = ownerStopped(Tx{ptx, ctx, nil}, &card{ID: card_})
+		tx, c := Tx{ptx, ctx, nil}, &card{ID: card_}
+		stop = ownerStopped(tx, c) || diskStopped(tx, c)
 		return nil
 	})
 	return stop, err

@@ -41,7 +41,7 @@ func (st *state) env(name, project string) envRow {
 		kind = environment.KindTemplate
 	}
 	cur := cloneEnv(environment.Current{Name: name, Kind: kind, Project: project, Version: 1, Image: environment.Image{Ref: "localhost/test", Digest: "sha256:test"},
-		Limits: environment.Limits{Memory: "2g", CPUs: 2, Pids: 256, StateMB: 512}, Egress: []environment.EgressRow{}, Files: []environment.FileUse{}, Extra: []int64{}, Skills: []string{}, CacheFolders: []string{}})
+		Limits: environment.Limits{Memory: "2g", CPUs: 2, Pids: 256}, Egress: []environment.EgressRow{}, Files: []environment.FileUse{}, Extra: []int64{}, Skills: []string{}, CacheFolders: []string{}})
 	return envRow{cur: cur, versions: []environment.VersionRow{{Version: 1, Note: "made", Image: cur.Image.Ref}}}
 }
 

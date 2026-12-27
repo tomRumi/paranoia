@@ -128,34 +128,28 @@ func (c *Checks) Tick(ctx context.Context) (int, error) {
 	if inFlight >= limit {
 		return 0, nil
 	}
-	rows, err := c.DB.Query(ctx, `SELECT d.id, p.prefix||'-'||k.no, d.attempt FROM ao.deputy_checks d JOIN ao.cards k ON k.id=d.card_id JOIN ao.projects p ON p.id=k.project_id
-		WHERE d.verdict IS NULL AND d.run_id IS NULL AND p.archived_at IS NULL AND NOT (`+NoEnv+`) AND ($1 OR d.started_by <> (SELECT id FROM ao.actors WHERE name='system')) ORDER BY d.id LIMIT $2`,
-		auto, limit-inFlight)
+	todo, err := c.queued(ctx, auto)
 	if err != nil {
 		return 0, err
 	}
-	type q struct {
-		id      int64
-		key     string
-		attempt int
-	}
-	var todo []q
-	for rows.Next() {
-		var x q
-		if err := rows.Scan(&x.id, &x.key, &x.attempt); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		todo = append(todo, x)
-	}
-	rows.Close()
-	n := 0
+	n, taken := 0, 0
 	for _, x := range todo {
+		if taken >= limit-inFlight {
+			break
+		}
+		if x.repeated { // a check that waits out an overload takes no place from a newer one
+			if wait, err := c.waitsOverload(ctx, x.uid, x.placement, x.attempt); err != nil {
+				return n, err
+			} else if wait {
+				continue
+			}
+		}
+		taken++
 		if c.launch(ctx, x.id, x.key, x.attempt) {
 			n++
 		}
 	}
-	return n, rows.Err()
+	return n, nil
 }
 
 // Watch runs Tick every `every` until ctx ends.
@@ -215,12 +209,43 @@ func (c *Checks) Confirm(ctx context.Context, project int64) (string, error) {
 
 var errNotQueued = errors.New("the check is not queued any more")
 
+type queuedCheck struct {
+	id        int64
+	key       string
+	attempt   int
+	uid       string
+	placement int
+	repeated  bool // it waits for another run: the one before it ended on the model's limit
+}
+
+// queued are the open checks with no run that may start, oldest first; auto: also those the system queued.
+func (c *Checks) queued(ctx context.Context, auto bool) ([]queuedCheck, error) {
+	// a waiting check of an earlier placement of a card that is Done again stays where it is: it would run under the new placement's key
+	rows, err := c.DB.Query(ctx, `SELECT d.id, p.prefix||'-'||k.no, d.attempt, k.uid::text, d.placement, d.attempt-1>`+lastRecorded+` FROM ao.deputy_checks d JOIN ao.cards k ON k.id=d.card_id JOIN ao.projects p ON p.id=k.project_id
+		WHERE d.verdict IS NULL AND d.run_id IS NULL AND p.archived_at IS NULL AND NOT (`+NoEnv+`) AND ($1 OR d.started_by <> (SELECT id FROM ao.actors WHERE name='system')) AND (k.state<>'done' OR d.placement=k.placement_seq) ORDER BY d.id`,
+		auto)
+	if err != nil {
+		return nil, err
+	}
+	var todo []queuedCheck
+	for rows.Next() {
+		var x queuedCheck
+		if err := rows.Scan(&x.id, &x.key, &x.attempt, &x.uid, &x.placement, &x.repeated); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		todo = append(todo, x)
+	}
+	rows.Close()
+	return todo, rows.Err()
+}
+
 // launch starts one queued attempt: its env confirmed, its run inserted and followed. A check that cannot start is recorded cannot_check at once, in words.
 func (c *Checks) launch(ctx context.Context, rowID int64, key string, attempt int) bool {
 	provider, h, err := hold.OfAgent(ctx, c.DB, Agent)
-	if err != nil || h.Holds(time.Now()) { // the model's limit: the check stays queued, and the cards' rule holds it too (pkg/hold)
+	if err != nil || h.Holds(c.now()) { // the model's limit: the check stays queued, and the cards' rule holds it too (pkg/hold)
 		if err == nil {
-			err = hold.Seen(ctx, c.DB, provider, time.Now())
+			err = hold.Seen(ctx, c.DB, provider, c.now())
 		}
 		if err != nil {
 			log.Printf("deputy: the provider's limit, before %s: %v", key, err)
@@ -252,7 +277,7 @@ func (c *Checks) launch(ctx context.Context, rowID int64, key string, attempt in
 		}
 		return err
 	}
-	if err := hold.Probe(ctx, c.DB, provider, hold.Backoff(ctx, c.DB), time.Now()); err != nil {
+	if err := hold.Probe(ctx, c.DB, provider, hold.Backoff(ctx, c.DB), c.now()); err != nil {
 		log.Printf("deputy: the provider's limit, before %s: %v", key, err)
 		return false
 	}
@@ -294,7 +319,8 @@ func (c *Checks) launch(ctx context.Context, rowID int64, key string, attempt in
 // web pass is a claim until the proxy log settles it); with no result, or one that is not a verdict, the check is cannot_check in words.
 func (c *Checks) finish(ctx context.Context, rowID int64, key string, runID int64, status, reason string) {
 	var raw []byte
-	c.DB.QueryRow(ctx, `SELECT result FROM ao.runs WHERE id=$1`, runID).Scan(&raw)
+	var limited bool
+	c.DB.QueryRow(ctx, `SELECT result, status='failed' AND coalesce(exit_code,0)=12 FROM ao.runs WHERE id=$1`, runID).Scan(&raw, &limited)
 	verdict, summary, evidence := ResultVerdict(raw)
 	if verdict != "" {
 		_, err := c.Record(ctx, Caller{RunID: runID, Kind: "check"}, key, verdict, summary, evidence)
@@ -307,6 +333,16 @@ func (c *Checks) finish(ctx context.Context, rowID int64, key string, runID int6
 	why := fmt.Sprintf("The check run ended %s without recording a verdict", status)
 	if reason != "" {
 		why += ": " + reason
+	}
+	if limited {
+		again, err := c.again(ctx, rowID, key, runID)
+		if err != nil {
+			log.Printf("deputy: the check of %s after the model's limit: %v", key, err)
+		}
+		if again || err != nil {
+			return
+		}
+		why = fmt.Sprintf("%d runs of this check in a row ended on the model's limit without a verdict; Check now starts a new count. %s", LimitRuns, why)
 	}
 	c.settle(ctx, rowID, key, "cannot_check", why+".", "", "system", false)
 }

@@ -2,6 +2,7 @@ package work
 
 import (
 	"context"
+	"strings"
 
 	"agent_orchestrator/pkg/blockfix"
 	"agent_orchestrator/pkg/runlimit"
@@ -16,7 +17,7 @@ type rowLimit struct {
 
 func (l *rowLimit) readLimit() { l.Limit = runlimit.Parse([]byte(l.limit)) }
 
-// blockLimit is set when the latest run of a Blocked card reached a limit of its container.
+// blockLimit is set when the latest run of a Blocked card reached a limit of its container or filled the disk.
 type blockLimit struct {
 	Limit     *runlimit.Hit
 	LimitHref string
@@ -30,7 +31,10 @@ func (w *W) blockNotes(ctx context.Context, cp *cardPage, cardID int64) {
 	var limit []byte
 	w.DB.QueryRow(ctx, `SELECT limit_hit FROM ao.runs WHERE card_id=$1 ORDER BY id DESC LIMIT 1`, cardID).Scan(&limit) // no run: no limit
 	cp.Limit = runlimit.Parse(limit)
-	if href := runlimit.Href(cp.Slug); cp.Limit != nil && cp.FixHref != href { // the block links elsewhere: the limit keeps a link of its own
+	if l := cp.Limit; l != nil && !l.Limit() && strings.Contains(cp.BlockedText, l.DiskWords()) { // the block's reason is that sentence already
+		cp.Limit = nil
+	}
+	if href := runlimit.Href(cp.Slug); cp.Limit != nil && cp.Limit.Limit() && cp.FixHref != href { // the block links elsewhere: the limit keeps a link of its own
 		cp.LimitHref = href
 	}
 }

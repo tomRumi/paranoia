@@ -1,9 +1,11 @@
 package blockfix
 
 import (
-	"agent_orchestrator/pkg/boximages"
 	"strings"
 	"testing"
+
+	"agent_orchestrator/pkg/boximages"
+	"agent_orchestrator/pkg/runlimit"
 )
 
 // The tools image's words link to Health; the project's own image ("not on this machine") does not.
@@ -64,5 +66,12 @@ func TestOnlyAMissingImageReadsAsOne(t *testing.T) {
 		if ImageNotBuilt.MatchString(m) {
 			t.Errorf("read as a missing image: %q", m)
 		}
+	}
+}
+
+// PAR-30: a run that filled the disk sends the owner to Health, not to what each run gets.
+func TestAFilledDiskOpensHealth(t *testing.T) {
+	if h, _ := For("INFRA", "jr1", (runlimit.Hit{Disk: true, DiskBytes: 1 << 30}).DiskWords()+" This card keeps its WIP place."); h != "/health" {
+		t.Errorf("got %q", h)
 	}
 }

@@ -22,7 +22,7 @@ func saveEnv(b Backend, name string, base int, ch environment.Change) (int, erro
 }
 
 func formChange() environment.Change {
-	return environment.Change{Limits: environment.Limits{Memory: "1g", CPUs: 1.5, Pids: 300, StateMB: 700}, Browser: true, Note: "the form",
+	return environment.Change{Limits: environment.Limits{Memory: "1g", CPUs: 1.5, Pids: 300}, Browser: true, Note: "the form",
 		Egress: []environment.EgressRow{{Host: "files.example.org", AllowedIn: "rw"}, {Host: ".mirror.example.org", AllowedIn: "both"}},
 		Files:  []environment.FileUse{{Secret: 7, File: "admin-password", InRO: true}}, Extra: []int64{5, 3},
 		Slots: map[string]environment.SlotAnswer{"target": {Server: 4}, "playwright": {None: true}}, Skills: []string{"greet", "team/review"},

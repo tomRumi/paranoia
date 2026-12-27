@@ -58,8 +58,9 @@ const (
 
 type ciLook struct {
 	kind   string
-	head   string // the head brought up to date and pushed at this visit; "" = bring it up to date at the next look
-	base   string // the commit of main this look brought in, "" if none
+	head   string      // the head brought up to date and pushed at this visit; "" = bring it up to date at the next look
+	base   string      // the commit of main this look brought in, "" if none
+	moved  [][2]string // the numbered files that update renamed, old and new
 	ci     ciState
 	words  string
 	log    connector.CILog
@@ -71,19 +72,22 @@ type ciLook struct {
 }
 
 // updateBranch is Branches.Update with its failures sorted: a nil look means it worked.
-func (e *eng) updateBranch(ctx context.Context, slug, cardKey string) (string, string, *ciLook) {
-	head, base, err := e.d.Branches.Update(ctx, slug, cardKey)
+func (e *eng) updateBranch(ctx context.Context, slug, cardKey string) (string, string, [][2]string, *ciLook) {
+	head, base, moved, err := e.d.Branches.Update(ctx, slug, cardKey)
+	var unnumbered interface{ Unnumbered() string }
 	var conflict interface{ ConflictFiles() []string }
 	var diverged interface{ Diverged() bool }
 	switch {
 	case err == nil:
-		return head, base, nil
+		return head, base, moved, nil
 	case errors.As(err, &conflict):
-		return "", "", &ciLook{kind: lookConflict, files: conflict.ConflictFiles()}
+		return "", "", nil, &ciLook{kind: lookConflict, files: conflict.ConflictFiles()}
+	case errors.As(err, &unnumbered):
+		return "", "", nil, &ciLook{kind: lookConflict, words: unnumbered.Unnumbered()}
 	case errors.As(err, &diverged) && diverged.Diverged():
-		return "", "", &ciLook{kind: lookDiverged, words: err.Error()}
+		return "", "", nil, &ciLook{kind: lookDiverged, words: err.Error()}
 	}
-	return "", "", silent("the card's branch could not be brought up to date: " + err.Error())
+	return "", "", nil, silent("the card's branch could not be brought up to date: " + err.Error())
 }
 
 func silent(why string) *ciLook {
@@ -95,7 +99,8 @@ func silent(why string) *ciLook {
 func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string, steps []judgeStep) (out ciLook) {
 	var base string
 	var clean bool
-	defer func() { out.base, out.clean = base, clean }()
+	var moved [][2]string
+	defer func() { out.base, out.moved, out.clean = base, moved, clean }()
 	var st ciState
 	if err := e.callConnector(ctx, slug, "ci_status", map[string]any{"card": cardKey}, &st); err != nil {
 		l := silent("ci_status: " + err.Error())
@@ -109,8 +114,8 @@ func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string, ste
 		return ciLook{kind: lookOn}
 	}
 	if head == "" {
-		h, b, bad := e.updateBranch(ctx, slug, cardKey)
-		base = b
+		h, b, m, bad := e.updateBranch(ctx, slug, cardKey)
+		base, moved = b, m
 		if bad != nil {
 			return *bad
 		}
@@ -192,7 +197,7 @@ func (e *eng) checksTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 				return err
 			}
 			l := res.(ciLook)
-			e.broughtUp(x, c, l.head, l.base, l.clean)
+			e.broughtUp(x, c, l.head, l.base, l.moved, l.clean)
 			switch l.kind {
 			case lookOn, lookMerged, lookGreen:
 				if l.kind == lookGreen {
@@ -252,7 +257,7 @@ func (e *eng) ciEvidence(x Tx, c *card, title, body, url string, once bool) {
 
 // afterLook is the part of a look that both nodes treat alike: wait, and the ways back.
 func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string, l ciLook) error {
-	e.broughtUp(x, c, l.head, l.base, l.clean)
+	e.broughtUp(x, c, l.head, l.base, l.moved, l.clean)
 	keep := func() {
 		x.X(`UPDATE ao.effects SET output=(coalesce(output,'{}')-'unseen')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": l.head}))
 	}
@@ -287,6 +292,10 @@ func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string
 		e.block(x, c, "INFRA", "The card's branch holds nothing beyond main, so there is nothing to publish. Nothing was merged. Move the card back if work is still missing.")
 		return nil
 	case lookConflict:
+		if l.words != "" { // no file conflicts: a numbered file of the branch could not be given a new number
+			why, words = e.unnumbered(x, c, l.words)
+			break
+		}
 		files := strings.Join(l.files, ", ")
 		e.ciEvidence(x, c, "Conflict with main: "+firstLine(files),
 			"main could not be brought into the card's branch; no CI ran. Merge origin/main into the branch and settle these files:\n"+strings.Join(l.files, "\n"), "", false)
@@ -326,12 +335,19 @@ func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string
 	return e.countEdge(x, c, g, back, count, why)
 }
 
+// unnumbered records why a new numbered file of the branch could not be given its number (gitsync.sh renumber), and says it for the way back.
+func (e *eng) unnumbered(x Tx, c *card, reason string) (why, words string) {
+	e.ciEvidence(x, c, "Conflict with main: a new numbered file needs a new number",
+		"main could not be brought into the card's branch; no CI ran: "+reason+"\nMerge origin/main into the branch, give its new files numbers above the highest of main, and name them by their file names.", "", false)
+	return "a new numbered file of the card's branch needs a new number: " + reason, "The card's branch cannot take main: " + sentence(reason) + ". Nothing was merged."
+}
+
 // emptyLook is a publish that found nothing beyond main: a request that still shows a commit is looked at again, else there is nothing to publish.
 func emptyLook(l ciLook) ciLook {
 	if l.ci.SHA == "" {
-		return ciLook{kind: lookEmpty, base: l.base, clean: l.clean}
+		return ciLook{kind: lookEmpty, base: l.base, moved: l.moved, clean: l.clean}
 	}
-	return ciLook{kind: lookWait, base: l.base, clean: l.clean, words: fmt.Sprintf("Waiting: the card's branch holds nothing beyond main, but the merge request %s still shows %.12s. Nothing was merged.", l.ci.URL, l.ci.SHA)}
+	return ciLook{kind: lookWait, base: l.base, moved: l.moved, clean: l.clean, words: fmt.Sprintf("Waiting: the card's branch holds nothing beyond main, but the merge request %s still shows %.12s. Nothing was merged.", l.ci.URL, l.ci.SHA)}
 }
 
 // codePublish is one look of a code project's publish: the same update and CI as the checks node, then the merge, which the connector does only when the CI of the head is green. The
@@ -367,6 +383,6 @@ func (e *eng) codePublish(ctx context.Context, slug, cardKey, title, head string
 	case m.Merge.Result == "ci_not_green" && ci != nil && ci.State == "cancelled":
 		return ciLook{kind: lookCancelled, head: l.head, base: l.base, clean: l.clean, ci: *ci}
 	}
-	m.head, m.base, m.clean, m.steps = l.head, l.base, l.clean, steps
+	m.head, m.base, m.moved, m.clean, m.steps = l.head, l.base, l.moved, l.clean, steps
 	return m
 }

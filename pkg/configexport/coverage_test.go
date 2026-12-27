@@ -31,6 +31,7 @@ var notExported = map[string]string{
 	"env_versions.note":                 history,
 	"env_versions.created_by":           history,
 	"env_versions.created_at":           history,
+	"env_versions.state_max_mb":         "nothing reads it (PAR-30); the column stays for an app before that",
 	"workflow_versions.note":            history,
 	"workflow_versions.created_at":      history,
 	"project_image_versions.note":       history,

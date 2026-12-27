@@ -33,6 +33,8 @@ func (q *queue) Claim(_ context.Context, _ time.Time, max int) ([]dom.Claimed, e
 	return out, nil
 }
 
+func (q *queue) Due(context.Context, time.Time) (bool, error) { return false, nil }
+
 func (q *queue) Finish(_ context.Context, id int64, r dom.Result) (dom.Finished, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

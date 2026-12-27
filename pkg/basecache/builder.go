@@ -159,7 +159,7 @@ func (b *Builder) removeDirs(project, id int64) error {
 // removeUnnamed deletes what no row names: the bases of a deleted project, and what a fill left when its row went or was never written. No fill may be going meanwhile:
 // it makes its directories before its row, so only Tick calls this.
 func (b *Builder) removeUnnamed(ctx context.Context) error {
-	root := filepath.Join(b.RunDir, dirName)
+	root := filepath.Join(b.RunDir, DirName)
 	projects, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

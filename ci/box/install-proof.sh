@@ -32,8 +32,8 @@ pgsu "INSERT INTO ao.settings(key, value, updated_by) VALUES ('ci_stale_hours', 
       ON CONFLICT (key) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by, updated_at=now()" -d "$DB" >/dev/null && pass "setting ci_stale_hours=7 saved as the GUI saves it" || fail "setting"
 SYSENV=$(pgsu "SELECT e.name FROM ao.envs e JOIN ao.projects p ON p.id=e.project_id WHERE p.kind='system'" -d "$DB")
 pgsu "WITH cur AS (SELECT v.* FROM ao.envs e JOIN ao.env_versions v ON v.id=e.current_version_id WHERE e.name='$SYSENV' FOR UPDATE OF e),
-        nv AS (INSERT INTO ao.env_versions(env_id,version,image_ref,image_digest,tools,mcp_server_ids,egress,secrets,memory,cpus,pids,shm,state_max_mb,browser,allow_dangerous,skills,slots,note,created_by)
-          SELECT env_id,version+1,image_ref,image_digest,tools,array(SELECT DISTINCT unnest(mcp_server_ids || (SELECT id FROM ao.mcp_servers WHERE name='deputy_tools')) ORDER BY 1),egress,secrets,memory,cpus,pids,shm,state_max_mb,browser,allow_dangerous,
+        nv AS (INSERT INTO ao.env_versions(env_id,version,image_ref,image_digest,tools,mcp_server_ids,egress,secrets,memory,cpus,pids,shm,browser,allow_dangerous,skills,slots,note,created_by)
+          SELECT env_id,version+1,image_ref,image_digest,tools,array(SELECT DISTINCT unnest(mcp_server_ids || (SELECT id FROM ao.mcp_servers WHERE name='deputy_tools')) ORDER BY 1),egress,secrets,memory,cpus,pids,shm,browser,allow_dangerous,
             skills,slots || jsonb_build_object('ops', (SELECT id FROM ao.mcp_servers WHERE name='deputy_tools')),
             'install proof: the owner lists deputy_tools',(SELECT id FROM ao.actors WHERE name='system') FROM cur RETURNING id, env_id)
       UPDATE ao.envs SET current_version_id=nv.id FROM nv WHERE ao.envs.id=nv.env_id" -d "$DB" >/dev/null \

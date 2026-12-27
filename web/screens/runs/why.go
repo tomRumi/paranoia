@@ -101,7 +101,7 @@ func explain(in whyIn) why {
 		return w
 	}
 	out := why{Words: in.Limit.Words(), RerunHelps: true}
-	if limits != "" {
+	if limits != "" && in.Limit.Limit() {
 		out.Href, out.Label = limits, runlimit.Label
 	}
 	return out

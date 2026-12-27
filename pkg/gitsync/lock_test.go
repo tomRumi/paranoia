@@ -35,7 +35,9 @@ done
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 code=$3; code=${code//\/tmp\//$tmp/}; code=${code//\/out\//$out/}; code=${code//cd \/in/cd $in}
 [ -z "${repo:-}" ] || { code=${code//cd \/work/cd $work}; code=${code//\/repo/$repo}; }
+export HELPER_OUT="${out:-}"
 sh -c "$code"
+[ -z "${STANDIN_AFTER:-}" ] || eval "$STANDIN_AFTER"
 [ -z "${STANDIN_MARK:-}" ] || touch "$STANDIN_MARK"
 `
 
@@ -202,7 +204,7 @@ func TestTwentyHelpersOfOneProjectAllSucceed(t *testing.T) {
 				t.Fatal(err)
 			}
 			updated = append(updated, Branch(card))
-			calls = append(calls, func() error { _, _, err := s.Update(ctx, "demo", card); return err })
+			calls = append(calls, func() error { _, _, _, err := s.Update(ctx, "demo", card); return err })
 		case 3:
 			checks = append(checks, same(Branch(card), commit(t, repo, Branch(card), card)))
 			calls = append(calls, func() error { return s.remote(ctx, "push", "demo", Branch(card)) })
@@ -378,7 +380,7 @@ func TestOnlyAHelperWithSomethingToWriteWaits(t *testing.T) {
 	if err := s.remote(within(t, 10*time.Second), "push", "demo", Branch("DEMO-1")); err != nil {
 		t.Errorf("a push: %v", err)
 	}
-	if _, _, err := s.Update(within(t, 10*time.Second), "demo", "DEMO-1"); err != nil {
+	if _, _, _, err := s.Update(within(t, 10*time.Second), "demo", "DEMO-1"); err != nil {
 		t.Errorf("an update with main already in the branch: %v", err)
 	}
 	mark := filepath.Join(t.TempDir(), "read")
@@ -448,7 +450,7 @@ func TestAnUpdateTakesItsTurn(t *testing.T) {
 	repo, _ := s.Repo("demo")
 	release := holdLock(t, s, "demo")
 	c := within(t, 5*time.Second)
-	if _, _, err := s.Update(c, "demo", "DEMO-1"); err == nil || !strings.Contains(err.Error(), "another helper of this project was still writing") || c.Err() != nil {
+	if _, _, _, err := s.Update(c, "demo", "DEMO-1"); err == nil || !strings.Contains(err.Error(), "another helper of this project was still writing") || c.Err() != nil {
 		t.Errorf("an update while another writes: %v (context: %v)", err, c.Err())
 	}
 	// the branch moves while the update waits: what it read before its turn no longer holds
@@ -456,7 +458,7 @@ func TestAnUpdateTakesItsTurn(t *testing.T) {
 	release = holdLock(t, s, "demo")
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := s.Update(ctx, "demo", "DEMO-1")
+		_, _, _, err := s.Update(ctx, "demo", "DEMO-1")
 		done <- err
 	}()
 	time.Sleep(time.Second)

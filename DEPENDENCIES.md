@@ -23,7 +23,7 @@ Go 1.26.12 tarball.
 
 ## Images by digest (`ops/pins.txt`)
 quay.io/podman/stable (Apache-2.0; the builder of project images, pkg/imagebuild), postgres 18, alpine 3, debian stable-slim (agent environment base), python 3.12-slim (test fakes only),
-ubuntu/squid (the egress proxy), node 24 trixie-slim (browser image base), Playwright (UI tests), golang (the off-box test run), gitleaks (MIT; the secret scan of a card's job takes the program out of it). The shipped image recipes are in `images/`.
+ubuntu/squid (the egress proxy), node 24 trixie-slim (browser image base), Playwright (UI tests), golang (the off-box test run), gitleaks (MIT; the secret scan of a card's job takes the program out of it), jq 1.7.1 (MIT; the card's job takes the program out of its image). The shipped image recipes are in `images/`.
 
 ## Frontend, vendored, sha256 in `web/static/SHA256SUMS`, checked by `ci/gates/static-sha.sh`
 htmx 4.0.1 (0BSD) with its SSE extension, SortableJS 1.15.7 (MIT), Bootstrap 5.3.9 (MIT; css and the bundle with Popper). Licence files: `web/static/LICENSE.*`. Playwright-core 1.64.1 for

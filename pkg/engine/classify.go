@@ -68,11 +68,16 @@ type seen struct {
 	// refusal: the typed problem the broker recorded on the run when it refused a submit for the project's configuration (run.refused), read by the caller only when the harness exited 13.
 	refusal *ready.Problem
 	slug    string // the card's project, for the address of the page that fixes a stop
+	// disk: the disk guard ended this run (disk.go).
+	disk *runlimit.Hit
 }
 
 func classify(s seen) outcome {
 	o := decide(s)
-	if o.limit = limitReached(s); o.limit != nil && s.tookBack == nil && o.fix == nil && runlimit.Href(s.slug) != "" { // a block then links to where the limits are set
+	if s.disk != nil && s.asked == nil && !(s.hung != "" && up(s.st)) { // the run's two limits still stop one the guard could not
+		o = diskEnding(s)
+	}
+	if o.limit = limitReached(s); o.limit != nil && s.tookBack == nil && s.disk == nil && o.fix == nil && runlimit.Href(s.slug) != "" { // a block then links to where the limits are set
 		o.fix = &ready.Fix{Href: runlimit.Href(s.slug), Label: runlimit.Label}
 	}
 	return o

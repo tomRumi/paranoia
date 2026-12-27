@@ -13,10 +13,11 @@
 import os, re, subprocess, sys
 
 MAP = 'ci/features.yaml'
+SUITE_KEYS = {'backend': ('go', 'change', 'nightly'), 'ui': ('change', 'nightly')}
 
 
 def parse(text):
-    """The small YAML this file uses: maps by two-space indent, `key: [a, b]`, `key: scalar`, `- item` lists of scalars, `#` comments (after a space or at the start)."""
+    """The small YAML this file uses: maps by two-space indent, `key: [a, b]`, `key: scalar`, `- item` lists of scalars, `#` comments (after a space or at the start). A key twice is refused: a union merge can make one."""
     lines = []
     for raw in text.split('\n'):
         line = re.sub(r'(^|\s)#.*$', '', raw).rstrip()
@@ -42,6 +43,8 @@ def parse(text):
             if not _:
                 raise SystemExit('%s: not a key line: %r' % (MAP, lines[pos][1]))
             pos += 1
+            if key.strip() in out:
+                raise SystemExit('%s: the key %r is there twice (a merge that kept both sides?)' % (MAP, key.strip()))
             val = val.strip()
             if val:
                 out[key.strip()] = scalar(val)
@@ -100,8 +103,17 @@ def tracked():
     return subprocess.run(['git', 'ls-files'], capture_output=True, text=True, check=True).stdout.split()
 
 
-def check(doc):
-    ents, bad = entries(doc), []
+def form(doc, text):
+    """What keeps a union merge of the map honest: one entry per line, and every list key there, so that the first entry of an empty list goes under its own key."""
+    bad = ['a [a, b] list (write one `- entry` per line): %s' % l.strip()[:80] for l in text.split('\n') if re.match(r'^[^#]*:\s*\[', l)]
+    for name, f in doc['features'].items():
+        bad += ['%s lacks the key %s' % (name, k) for k in ('code', 'tests', 'ui_tests') if k not in f]
+        bad += ['%s-%s lacks the key %s' % (name, kind, k) for kind, keys in SUITE_KEYS.items() for k in keys if k not in (f.get(kind) or {})]
+    return bad
+
+
+def check(doc, text=None):
+    ents, bad = entries(doc), form(doc, open(MAP).read() if text is None else text)
     seen = {}
     for e, feat, role in ents:
         if e in seen:
@@ -246,7 +258,7 @@ def feature_sig(f):
     """A feature's map entry without its title, lists sorted: what a change to the map can change."""
     def norm(v):
         if isinstance(v, dict):
-            return {k: norm(x) for k, x in v.items() if k != 'title'}
+            return {k: n for k, n in ((k, norm(x)) for k, x in v.items() if k != 'title') if n}   # an empty list, a bare key and no key are the same
         return sorted(v) if isinstance(v, list) else v
     return norm(f)
 

@@ -62,3 +62,13 @@ func TestTheNextRunIsToldAboutTheLimit(t *testing.T) {
 		})
 	}
 }
+
+// PAR-30: the agent whose last run filled the disk is told so, and not to repeat a command: the run may have been doing its job.
+func TestTheNextRunIsToldAboutAFilledDisk(t *testing.T) {
+	ctx, pool := resumedCard(t, "limdisk", 7970)
+	must(t, ctx, pool, `UPDATE ao.runs SET limit_hit=$2::jsonb WHERE run_key=$1`, "limdisk-prev", `{"disk":true,"disk_bytes":3221225472,"disk_folder":"/work","last_call":"Bash {}"}`)
+	s := string(wake(t, ctx, pool, "limdisk-now", "start")["inbox/msg.json"])
+	if !strings.Contains(s, "about your last run on this card: This run filled the disk: it wrote 3.0 GB") || strings.Contains(s, "Do not start that command") {
+		t.Errorf("told: %s", s)
+	}
+}

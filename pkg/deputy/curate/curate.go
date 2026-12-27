@@ -73,6 +73,7 @@ type project struct {
 type tally struct {
 	verified, retired, left, owners, merged, unsorted int
 	waits, failed                                     []string
+	limited                                           bool // it waited for the model's limit or met it: the firing runs again
 }
 
 func (t tally) idle() bool {
@@ -113,7 +114,7 @@ func (c *Curator) Run(ctx context.Context, firing schedules.Claimed) schedules.R
 	}
 	var lines []string
 	var sum tally
-	failed := 0
+	failed, limited := 0, false
 	for _, p := range list {
 		if p.paused {
 			lines = append(lines, fmt.Sprintf("- %s: not curated, the deputy-owner is paused for it", p.slug))
@@ -126,6 +127,7 @@ func (c *Curator) Run(ctx context.Context, firing schedules.Claimed) schedules.R
 		if len(t.failed) > 0 {
 			failed++
 		}
+		limited = limited || t.limited
 		sum.verified, sum.retired, sum.left, sum.merged = sum.verified+t.verified, sum.retired+t.retired, sum.left+t.left, sum.merged+t.merged
 		lines = append(lines, fmt.Sprintf("- %s: %s", p.slug, t.line()))
 		if ctx.Err() != nil {
@@ -145,6 +147,9 @@ func (c *Curator) Run(ctx context.Context, firing schedules.Claimed) schedules.R
 	res := schedules.Result{Status: schedules.OK, Note: fmt.Sprintf("%d verified, %d retired, %d left, %d merged", sum.verified, sum.retired, sum.left, sum.merged)}
 	if failed > 0 {
 		res.Status, res.Note = schedules.Failed, fmt.Sprintf("%d project(s) failed, see its session; %s", failed, res.Note)
+	}
+	if limited {
+		res.Status, res.Limited = schedules.Interrupted, true
 	}
 	return res
 }
@@ -296,6 +301,12 @@ func (c *Curator) waits(ctx context.Context) (string, error) {
 	return "", hold.Probe(ctx, c.DB, provider, hold.Backoff(ctx, c.DB), now)
 }
 
+const metLimit = "its run ended on the limit of the deputy-owner's model"
+
+func (t *tally) waited(why string) {
+	t.waits, t.limited = append(t.waits, why), true
+}
+
 // run makes the chat of one step and runs its one turn. prepare is called with the chat before the turn starts.
 func (c *Curator) run(ctx context.Context, firing schedules.Claimed, p project, step, title string, prepare func(chatID int64) (string, error)) (int64, chat.Result, error) {
 	var id, by int64
@@ -333,14 +344,14 @@ func (c *Curator) decide(ctx context.Context, firing schedules.Claimed, p projec
 		return err
 	}
 	if why != "" {
-		t.waits = append(t.waits, why)
+		t.waited(why)
 		return nil
 	}
 	sort.SliceStable(notes, func(i, j int) bool { return notes[i].Created < notes[j].Created })
 	if len(notes) > decideMax {
 		notes = notes[:decideMax]
 	}
-	id, _, err := c.run(ctx, firing, p, "decide", "Memory notes of "+p.slug, func(chatID int64) (string, error) {
+	id, res, err := c.run(ctx, firing, p, "decide", "Memory notes of "+p.slug, func(chatID int64) (string, error) {
 		goals, _ := json.Marshal(cut.Short(p.goals, 600))
 		b := strings.Builder{}
 		fmt.Fprintf(&b, duty, p.slug, goals)
@@ -388,6 +399,10 @@ func (c *Curator) decide(ctx context.Context, firing schedules.Claimed, p projec
 		case record.Left:
 			t.left += n
 		}
+	}
+	if res.Limited {
+		t.waited(metLimit)
+		return rows.Err()
 	}
 	return errors.Join(err, rows.Err())
 }

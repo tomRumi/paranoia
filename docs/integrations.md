@@ -42,6 +42,10 @@ at **Save and check**.
 
 Paranoia hands the bot token to the connector only; agents never see it.
 
+### Numbered files
+
+A repository whose files take a running number (`migrations/0012_name.sql`) says so in `.gitattributes` on the base branch: `migrations/*.sql numbered`. From then on, when Paranoia brings the base branch into a card's branch and a new file of the card has a number that the base holds, or a lower one, the file gets the next free number in its folder. On the lines the card wrote, the file's name (with or without its ending), `migration 0012` and `version=12` follow. Nothing else is changed, so write those forms and not the bare number. A bare number in a document, a comment or quotes, a renamed or removed file of the base branch, or two new files with one number stop the update: nothing changes and the card goes back with the reason. Without the line, the update is git's own merge.
+
 ### The required check
 
 Make the project's check required on the base branch, in the code host's branch protection. Without it, a commit that has no CI file passes as if it were green; the card's history then says that no checks ran. The order: first a card with the CI job is merged with its CI green, then the owner or a repository admin sets the check required; Paranoia has no action for it. Require one job that always runs and sums up the others, never one that can be skipped. A code host that offers no branch protection leaves this gap open.

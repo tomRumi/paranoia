@@ -29,7 +29,7 @@ func TestUpdateBringsMainIntoTheCardsBranch(t *testing.T) {
 	}
 	brought := ""
 	update := func(card string) (string, error) {
-		head, base, err := s.Update(ctx, "demo", card)
+		head, base, _, err := s.Update(ctx, "demo", card)
 		brought = base
 		return head, err
 	}
@@ -121,7 +121,7 @@ func TestUnseenNamesEveryCommitButCleanMergesOfMain(t *testing.T) {
 
 	for _, file := range []string{"one.txt", "two.txt"} {
 		commit("main", file, "theirs\n", file)
-		if _, _, err := s.Update(ctx, "demo", "DEMO-1"); err != nil {
+		if _, _, _, err := s.Update(ctx, "demo", "DEMO-1"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -251,6 +251,56 @@ func TestAReadOnlyPrepareKeepsWorkTheBranchNeverHad(t *testing.T) {
 			}
 			if name == "an uncommitted change" && !strings.Contains(git(t, clone, "diff"), "half") {
 				t.Fatal("the clone's change is gone")
+			}
+		})
+	}
+}
+
+// PAR-214 A8: a merge rule (.gitattributes) counts when main holds it, for update and for what a reviewer has not seen; a rule only the card's branch holds does not.
+func TestUpdateReadsTheMergeRulesOfMain(t *testing.T) {
+	script, _ := filepath.Abs("../../ops/git/gitsync.sh")
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, ruleOn string
+		merges       bool
+	}{{"the rule on main", "main", true}, {"the rule only on the card's branch", "card/DEMO-1", false}, {"no rule", "", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := &Store{Script: script, Dir: t.TempDir()}
+			seedProject(t, s)
+			repo, _ := s.Repo("demo")
+			commit := func(branch, file, text string) string {
+				w := filepath.Join(t.TempDir(), "w")
+				git(t, repo, "worktree", "add", "-q", "-f", w, branch)
+				os.WriteFile(filepath.Join(w, file), []byte(text), 0o644)
+				git(t, w, "add", "-A")
+				git(t, w, "commit", "-qm", file)
+				git(t, repo, "worktree", "remove", "--force", w)
+				return git(t, repo, "rev-parse", branch)
+			}
+			commit("main", "list.txt", "one\n")
+			git(t, repo, "branch", "card/DEMO-1", "main")
+			if c.ruleOn != "" {
+				commit(c.ruleOn, ".gitattributes", "list.txt merge=union\n")
+			}
+			seen := commit("card/DEMO-1", "list.txt", "one\ncard\n")
+			commit("main", "list.txt", "one\nmain\n")
+			head, _, _, err := s.Update(ctx, "demo", "DEMO-1")
+			if !c.merges {
+				var conflict *BaseConflictError
+				if !errors.As(err, &conflict) || !slices.Equal(conflict.Files, []string{"list.txt"}) {
+					t.Fatalf("want a conflict in list.txt, got %q %v", head, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := git(t, repo, "show", head+":list.txt"); !strings.Contains(got, "card") || !strings.Contains(got, "main") {
+				t.Fatalf("a side is lost: %q", got)
+			}
+			unseen, err := s.Unseen(ctx, "demo", head, seen)
+			if err != nil || len(unseen) != 0 {
+				t.Fatalf("the merge of main is clean by main's rules, yet unseen: %v %v", unseen, err)
 			}
 		})
 	}

@@ -24,7 +24,6 @@ func inputOf(f url.Values) envsvc.Input {
 	in.Base, _ = strconv.Atoi(get("base_version"))
 	in.Limits.CPUs, _ = strconv.ParseFloat(get("cpus"), 64)
 	in.Limits.Pids, _ = strconv.Atoi(get("pids"))
-	in.Limits.StateMB, _ = strconv.Atoi(get("state_max_mb"))
 	in.CacheFolders, in.CacheCommand = f.Get("cache_folders"), get("cache_command")
 	for k := range f {
 		switch {

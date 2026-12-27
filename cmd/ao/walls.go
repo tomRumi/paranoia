@@ -62,6 +62,7 @@ func newWalls(pool *pgxpool.Pool, runDir, instance string) *launcher.Walls {
 		w.Skills, w.TakeBack = skillMounts(pool, st, runDir), takeBack(st, runDir)
 	}
 	w.Gave = recordGiven(pool)
+	w.Prepared = diskRecord(&w.Step)
 	w.Base = func(ctx context.Context, sp contract.WakeSpec) (*launcher.Base, error) {
 		return basecache.Choose(ctx, pool, runDir, sp.RunKey, sp.Image)
 	}
@@ -235,16 +236,31 @@ func gitStore() *gitsync.Store {
 func workBack(pool *pgxpool.Pool, gs *gitsync.Store, step *launcher.Step, clean core.Redactor) func(context.Context, string) error {
 	return func(ctx context.Context, name string) error {
 		var slug, key, uid, agent, mode, runKey string
-		if err := pool.QueryRow(ctx, `SELECT p.slug, p.prefix||'-'||c.no, c.uid::text, a.name, r.mode, r.run_key FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id JOIN ao.projects p ON p.id=c.project_id JOIN ao.agents a ON a.id=r.agent_id
-			WHERE r.container_name=$1`, name).Scan(&slug, &key, &uid, &agent, &mode, &runKey); errors.Is(err, pgx.ErrNoRows) || (err == nil && mode != "rw") {
+		var full bool // ended for filling the disk (pkg/diskguard): it could not tidy up
+		if err := pool.QueryRow(ctx, `SELECT p.slug, p.prefix||'-'||c.no, c.uid::text, a.name, r.mode, r.run_key, coalesce(r.limit_hit->>'disk' = 'true', false) FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id JOIN ao.projects p ON p.id=c.project_id JOIN ao.agents a ON a.id=r.agent_id
+			WHERE r.container_name=$1`, name).Scan(&slug, &key, &uid, &agent, &mode, &runKey, &full); errors.Is(err, pgx.ErrNoRows) || (err == nil && mode != "rw") {
 			return nil
 		} else if err != nil {
 			return fmt.Errorf("the run behind container %s cannot be read, so its work cannot be taken back: %w", name, err)
 		}
-		if err := gs.TakeBack(ctx, slug, key, filepath.Join(step.Workspace(contract.WakeSpec{CardUID: uid, Agent: agent}), "work")); err != nil {
+		work := filepath.Join(step.Workspace(contract.WakeSpec{CardUID: uid, Agent: agent}), "work")
+		var left string
+		var err error
+		if full {
+			left, err = gs.TakeBackCommitted(ctx, slug, key, work)
+		} else {
+			err = gs.TakeBack(ctx, slug, key, work)
+		}
+		if err != nil {
 			return err
 		}
-		return recordChangeAfter(ctx, pool, gs, clean, runKey, slug, key) // what the run changed, read from the repository: the gate judges the card by it
+		if err := recordChangeAfter(ctx, pool, gs, clean, runKey, slug, key); err != nil { // what the run changed, read from the repository: the gate judges the card by it
+			return err
+		}
+		if left != "" {
+			return &gitsync.AgentWorkError{Words: left} // not all of it is in the repository: the workspace is kept
+		}
+		return nil
 	}
 }
 

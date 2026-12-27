@@ -83,7 +83,7 @@ func (s *site) form(t *testing.T) url.Values {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return url.Values{"base_version": {strconv.Itoa(c.Version)}, "memory": {c.Limits.Memory}, "cpus": {"2"}, "pids": {strconv.Itoa(c.Limits.Pids)}, "state_max_mb": {strconv.Itoa(c.Limits.StateMB)}}
+	return url.Values{"base_version": {strconv.Itoa(c.Version)}, "memory": {c.Limits.Memory}, "cpus": {"2"}, "pids": {strconv.Itoa(c.Limits.Pids)}}
 }
 
 // bootstrap says whether a page keeps off the grid classes that collide with app.css's own .row and .col (PR #108 went red on the 390 px suite for it).
@@ -239,7 +239,7 @@ func TestTheDefaultsPageHoldsEveryPartInOneForm(t *testing.T) {
 	}
 	noGrid(t, page)
 	c, _ := s.env.Find(context.Background(), envsvc.Ref{Name: "template"})
-	f := url.Values{"base_version": {strconv.Itoa(c.Version)}, "image_ref": {"localhost/next"}, "memory": {"2g"}, "cpus": {"2"}, "pids": {"256"}, "state_max_mb": {"512"}, "egress": {"files.example.org rw"}}
+	f := url.Values{"base_version": {strconv.Itoa(c.Version)}, "image_ref": {"localhost/next"}, "memory": {"2g"}, "cpus": {"2"}, "pids": {"256"}, "egress": {"files.example.org rw"}}
 	if code, _, loc := s.do(t, "owner", "POST", "/integrations/defaults", f); code != 303 || !strings.HasPrefix(loc, "/integrations/defaults?saved=") {
 		t.Fatalf("save: %d %s", code, loc)
 	}

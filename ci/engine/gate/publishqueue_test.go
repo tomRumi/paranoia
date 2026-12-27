@@ -112,6 +112,33 @@ func TestTheChecksStepSaysWhichCommitOfMainItBroughtIn(t *testing.T) {
 	}
 }
 
+// PAR-243 A6: the history names each numbered file the update renamed, old and new, and why; without a rename the words are as before (the test above).
+func TestTheHistoryNamesTheNumberedFilesTheUpdateRenamed(t *testing.T) {
+	w, host, id := ciWorld(t, Options{})
+	host.Base = "0123456789abcdef"
+	host.Renamed = [][2]string{{"migrations/0771_a.sql", "migrations/0772_a.sql"}, {"migrations/0772_b.sql", "migrations/0773_b.sql"}}
+	implement(t, w, id)
+	words := w.Str(`SELECT summary FROM ao.history WHERE card_id=$1 AND action='connector.updated'`, id)
+	for _, want := range []string{"migrations/0771_a.sql is now migrations/0772_a.sql", "migrations/0772_b.sql is now migrations/0773_b.sql", "because main already holds that number or a higher one"} {
+		if !strings.Contains(words, want) {
+			t.Fatalf("history lacks %q: %q", want, words)
+		}
+	}
+}
+
+// PAR-243: a number that cannot be given for certain sends the card back as a conflict does, with the reason in words, not as a conflict in files.
+func TestANumberThatCannotBeGivenSendsTheCardBackWithTheReason(t *testing.T) {
+	w, host, a, b := twoApproved(t)
+	host.Unnumbered, host.ConflictCard = "two new files in migrations have the number 771", ""
+	approve(t, w, a)
+	look(w, a)
+	body := w.Str(`SELECT body FROM ao.evidence WHERE card_id=$1 AND kind='ci_run' AND title='Conflict with main: a new numbered file needs a new number'`, a)
+	history := w.Str(`SELECT summary FROM ao.history WHERE card_id=$1 AND action='connector.sent_back'`, a)
+	if v := w.View(a); v.Node != "n8" || v.State == "blocked" || !strings.Contains(body, host.Unnumbered) || !strings.Contains(history, host.Unnumbered) || w.merged(a) {
+		t.Fatalf("the card: %+v\n%s\n%s (second %v)", v, body, history, w.merged(b))
+	}
+}
+
 // A card that waits for a person is not in the queue.
 func TestACardWaitingForAPersonGivesUpItsTurn(t *testing.T) {
 	dbtest.Parallel(t)

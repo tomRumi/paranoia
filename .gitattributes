@@ -1,0 +1,6 @@
+# Lists to which each card adds lines of its own, one entry per line: a merge keeps both sides' lines. Their gates (ci/gates/imports.sh, features-map.sh, root-from-release.sh)
+# read the merged list; ci/gates/lists-merge.sh holds merge=union to these three.
+ci/imports.txt merge=union
+ci/features.yaml merge=union
+ci/gates/root-run.txt merge=union
+migrations/*.sql numbered

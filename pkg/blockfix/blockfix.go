@@ -24,6 +24,9 @@ func UnknownModel(provider, model string) string {
 // ModelUnknown matches UnknownModel; the provider's name is the first group.
 var ModelUnknown = regexp.MustCompile(`Provider ([a-z0-9]+(?:-[a-z0-9]+)*) does not know the model `)
 
+// DiskFilled matches the reason of a run ended because it filled the disk (runlimit.Hit.DiskWords): the Health page has the alert and the disk's reading.
+var DiskFilled = regexp.MustCompile(`^This run filled the disk:`)
+
 // ModelsPage is the page a provider's model names are kept on.
 func ModelsPage(provider string) (href, label string) {
 	return "/integrations/providers/" + provider + "/models", "Open the Models page"
@@ -45,6 +48,9 @@ func For(tag, slug, reason string) (href, label string) {
 	}
 	if m := ModelUnknown.FindStringSubmatch(reason); m != nil {
 		return ModelsPage(m[1])
+	}
+	if DiskFilled.MatchString(reason) {
+		return "/health", "Open Health"
 	}
 	if ImageNotBuilt.MatchString(reason) {
 		return boximages.Fix, "Open Health"

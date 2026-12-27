@@ -9,9 +9,10 @@ import (
 
 // Result is how a fired turn ended, read back from the thread: the answer (ok), the system line that ended it (failed), or nothing because the app stopped (interrupted).
 type Result struct {
-	Status string // ok, failed or interrupted
-	Note   string // in words: what the answer or the system line says
-	RunID  int64
+	Status  string // ok, failed or interrupted
+	Note    string // in words: what the answer or the system line says
+	RunID   int64
+	Limited bool // its run failed on the model's limit (harness exit 12)
 }
 
 // ErrFired is the answer for a key that was stored before: the turn it started is not started again.
@@ -41,6 +42,10 @@ func (c *Chats) Fire(ctx context.Context, chatID, by int64, key, text string) (R
 		res.Status = "ok"
 	} else {
 		res.Status = "failed"
+		// a run a person stopped can carry exit 12 too: only a failed one met the limit
+		if err := c.R.DB.QueryRow(ctx, `SELECT coalesce((SELECT status='failed' AND exit_code=12 FROM ao.runs WHERE id=$1), false)`, res.RunID).Scan(&res.Limited); err != nil {
+			return Result{}, err
+		}
 	}
 	return res, nil
 }

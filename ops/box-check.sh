@@ -9,7 +9,8 @@
 #   served    every port tailscale serve publishes on the tailnet has its local service listening
 #   exposure  the firewall is on and drops incoming by default; no allow rule is open to the whole internet (an allow rule must be on tailscale0 or from a private range);
 #             no container port is published past the firewall (Docker's DNAT rules bypass ufw) except on loopback
-#   bounds    the long-running units that carry memory bounds (ao, both Forgejo runners, ollama: proof 0k) have them live
+#   bounds    the long-running units that carry memory bounds (ao, both Forgejo runners, ollama: proof 0k) have them live, and the CI user's network wall, where it is
+#             installed (ops/forgejo/gates-runner.sh), is loaded
 # The outcome is $STATUS (JSON: at, ok, checks [{name, ok, detail}]; mode 644, no secret in it), which the app's box alert reads (pkg/ops BoxCheck): the Health page, the
 # deputy-owner's get_health and the phone show it. It changes nothing on the box. Production only (ops/instance.sh MAIN_ONLY): an instance shares the host and has no check of its own.
 # Only ci/harness-proof/P0l-box-check.sh sets AO_BOXCHECK_TEST_ROOT (a directory standing in for /, every path below it; the tools are stand-ins on its PATH).
@@ -101,8 +102,12 @@ for u in "$U_APP" forgejo-runner forgejo-gates-runner ollama; do
   [ "$(systemctl show "$u" -p LoadState --value 2>/dev/null)" = loaded ] || continue
   mx=$(systemctl show "$u" -p MemoryMax --value 2>/dev/null); [ -n "$mx" ] && [ "$mx" != infinity ] || nb+="$u "
 done
-if [ -n "$nb" ]; then add bounds false "no live memory bound on: $nb(rerun the unit's installer from the release)"
-else add bounds true "ao, the runners and ollama carry their memory bounds"; fi
+bad=""
+[ -z "$nb" ] || bad="no live memory bound on: $nb(rerun the unit's installer from the release)"
+if [ -e "$R/etc/paranoia/ci-wall.nft" ] && ! nft list table inet paranoia_ci >/dev/null 2>&1; then
+  bad="${bad:+$bad; }the network wall of the CI user is installed but not loaded (systemctl reload paranoia-ci-wall, or rerun ops/forgejo/gates-runner.sh)"; fi
+if [ -n "$bad" ]; then add bounds false "$bad"
+else add bounds true "ao, the runners and ollama carry their memory bounds; the CI wall, where installed, is loaded"; fi
 
 ok=true; for c in "${checks[@]}"; do [ "$(jq -r .ok <<<"$c")" = true ] || ok=false; done
 install -d -m 0755 "${STATUS%/*}"

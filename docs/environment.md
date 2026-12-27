@@ -13,7 +13,7 @@ The tab starts with **At a glance**: what is set and what is missing (the image,
 part: **Image**, **Limits**, **Build caches**, **Tool servers**, **Skills** and **Harness**. **Save as a new version** saves them.
 
 1. **Image**: the image every run of the project starts from, pinned by its digest. It is built, or an image on this box is pinned, on **Image…** (below).
-2. **Limits**: memory, CPUs, processes and the state size, the browser profile and whether dangerous tools are allowed in read-write runs.
+2. **Limits**: memory, CPUs, processes, the browser profile and whether dangerous tools are allowed in read-write runs.
 3. **Build caches**: **Folders** (one per line, below `/state`) and **Fill command**, both empty by default. See [Build caches](#build-caches).
 4. **Tool servers**: under **Which tool server answers when a step asks for one**, one select per slot a step of the workflow names (no slot name is typed). Pick a server registered under
    Resources, Tool servers, or **None: this project has none**: those steps then run without it, and every page that shows the plan says so. A slot not answered yet
@@ -80,3 +80,7 @@ this box, so such a skill is no difference: the page names it under **Given and 
 
 `envs/<slug>.json` holds the environment's current version, its skills by qualified name and its slot answers (a server by name, or `"none"`). `projects/<slug>/settings.json`
 no longer carries them; an export from before holds them there, and its import puts them into the environment.
+
+## A full disk
+
+At the disk line of Settings (the one from which new runs are refused), Paranoia looks every 2 seconds at what each live run has written since it started: its work and state folders, its outbox, its build cache folders, the volumes its image declares and the log of its output. A run that wrote at least as much as is still free is ended, and its card is Blocked and not retried by itself. Nothing it wrote is deleted: what it committed on the card's branch is taken into the project's repository, and what it left uncommitted stays in its workspace for the agent's next run on the card. After a run is ended, the others are counted again from that moment. When no run wrote that much, none is ended: new runs wait, and an alert names what takes the space.

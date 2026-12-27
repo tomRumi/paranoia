@@ -351,6 +351,7 @@ type CheckVM struct {
 	FromChat           bool
 	Claim              string // a check run's claimed pass, pending until the product's reading settles it
 	Off                string // the project has no environment: deputy.OffLine
+	Wait               string // a queued check that waits for the model, and until when (deputy LimitWait)
 	Unattended, CanAct bool
 	EvidenceLines      []string
 	VerdictText, Pill  string
@@ -392,6 +393,11 @@ func (c *C) checkVM(ctx context.Context, key string) (CheckVM, error) {
 	}
 	if rec != nil {
 		vm.Recorded = rec.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	if vm.Done && vm.Started && vm.Verdict == "" && vm.RunID == 0 && vm.Off == "" {
+		if vm.Wait, err = c.Checks.LimitWait(ctx, key); err != nil {
+			return vm, err
+		}
 	}
 	if vm.Done && (!vm.Started || vm.Verdict == "") {
 		vm.Unattended, err = c.Checks.Unattended(ctx)
@@ -435,6 +441,11 @@ func (c *C) checkPrint(ctx context.Context, key string) (string, error) {
 		||'|'||coalesce((SELECT e.id::text FROM ao.envs e WHERE e.project_id=p.id),'-')
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id LEFT JOIN ao.deputy_check_latest d ON d.card_id=c.id AND d.placement=c.placement_seq LEFT JOIN ao.runs r ON r.id=d.run_id
 		WHERE p.prefix||'-'||c.no=$1`, key, deputy.Setting).Scan(&s)
+	if err == nil {
+		var wait string // a hold begins, moves and ends without any of the rows above changing
+		wait, err = c.Checks.LimitWait(ctx, key)
+		s += "|" + wait
+	}
 	h := md5.Sum([]byte(s))
 	return hex.EncodeToString(h[:6]), err
 }
@@ -569,7 +580,7 @@ const tplText = `
 {{define "actions"}}<button type="button" class="btn btn-sm btn-outline-secondary d-md-none" id="sessions-open" data-bs-toggle="offcanvas" data-bs-target="#chat-side" aria-controls="chat-side">Sessions</button>{{if .Awaiting}}<span class="badge rounded-pill bg-body-secondary text-body border fw-normal chip" id="await-n" title="Cards that reached Done and have no deputy-owner check yet">{{.Awaiting}} card{{if ne .Awaiting 1}}s{{end}} await deputy check</span>{{if .CanCheckAll}}<form method="post" action="/deputy/check-all" class="chat-inline"><button class="btn btn-sm btn-outline-secondary" id="check-all">Check all</button></form>{{end}}{{end}}<a class="btn btn-sm btn-outline-secondary hm" href="/agents/{{.Agent}}/config">Agent details</a>{{end}}
 
 
-{{define "check"}}<div class="sec" id="deputy-check"><h3>Deputy-owner check</h3>{{if .Verdict}}<div class="row"><span class="badge spill {{.Pill}}" id="check-verdict" data-verdict="{{.Verdict}}">{{.VerdictText}}</span>{{if .Recorded}}<span class="xs mu">{{.Recorded}}{{if gt .Attempt 1}} · attempt {{.Attempt}}{{end}}{{if .FromChat}} · from chat{{end}}</span>{{end}}</div>{{if .Summary}}<div class="sm chat-sum">{{.Summary}}</div>{{end}}{{if .EvidenceLines}}<div class="xs mu chat-ev">{{range $i, $l := .EvidenceLines}}{{if $i}}<br>{{end}}{{$l}}{{end}}</div>{{end}}{{else if .Claim}}<div class="sm" id="check-pending">{{st "running" 12}} The deputy-owner recorded pass: pending, not a verdict yet. It is stored as pass once the proxy log shows the check run's request to the site.</div>{{else if .RunID}}<div class="sm">{{if or (eq .RunStatus "starting") (eq .RunStatus "running")}}{{st "running" 12}} The deputy-owner is checking.{{else}}No verdict yet; the check run ended {{.RunStatus}}.{{end}}</div>{{else if .Off}}<div class="sm mu" id="check-env-off">{{.Off}}.</div>{{else if and .Started .Unattended}}<div class="sm mu" id="check-queued">Queued: it starts when a check slot is free (at most two run at once).</div>{{else if .Started}}<div class="sm mu" id="check-queued">Queued; unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so it waits for Check now.</div>{{else if .Unattended}}<div class="sm mu">The deputy-owner checks this card shortly, or when the owner asks (Check all) if it was done before the checks were installed.</div>{{else}}<div class="sm mu" id="check-off">Unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so this card waits for Check now.</div>{{end}}{{if .RunID}}<a class="xs link" href="/runs/{{.RunID}}">Run R-{{.RunID}}: what it opened and read</a>{{end}}{{if and .CanAct .Done (not .Off) (ne .Verdict "pass") (or (not .Started) .Verdict (and (not .RunID) (not .Unattended)))}}<form method="post" action="/deputy/check/{{.Key}}"><button class="btn btn-sm btn-outline-secondary" id="check-now">{{if .Verdict}}Check again{{else}}Check now{{end}}</button></form>{{end}}</div>{{end}}
+{{define "check"}}<div class="sec" id="deputy-check"><h3>Deputy-owner check</h3>{{if .Verdict}}<div class="row"><span class="badge spill {{.Pill}}" id="check-verdict" data-verdict="{{.Verdict}}">{{.VerdictText}}</span>{{if .Recorded}}<span class="xs mu">{{.Recorded}}{{if gt .Attempt 1}} · attempt {{.Attempt}}{{end}}{{if .FromChat}} · from chat{{end}}</span>{{end}}</div>{{if .Summary}}<div class="sm chat-sum">{{.Summary}}</div>{{end}}{{if .EvidenceLines}}<div class="xs mu chat-ev">{{range $i, $l := .EvidenceLines}}{{if $i}}<br>{{end}}{{$l}}{{end}}</div>{{end}}{{else if .Claim}}<div class="sm" id="check-pending">{{st "running" 12}} The deputy-owner recorded pass: pending, not a verdict yet. It is stored as pass once the proxy log shows the check run's request to the site.</div>{{else if .RunID}}<div class="sm">{{if or (eq .RunStatus "starting") (eq .RunStatus "running")}}{{st "running" 12}} The deputy-owner is checking.{{else}}No verdict yet; the check run ended {{.RunStatus}}.{{end}}</div>{{else if .Off}}<div class="sm mu" id="check-env-off">{{.Off}}.</div>{{else if .Wait}}<div class="sm mu" id="check-queued">{{.Wait}}</div>{{else if and .Started .Unattended}}<div class="sm mu" id="check-queued">Queued: it starts when a check slot is free (at most two run at once).</div>{{else if .Started}}<div class="sm mu" id="check-queued">Queued; unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so it waits for Check now.</div>{{else if .Unattended}}<div class="sm mu">The deputy-owner checks this card shortly, or when the owner asks (Check all) if it was done before the checks were installed.</div>{{else}}<div class="sm mu" id="check-off">Unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so this card waits for Check now.</div>{{end}}{{if .RunID}}<a class="xs link" href="/runs/{{.RunID}}">Run R-{{.RunID}}: what it opened and read</a>{{end}}{{if and .CanAct .Done (not .Off) (ne .Verdict "pass") (or (not .Started) .Verdict (and (not .RunID) (not .Unattended)))}}<form method="post" action="/deputy/check/{{.Key}}"><button class="btn btn-sm btn-outline-secondary" id="check-now">{{if .Verdict}}Check again{{else}}Check now{{end}}</button></form>{{end}}</div>{{end}}
 
 {{define "settings"}}<div class="p-3 p-md-4 mx-auto w-100" style="max-width:48rem"><div class="d-flex align-items-center gap-2 mb-3"><h1 class="h4 m-0">Deputy-owner</h1>{{help "What the deputy-owner may do on its own. Each switch is off until you turn it on; the history names the deputy-owner for every action it takes."}}</div>
 {{with .Err}}<div class="alert alert-danger py-2 small" role="alert">{{.}}</div>{{end}}<div class="table-responsive"><table class="table align-middle stk" id="deputy-switches"><thead><tr><th scope="col">Switch</th><th scope="col">What it does</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead><tbody>

@@ -359,7 +359,7 @@ func changes(c environment.Current, ch environment.Change) []string {
 		out = append(out, "secret files: "+strings.Join(names, ", "))
 	}
 	if c.Limits != ch.Limits || c.Browser != ch.Browser || c.Dangerous != ch.Dangerous {
-		out = append(out, fmt.Sprintf("limits: memory %s, %g CPUs, %d processes, %d MB state, browser %s, dangerous tools %s", ch.Limits.Memory, ch.Limits.CPUs, ch.Limits.Pids, ch.Limits.StateMB,
+		out = append(out, fmt.Sprintf("limits: memory %s, %g CPUs, %d processes, browser %s, dangerous tools %s", ch.Limits.Memory, ch.Limits.CPUs, ch.Limits.Pids,
 			words(ch.Browser, "on", "off"), words(ch.Dangerous, "allowed", "not allowed")))
 	}
 	if !slices.Equal(c.CacheFolders, ch.CacheFolders) || c.CacheCommand != ch.CacheCommand {

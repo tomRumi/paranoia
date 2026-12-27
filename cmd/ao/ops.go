@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"os"
 	"time"
@@ -40,12 +39,7 @@ func startOps(ctx context.Context, e core.Env, w *launcher.Walls) {
 	p := ops.Probes{
 		Disk: func(ctx context.Context) (int, int, error) {
 			used, err := diskUsedPercent(e.RunDir)
-			stop := 90 // readiness' own default when the setting is absent (pkg/ready host.go)
-			var raw []byte
-			if e.DB.QueryRow(ctx, `SELECT value FROM ao.settings WHERE key='disk_stop_pct'`).Scan(&raw) == nil {
-				json.Unmarshal(raw, &stop)
-			}
-			return used, stop, err
+			return used, diskStopPercent(ctx, e.DB), err
 		},
 		Vault: vaultUnsealed, Squid: w.ProxyUp, Memory: memoryUp,
 	}
@@ -68,6 +62,7 @@ func startOps(ctx context.Context, e core.Env, w *launcher.Walls) {
 		ops.Backup{Path: envOr("AO_BACKUP_STATUS", ops.BackupStatusPath), Started: time.Now()}.Cause(), ops.HostMemory{}.Cause(), ops.FailedUnits{}.Cause(),
 		ops.BoxCheck{Path: envOr("AO_BOXCHECK_STATUS", ops.BoxCheckStatusPath), Started: time.Now()}.Cause()}
 	go (&ops.Watch{Alerts: st, Log: lg, Causes: causes}).Run(ctx)
+	go diskGuard(e.DB, w, lg).Run(ctx)
 	go ops.ProviderLimits{Store: st, Log: lg}.Run(ctx)
 	go ops.ScreenWaits{Store: st, Log: lg}.Run(ctx)
 	imgLog := newDeputyImages(e.DB, imageRunner(e.DB, w)) // only its log is read: no build starts here

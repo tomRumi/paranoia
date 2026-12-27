@@ -14,14 +14,14 @@ import (
 	"agent_orchestrator/pkg/launcher"
 )
 
-// dirName is the directory of the bases in the run directory: <run dir>/buildcache/<project id>/<base id>/<folder number>.
-const dirName = "buildcache"
+// DirName is the directory of the bases in the run directory: <run dir>/buildcache/<project id>/<base id>/<folder number>.
+const DirName = "buildcache"
 
 // layerLock is the advisory lock between choosing a base (shared) and removing bases and layers (exclusive): what Clean was told stays true until it has deleted.
 const layerLock = 727005
 
 func projectDir(runDir string, project int64) string {
-	return filepath.Join(runDir, dirName, strconv.FormatInt(project, 10))
+	return filepath.Join(runDir, DirName, strconv.FormatInt(project, 10))
 }
 
 func baseDir(runDir string, project, id int64) string {

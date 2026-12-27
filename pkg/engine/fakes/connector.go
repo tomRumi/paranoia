@@ -47,18 +47,20 @@ type Connector struct {
 type CodeHost struct {
 	CI string // the CI of every request's head: pending, success, failure, cancelled or none ("" = success)
 	// The branch and the request's head (PAR-57). Every call reads them.
-	Moved        string   // "" = the branch is at head-<card>; else the head Update answers with and the request shows
-	Pushed       string   // someone pushed this commit to the card's branch after the runs: nobody has seen it
-	Stale        string   // non-empty: ci_status shows this commit, not the branch's head (an older commit's CI)
-	Conflict     []string // Update answers a conflict in these files
-	Diverged     bool     // Update answers that host and box both moved on
-	ConflictCard string   // "" = Conflict is every card's; else this card's only
-	Base         string   // the commit of main Update says it merged in; "" = none
-	BaseMoves    int      // the next merges answer base_moved, this many
-	FenceCard    string   // only this card's request changes a fence path
-	Silent       bool     // the host answers nothing: every verb but manifest fails, and Update too
-	Log          string   // ci_log's log
-	LogFails     int      // the next ci_log calls fail with LogError, this many
+	Moved        string      // "" = the branch is at head-<card>; else the head Update answers with and the request shows
+	Pushed       string      // someone pushed this commit to the card's branch after the runs: nobody has seen it
+	Stale        string      // non-empty: ci_status shows this commit, not the branch's head (an older commit's CI)
+	Conflict     []string    // Update answers a conflict in these files
+	Diverged     bool        // Update answers that host and box both moved on
+	ConflictCard string      // "" = Conflict is every card's; else this card's only
+	Base         string      // the commit of main Update says it merged in; "" = none
+	Renamed      [][2]string // the numbered files Update says it renamed with that merge
+	Unnumbered   string      // non-empty: Update cannot give a new numbered file its number, for this reason
+	BaseMoves    int         // the next merges answer base_moved, this many
+	FenceCard    string      // only this card's request changes a fence path
+	Silent       bool        // the host answers nothing: every verb but manifest fails, and Update too
+	Log          string      // ci_log's log
+	LogFails     int         // the next ci_log calls fail with LogError, this many
 	LogError     string
 	Jobs         []map[string]any // ci_log's failed jobs; nil: the one job ci.yml / quick with Log
 	NoWork       bool             // the branch holds nothing beyond main
@@ -82,6 +84,11 @@ func (divergedError) Error() string {
 }
 func (divergedError) Diverged() bool { return true }
 
+type unnumberedError string
+
+func (e unnumberedError) Error() string      { return string(e) }
+func (e unnumberedError) Unnumbered() string { return string(e) }
+
 func (h *CodeHost) head(card string) string {
 	if h.Pushed != "" {
 		return h.Pushed
@@ -93,24 +100,26 @@ func (h *CodeHost) head(card string) string {
 }
 
 // Update is the engine's Branches over the fake host: the site profile has no branch.
-func (c *Connector) Update(_ context.Context, _, card string) (head, base string, err error) {
+func (c *Connector) Update(_ context.Context, _, card string) (head, base string, renamed [][2]string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	h := c.Code
 	switch {
 	case h == nil:
-		return "", "", nil
+		return "", "", nil, nil
 	case h.Silent:
-		return "", "", fmt.Errorf("the host did not answer")
+		return "", "", nil, fmt.Errorf("the host did not answer")
 	case h.Conflict != nil && (h.ConflictCard == "" || h.ConflictCard == card):
-		return "", "", conflictError(h.Conflict)
+		return "", "", nil, conflictError(h.Conflict)
+	case h.Unnumbered != "":
+		return "", "", nil, unnumberedError(h.Unnumbered)
 	case h.Diverged:
-		return "", "", divergedError{}
+		return "", "", nil, divergedError{}
 	case h.NoWork:
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	h.updates++
-	return h.head(card), h.Base, nil
+	return h.head(card), h.Base, h.Renamed, nil
 }
 
 func (c *Connector) Head(_ context.Context, _, card string) (string, error) {

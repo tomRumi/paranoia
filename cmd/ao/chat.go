@@ -26,6 +26,7 @@ import (
 	"agent_orchestrator/pkg/deputy/tools"
 	dom "agent_orchestrator/pkg/domain/schedules"
 	"agent_orchestrator/pkg/engine"
+	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/launcher"
 	"agent_orchestrator/pkg/memory"
 	"agent_orchestrator/pkg/ops"
@@ -130,7 +131,7 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 	go watchRuns(appCtx, env, alerts, checks, chats) // the next card of the owner's order, the woken runs and the stops
 	addCuration(appCtx, sq, curator, chats)
 	// a scheduled run is unattended: the same rule as a check
-	loop := &schedule.Loop{Q: sq, F: chats, Alerts: alerts, Unattended: checks.Unattended, Duty: curator.Run, Facts: addReview(appCtx, sq, env.DB),
+	loop := &schedule.Loop{Q: sq, F: chats, Alerts: alerts, Unattended: checks.Unattended, Duty: curator.Run, Limit: hold.Agent{DB: env.DB, Name: deputy.Agent}, Facts: addReview(appCtx, sq, env.DB),
 		Paused: func(ctx context.Context) bool { return store.Paused(ctx, env.DB) }}
 	go loop.Watch(appCtx, 30*time.Second)
 	go func() { <-appCtx.Done(); loop.Wait() }() // a scheduled run in flight ends with the app; Recover at the next start marks it interrupted

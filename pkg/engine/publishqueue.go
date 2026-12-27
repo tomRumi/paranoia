@@ -4,7 +4,10 @@ package engine
 // it alone brings its branch up to date, waits for the checks and merges. The queue is the cards live at Publish, never the effects' status: a Blocked or hand-moved card leaves its effect
 // `started`. The effect's output keeps, beside the pushed head: `turn` (who holds it) and `aside` (the card waits for a person, so it is not in the queue).
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // liveAtPublish joins a card m to the publish effect f of its present visit of its present node.
 const liveAtPublish = `ao.cards m JOIN ao.effects f ON f.card_id=m.id AND f.kind='publish' AND starts_with(f.key, 'card:'||m.uid||':p'||m.placement_seq||':'||m.engine_node||':g')
@@ -54,8 +57,8 @@ func (e *eng) baseMoved(tx Tx, c *card, key, words string) {
 	e.recheck(tx, c, words)
 }
 
-// broughtUp starts the conflict count again after a clean update, and keeps on the card's history which commit of main was brought into its branch, once.
-func (e *eng) broughtUp(tx Tx, c *card, head, base string, clean bool) {
+// broughtUp starts the conflict count again after a clean update, and keeps on the card's history which commit of main was brought into its branch and which numbered files that renamed, once.
+func (e *eng) broughtUp(tx Tx, c *card, head, base string, moved [][2]string, clean bool) {
 	if clean {
 		e.restart(tx, c, conflictRounds)
 	}
@@ -63,6 +66,14 @@ func (e *eng) broughtUp(tx Tx, c *card, head, base string, clean bool) {
 		return
 	}
 	words := fmt.Sprintf("main at %.12s was brought into the card's branch, which is now at %.12s: the update adds only main's commits", base, head)
+	if len(moved) > 0 {
+		var names []string
+		for _, m := range moved {
+			names = append(names, m[0]+" is now "+m[1])
+		}
+		words = fmt.Sprintf("main at %.12s was brought into the card's branch, which is now at %.12s: %s, because main already holds that number or a higher one. Beside main's commits the update changes only these names and the card's lines that say them",
+			base, head, strings.Join(names, ", "))
+	}
 	e.histOnce(tx, c, "connector.updated", words)
 }
 

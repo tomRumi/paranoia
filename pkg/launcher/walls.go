@@ -96,6 +96,8 @@ type Walls struct {
 	// what it wrote. A failure stops Prepare: a run whose evidence cannot be kept is not started. nil: nothing is recorded.
 	Gave func(ctx context.Context, sp contract.WakeSpec, g Given) error
 	Base func(ctx context.Context, sp contract.WakeSpec) (*Base, error) // the shared build cache the run starts on, recorded; nil or no base: none
+	// Prepared is told when the run is prepared, checkout and files in place and no container yet (pkg/diskguard records what its folders hold). nil: nobody.
+	Prepared func(ctx context.Context, sp contract.WakeSpec)
 }
 
 // DefaultLimits are used when nothing says otherwise; an env version overrides them (env_versions.memory, cpus, pids).
@@ -349,7 +351,13 @@ func (w *Walls) Prepare(ctx context.Context, sp contract.WakeSpec) (contract.Wak
 	if err := w.placeSkills(ctx, sp, hosts, base); err != nil { // before the render: the run row records the commit of each skill's source, and ready.md names what is mounted
 		return sp, err
 	}
-	return sp, w.writeRendered(ctx, sp)
+	if err := w.writeRendered(ctx, sp); err != nil {
+		return sp, err
+	}
+	if w.Prepared != nil {
+		w.Prepared(ctx, sp)
+	}
+	return sp, nil
 }
 
 // ProxyUp says whether the egress proxy's container is running (readiness: "squid up").

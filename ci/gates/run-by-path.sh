@@ -5,7 +5,7 @@
 set -euo pipefail; cd "$(dirname "$0")/../.."
 # bad <index listing> <files...>: each repo path a step runs by path whose index mode is not 100755
 bad() { local idx=$1; shift
-  { grep -hoE 'expect_(ok|fail) +"[^"]*" +[^ ;|&)"]+' "$@" | sed -E 's/.*" +//'; sed -nE 's/^ +- (ci\/[^ ]+)( .*)?$/\1/p' ci/features.yaml; } | sort -u | while read -r p; do
+  { grep -hoE 'expect_(ok|fail) +"[^"]*" +[^ ;|&)"]+' "$@" | sed -E 's/.*" +//'; sed -nE 's/^ +- (ci\/features\/[^ ]+\.sh)( .*)?$/\1/p' ci/features.yaml; } | sort -u | while read -r p; do
     m=$(awk -v p="$p" '$4 == p {print $1}' <<<"$idx"); [ -z "$m" ] || [ "$m" = 100755 ] || echo "$p (mode $m)"; done; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 printf 'expect_ok "a step" ci/x.sh --flag\nexpect_fail "b" ci/y.sh\nexpect_ok "c" bin/ao version\n' > "$T/s.sh"

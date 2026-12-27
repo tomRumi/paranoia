@@ -401,31 +401,47 @@ func (s *Store) has(ctx context.Context, repo, rev string) bool {
 // TakeBack reads what the agent committed on the card's branch back into the repository, after a wake in rw mode, and sends the branch to the code host when the project has one. Work the agent left anywhere else (uncommitted or untracked files, commits on
 // another branch) is an error whose words say so, never a quiet success: the engine blocks the card with it.
 func (s *Store) TakeBack(ctx context.Context, project, cardKey, work string) error {
+	_, err := s.takeBack(ctx, project, cardKey, work)
+	return err
+}
+
+// TakeBackCommitted is TakeBack for a run that was ended and could not tidy up: what it committed on the card's branch is taken even when other work is left beside it, which left then says.
+func (s *Store) TakeBackCommitted(ctx context.Context, project, cardKey, work string) (left string, err error) {
+	return s.takeBack(ctx, project, cardKey, work, "committed")
+}
+
+// exitLeft is takeback's exit when the branch was taken and work is left beside it.
+const exitLeft = 13
+
+func (s *Store) takeBack(ctx context.Context, project, cardKey, work string, mode ...string) (left string, err error) {
 	repo, ok := s.Repo(project)
 	if !ok {
-		return nil
+		return "", nil
 	}
 	if _, err := os.Lstat(work); errors.Is(err, fs.ErrNotExist) {
-		return &UnfitWorkError{Words: "the agent's copy of the project is gone"}
+		return "", &UnfitWorkError{Words: "the agent's copy of the project is gone"}
 	}
-	if _, rc, err := s.run(ctx, "takeback", repo, work, s.Image, Branch(cardKey)); err != nil {
-		var se *scriptError
+	_, rc, err := s.run(ctx, append([]string{"takeback", repo, work, s.Image, Branch(cardKey)}, mode...)...)
+	var se *scriptError
+	if rc == exitLeft && errors.As(err, &se) {
+		left = se.said
+	} else if err != nil {
 		if rc == exitAgentWork && errors.As(err, &se) {
-			return &AgentWorkError{Words: se.said}
+			return "", &AgentWorkError{Words: se.said}
 		}
 		if rc == 1 && errors.As(err, &se) && se.said == "" { // the script's `fetch -q` refuses a branch that is not a fast-forward with exit 1 and no word
-			return &UnfitWorkError{Words: "the card branch in the project's repository has moved on since the agent's work"}
+			return "", &UnfitWorkError{Words: "the card branch in the project's repository has moved on since the agent's work"}
 		}
-		return s.imageErr(rc, err)
+		return "", s.imageErr(rc, err)
 	}
-	err := s.remote(ctx, "push", project, Branch(cardKey))
+	err = s.remote(ctx, "push", project, Branch(cardKey))
 	if err != nil && strings.Contains(err.Error(), "! [rejected]") { // the host has commits this box has not; "[remote rejected]" (a hook, a protected branch) is the host's to fix
 		if _, _, merr := s.run(ctx, "keep", repo, Branch(cardKey), unpushed(cardKey, work)); merr != nil {
-			return errors.Join(err, merr)
+			return "", errors.Join(err, merr)
 		}
-		return &UnfitWorkError{Words: "the code host has newer commits on the card branch: " + err.Error()}
+		return "", &UnfitWorkError{Words: "the code host has newer commits on the card branch: " + err.Error()}
 	}
-	return err
+	return left, err
 }
 
 // exitDiverged is pull's exit when the card's branch moved both on the code host and on this box.
@@ -445,25 +461,42 @@ func (e *BaseConflictError) Error() string {
 }
 func (e *BaseConflictError) ConflictFiles() []string { return e.Files }
 
+// BaseUnnumberedError says that the update could not renumber the branch's new numbered files for certain (gitsync.sh renumber), in words. The engine reads Unnumbered.
+type BaseUnnumberedError struct{ Why string }
+
+func (e *BaseUnnumberedError) Error() string {
+	return "main cannot be brought into the card's branch: " + e.Why
+}
+func (e *BaseUnnumberedError) Unnumbered() string { return e.Why }
+
 // Update brings main into the card's branch, from the code host and back to it (never forced), and says where the branch now stands: head is "" when there is no branch or it holds nothing
-// beyond main. base is the commit of main the update merged in, "" when the branch had all of main already. A conflict is a *BaseConflictError, and the branch stays as it was.
-func (s *Store) Update(ctx context.Context, project, cardKey string) (head, base string, err error) {
+// beyond main. base is the commit of main the update merged in, "" when the branch had all of main already; renamed is each numbered file that merge gave a new number, old name and new. A
+// conflict is a *BaseConflictError, a number that cannot be given for certain a *BaseUnnumberedError, and the branch stays as it was.
+func (s *Store) Update(ctx context.Context, project, cardKey string) (head, base string, renamed [][2]string, err error) {
 	if err := s.remote(ctx, "pull", project, Branch(cardKey)); err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	repo, ok := s.Repo(project)
 	if !ok {
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	out, rc, err := s.run(ctx, "update", repo, Branch(cardKey))
-	if rc == 3 {
-		return "", "", &BaseConflictError{Files: strings.Split(strings.TrimPrefix(out, "CONFLICT\n"), "\n")}
+	switch {
+	case rc == 3:
+		return "", "", nil, &BaseConflictError{Files: strings.Split(strings.TrimPrefix(out, "CONFLICT\n"), "\n")}
+	case rc == 12:
+		return "", "", nil, &BaseUnnumberedError{Why: strings.TrimPrefix(out, "UNNUMBERED\n")}
+	case err != nil || out == "":
+		return "", "", nil, err
 	}
-	if err != nil || out == "" {
-		return "", "", err
+	first, rest, _ := strings.Cut(out, "\n")
+	head, base, _ = strings.Cut(first, " ")
+	for _, l := range strings.Split(rest, "\n") {
+		if old, now, ok := strings.Cut(l, "\t"); ok {
+			renamed = append(renamed, [2]string{old, now})
+		}
 	}
-	head, base, _ = strings.Cut(out, " ")
-	return head, strings.TrimSpace(base), s.remote(ctx, "push", project, Branch(cardKey))
+	return head, strings.TrimSpace(base), renamed, s.remote(ctx, "push", project, Branch(cardKey))
 }
 
 // Diff is what the card's branch changes against the project's main, read from the bare repository: the product's own record of the changed files, not anything the agent wrote. A card with no

@@ -65,6 +65,7 @@ type rig struct {
 	during       func() // happens while the merging run works
 	mergeAnswers bool
 	fireErr      error
+	limit        bool // the runs end on the model's limit
 }
 
 func newRig(t *testing.T) *rig {
@@ -145,6 +146,9 @@ func (r *rig) fire(ctx context.Context, chatID, _ int64, _, text string) (chat.R
 	r.texts = append(r.texts, text)
 	if r.fireErr != nil {
 		return chat.Result{}, r.fireErr
+	}
+	if r.limit {
+		return chat.Result{Status: schedules.Failed, Note: "the harness exited with code 12", Limited: true}, nil
 	}
 	if strings.Contains(text, "SERVICE-PROMPT") {
 		if r.during != nil {
@@ -507,5 +511,33 @@ func TestANoteKeptByTheScreeningIsTheDeputysAndIsNotJudgedAgain(t *testing.T) {
 	r.s.notes[0].Status = "unverified"
 	if err := r.c.Kept(context.Background(), "demo", id(1)); err != nil || r.row(1) != "retired owner" || r.s.status(1) != "unverified" {
 		t.Errorf("%v, row %q, note %s", err, r.row(1), r.s.status(1))
+	}
+}
+
+// A firing that met the model's limit, or waited for it, is not recorded ok: it runs again, and the merge batch is not made smaller for it.
+func TestAFiringThatMeetsOrWaitsForTheLimitRunsAgain(t *testing.T) {
+	for what, note := range map[string]string{"deciding": "unverified", "merging": "active"} {
+		r := newRig(t)
+		r.s.add(1, note, "a note")
+		r.limit = true
+		res, body := r.fireNow()
+		if res.Status != schedules.Interrupted || !res.Limited {
+			t.Fatalf("%s, met: %+v %s", what, res, body)
+		}
+		want(t, what, body, "waits: its run ended on the limit of the deputy-owner's model")
+		if max := r.str(`SELECT merge_max FROM ao.memory_baseline WHERE project_id=$1`, r.project); max != "40" {
+			t.Errorf("%s: the batch is now %s", what, max)
+		}
+		r.exec(`UPDATE ao.providers SET hold_since=now(), hold_until=now()+interval '1 hour', hold_timed=true, hold_kind='session limit', hold_seen=now()`)
+		runs := len(r.texts)
+		res, body = r.fireNow()
+		if res.Status != schedules.Interrupted || !res.Limited || len(r.texts) != runs {
+			t.Fatalf("%s, held: %d more runs, %+v %s", what, len(r.texts)-runs, res, body)
+		}
+		r.exec(`UPDATE ao.providers SET hold_since=NULL, hold_until=NULL, hold_timed=false, hold_kind=NULL, hold_seen=NULL`)
+		r.limit = false
+		if res, body = r.fireNow(); res.Status != schedules.OK || res.Limited {
+			t.Fatalf("%s, after: %+v %s", what, res, body)
+		}
 	}
 }

@@ -14,6 +14,12 @@ got = re.findall(r'docker://(\S*gitleaks\S*)', open('.forgejo/workflows/smoke.ym
 if got != [v.get('IMG_GITLEAKS')]: bad.append(f'.forgejo/workflows/smoke.yml: the gitleaks image {got} is not IMG_GITLEAKS of ops/pins.txt')
 above = re.search(r'^(#.*)\nIMG_GITLEAKS=', pins, re.M)
 if not above or v['GITLEAKS_VERSION'] not in re.findall(r'\d+\.\d+\.\d+', above[1]): bad.append('ops/pins.txt: the comment of IMG_GITLEAKS does not name GITLEAKS_VERSION')
+smoke = open('.forgejo/workflows/smoke.yml').read()
+got = re.findall(r'docker://(\S*jqlang\S*)', smoke)
+if got != [v.get('IMG_JQ')]: bad.append(f'.forgejo/workflows/smoke.yml: the jq image {got} is not IMG_JQ of ops/pins.txt')
+if v.get('JQ_SHA256', '?') not in smoke or 'jq-' + v.get('JQ_VERSION', '?') not in smoke: bad.append('.forgejo/workflows/smoke.yml: the jq check does not name JQ_SHA256 and jq-JQ_VERSION of ops/pins.txt')
+above = re.search(r'^(#.*)\nIMG_JQ=', pins, re.M)
+if not above or v.get('JQ_VERSION') not in re.findall(r'\d+\.\d+\.\d+', above[1]): bad.append('ops/pins.txt: the comment of IMG_JQ does not name JQ_VERSION')
 for f, name, key in (('DEPENDENCIES.md', 'Go', 'GO_VERSION'), ('DEPENDENCIES.md', 'OpenBao', 'OPENBAO_VERSION'), ('docs/architecture.md', 'OpenBao', 'OPENBAO_VERSION')):
     for got in re.findall(name + r' (\d+\.\d+\.\d+)', open(f).read()):
         if got != v[key]: bad.append(f'{f}: {name} {got}, but {key} is {v[key]}')

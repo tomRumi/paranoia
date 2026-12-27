@@ -6,7 +6,7 @@ A screen adds files in its own package and touches nothing shared. The API is in
 ## Register and Env
 - `cmd/ao/serve.go` builds one `core.Env` in `startEngine` and passes it to health, chat and workflows (already registered as stubs: `Register(e core.Env)`), so their branches do not edit serve.go.
 - `core.Env` fields: `Core *Server`, `DB *pgxpool.Pool`, `Eng any` (an `engine.Engine`), `Admin any` (a `broker.AdminClient`), `Mem any` (has `MemoryCall`, as `web/screens/memory.Caller`), `Cards any` (a `*store.Cards`), `RunDir string`, `Files string` (artifacts dir), `Redact core.Redactor`, `Probes any` (a `ready.Probes`), `Squid string` (the egress proxy's container, `""` when none is configured).
-  web/core may import only what `ci/imports.txt` allows it, so the parts from other packages are `any`: assert the type named, e.g. `eng := e.Eng.(engine.Engine)`, and add that import to your package's line in `ci/imports.txt`.
+  web/core may import only what `ci/imports.txt` allows it, so the parts from other packages are `any`: assert the type named, e.g. `eng := e.Eng.(engine.Engine)`, and add that import as its own line `<your package> <import>` in `ci/imports.txt`.
   A field the instance has but Env lacks goes into Env (shared, one line in serve.go), not into a branch's own Register call.
 - Routes go on `Core.Mux`, wrapped in `Core.Auth(page, handler)`: `page=true` for pages (redirect to /login), `false` for posts and htmx answers (401).
 - Pages render with `Core.Render(w, r, u, status, core.Page{...})`; the shell picks the sidebar item to highlight from the request path (`navOn`, the longest of the items' `Paths` the path is at or under); a screen does not name it.
@@ -77,9 +77,9 @@ A screen's own rules go in its package:
 It is served at `/static/screens/workflows.css` and linked on every shell page after app.css, so prefix its classes with the screen's name.
 
 ## Migrations
-Each branch numbers its new migrations in its own range: A (v1-a-visibility) `0100-0199`, B (v1-b-deputy) `0200-0299`, C (v1-c-workflows) `0300-0399`. At merge, before it lands on main, a branch renames its files to the next free numbers after main's highest (today `0018`), in their order.
+A new migration takes a number above main's highest. Name it by the file name, `migration NNNN` or `version=NNN`, not by the bare number: when another card took the number first, Paranoia renumbers the file as it brings main into the branch (`.gitattributes`, `ops/git/gitsync.sh renumber`).
 How gaps behave (`pkg/store/store.go`): `Known` sorts files by their number; `Migrate` applies, in order, only the files numbered above the database's version (`ao.schema_version`), and refuses a database newer than the binary; `CheckCompatible` lets `serve` start only when the database is exactly at the binary's highest number.
-So a gap is fine, but a file numbered at or below the database's version is skipped without a word: a database at `0100` never applies a later `0019`. Renumbering at merge therefore strands a branch's database. Branch databases are throwaway test databases, never deployed before merge: drop and re-create them after a rebase, never migrate one forward across a renumbering.
+So a gap is fine, but a database refuses to migrate when an unapplied file is numbered at or below its version: a database at `0100` does not take a later `0019`. Renumbering therefore strands a branch's database. Branch databases are throwaway test databases, never deployed before merge: drop and re-create them after a rebase, never migrate one forward across a renumbering.
 
 ## Owners (v1)
 | Package | Branch |

@@ -142,3 +142,12 @@ func TestALimitIsSaidFirstAndLinksToTheLimits(t *testing.T) {
 		t.Errorf("take-back: %+v", w)
 	}
 }
+
+// PAR-30: a run that only filled the disk says so and links to no limit: none of the project's limits would help.
+func TestAFilledDiskIsSaidWithNoLinkToTheLimits(t *testing.T) {
+	h := &runlimit.Hit{Disk: true, DiskBytes: 3 << 30, DiskFolder: "/work"}
+	w := explain(whyIn{Status: "failed", Tag: "INFRA", Project: "jr1", Card: "JR-1", Reason: h.DiskWords(), Limit: h})
+	if w.Words != h.DiskWords() || w.Href == runlimit.Href("jr1") || !w.RerunHelps {
+		t.Errorf("%+v", w)
+	}
+}

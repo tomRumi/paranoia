@@ -304,7 +304,7 @@ func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liv
 	if asked == nil && st.Status == "exited" && handedIn(st.Result) && e.endedWithResult(tx, r.ID) { // stopped by this engine: the ending is its own, not a fault from outside
 		st.ExitCode, st.OOMKilled = 0, false
 	}
-	o := classify(seen{run: r, st: st, asked: asked, now: l.at, grace: e.cfg.StartGrace, node: n.Cfg.Name, question: e.hasOpenQuestion(tx, r, st, asked), research: e.hasResearch(tx, r, st, asked), tookBack: l.tookBack, hung: l.hung, hungTag: l.hungTag, refusal: e.configRefusal(tx, r, st, asked), slug: c.Slug})
+	o := classify(seen{run: r, st: st, asked: asked, now: l.at, grace: e.cfg.StartGrace, node: n.Cfg.Name, question: e.hasOpenQuestion(tx, r, st, asked), research: e.hasResearch(tx, r, st, asked), tookBack: l.tookBack, hung: l.hung, hungTag: l.hungTag, refusal: e.configRefusal(tx, r, st, asked), slug: c.Slug, disk: diskHit(tx, r.ID)})
 	if o.end != nil {
 		var exited *contract.ContainerState
 		if o.exit {
@@ -404,7 +404,7 @@ func (e *eng) recordLimit(tx Tx, run int64, h runlimit.Hit) {
 	if err != nil {
 		panic(err)
 	}
-	tx.X(`UPDATE ao.runs SET limit_hit=$2::jsonb WHERE id=$1`, run, string(raw))
+	tx.X(`UPDATE ao.runs SET limit_hit=coalesce(limit_hit, '{}'::jsonb) || $2::jsonb WHERE id=$1`, run, string(raw))
 }
 
 // sessionNote puts the harness's remark about the conversation on the card (slice-3 review, finding 1): a run woken to continue an earlier conversation that its harness did not hold started

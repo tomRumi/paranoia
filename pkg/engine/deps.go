@@ -39,10 +39,11 @@ type Connector interface {
 
 // Branches brings main into the card's branch of a project whose repository is on the code host, before its CI is read (pkg/gitsync). head is "" when the branch holds nothing
 // beyond main; base is the commit of main the update
-// merged in, "" when the branch had all of main already. An error with ConflictFiles() names the files; one with Diverged() needs a person.
+// merged in, "" when the branch had all of main already; renamed is each numbered file that merge gave a new number, old name and new. An error with ConflictFiles() names the files, one with
+// Unnumbered() says why a number could not be given, and one with Diverged() needs a person.
 // Head is the branch's head ("" when it holds nothing beyond main). Unseen lists the commits of head that a run that was given seen did not see, clean merges of main not counted.
 type Branches interface {
-	Update(ctx context.Context, project, cardKey string) (head, base string, err error)
+	Update(ctx context.Context, project, cardKey string) (head, base string, renamed [][2]string, err error)
 	Head(ctx context.Context, project, cardKey string) (string, error)
 	Unseen(ctx context.Context, project, head, seen string) ([]contract.Commit, error)
 }

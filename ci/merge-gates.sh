@@ -42,7 +42,8 @@ fail_blocks() { local f; f=$(awk '/^[ \t]+FAIL  / {print; k=0; next} /^[ \t]*---
 
 build() { go build -trimpath -o bin/ ./cmd/... && go build -o bin/engd ./ci/engine/engd; }
 
-run_gates() { local g; for g in ci/gates/*.sh; do bash "$g" >"$L/$(basename "$g").log" 2>&1 || { red "$g"; tail_log "$L/$(basename "$g").log"; }; done; }
+# MIGRATION_SETTLED: a pull request to main brings migrations that are on next already, and no update gives them another number (ci/gates/migration-compat.sh)
+run_gates() { local g; for g in ci/gates/*.sh; do MIGRATION_SETTLED=1 bash "$g" >"$L/$(basename "$g").log" 2>&1 || { red "$g"; tail_log "$L/$(basename "$g").log"; }; done; }
 
 # ci/checks.sh holds gofmt and no ci/gates does (PR #68 drift, 2026-11-22)
 gofmt_gate() { local u; u=$(gofmt -l $(git ls-files "*.go" ":!vendor")) || true; [ -z "$u" ] || red "gofmt: $u"; }

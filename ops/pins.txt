@@ -53,6 +53,11 @@ GITLEAKS_URL=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitl
 GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 # IMG_GITLEAKS: the official image of gitleaks 8.30.1; a card's job takes the program out of it (.forgejo/workflows/smoke.yml)
 IMG_GITLEAKS=ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+# jq: a card's job runs tests that call it, and its Go image has none. JQ_SHA256 is of /jq in the image = jq-linux-amd64 of the release jq-1.7.1 (its sha256sum.txt), read 2026-12-27 (PAR-214).
+JQ_VERSION=1.7.1
+JQ_SHA256=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+# IMG_JQ: the official image of jq 1.7.1 (the multi-platform list); the job takes /jq out of it (.forgejo/workflows/smoke.yml)
+IMG_JQ=ghcr.io/jqlang/jq@sha256:096b83865ad59b5b02841f103f83f45c51318394331bf1995e187ea3be937432
 # tailscale: the box's only way in (ops/install.sh). From tailscale's own apt repository for the box's Ubuntu (26.04 = resolute), at the box's version; the repository key's sha256
 # is checked, apt checks the package against that key.
 TAILSCALE_VERSION=1.104.5

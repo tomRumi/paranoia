@@ -46,7 +46,11 @@ func scheduleActions(s Services) []Action {
 					}
 					rows := []scheduleRow{}
 					for _, x := range l {
-						rows = append(rows, scheduleRow{x.ID, x.Name, x.Prompt, x.Spec, x.Enabled, x.NextRunAt.UTC().Format("2006-01-02 15:04 UTC"), x.LastStatus, x.LastNote, x.FailStreak})
+						status, note := x.LastStatus, x.LastNote
+						if x.Waiting != "" {
+							status, note = "waiting", x.Waiting
+						}
+						rows = append(rows, scheduleRow{x.ID, x.Name, x.Prompt, x.Spec, x.Enabled, x.NextRunAt.UTC().Format("2006-01-02 15:04 UTC"), status, note, x.FailStreak})
 					}
 					return Done{Summary: fmt.Sprintf("%d scheduled task(s)", len(rows)), Result: rows}, nil
 				}

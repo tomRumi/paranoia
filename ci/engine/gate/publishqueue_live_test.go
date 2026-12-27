@@ -104,10 +104,16 @@ func TestTwoApprovedCardsArePublishedOnARealForgejo(t *testing.T) {
 		return b.Commit.ID
 	}
 	w.FL.HeadOf = func(s contract.WakeSpec) string { return headOf(s.CardKey) }
+	write := func(branch, file, text string) {
+		t.Helper()
+		api("POST", "/contents/"+file, map[string]any{"branch": branch, "message": file, "content": base64.StdEncoding.EncodeToString([]byte(text))})
+	}
 	commit := func(branch, file string) {
 		t.Helper()
-		api("POST", "/contents/"+file, map[string]any{"branch": branch, "message": file, "content": base64.StdEncoding.EncodeToString([]byte(file + "\n"))})
+		write(branch, file, file+"\n")
 	}
+	// PAR-243: main marks its numbered files, and the two cards take the same number
+	write("main", ".gitattributes", "migrations/*.sql numbered\n")
 	// card brings a card to the owner's gate with one commit on its branch, made while its Implement step runs.
 	card := func(title, file string) int64 {
 		id := w.NewCard(title)
@@ -116,7 +122,7 @@ func TestTwoApprovedCardsArePublishedOnARealForgejo(t *testing.T) {
 		w.WalkTo(id, "n15", "waiting_gate")
 		return id
 	}
-	a, b := card("first", "first.txt"), card("second", "second.txt")
+	a, b := card("first", "migrations/0001_first.sql"), card("second", "migrations/0001_second.sql")
 	commit("main", "newer-on-main.txt") // both branches now lack the newest main
 
 	// the host itself, asked to merge a branch that lacks main's newest commit, is read as a moved base
@@ -144,8 +150,11 @@ func TestTwoApprovedCardsArePublishedOnARealForgejo(t *testing.T) {
 		look(w, b)
 		time.Sleep(2 * time.Second)
 	}
-	for _, f := range []string{"first.txt", "second.txt", "newer-on-main.txt"} {
+	for _, f := range []string{"migrations/0001_first.sql", "migrations/0002_second.sql", "newer-on-main.txt"} {
 		api("GET", "/contents/"+f+"?ref=main", nil)
+	}
+	if words := w.Str(`SELECT string_agg(summary, ' ') FROM ao.history WHERE card_id=$1 AND action='connector.updated'`, b); !strings.Contains(words, "migrations/0001_second.sql is now migrations/0002_second.sql") {
+		t.Fatalf("the second card does not name its renamed file: %q", words)
 	}
 	for _, id := range []int64{a, b} {
 		if n := w.Int(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='connector.updated'`, id); n < 1 {

@@ -46,7 +46,8 @@ type Checks struct {
 	Cap      int      // checks in flight at once; default 2
 	// ClaimWait is how long after a check run's end a claimed web pass waits for the proxy log to be read; then it is cannot_check in words. Default 10 minutes.
 	ClaimWait time.Duration
-	mu        sync.Mutex // one Tick at a time: the cap is counted and filled under it
+	Now       func() time.Time // nil: the clock (tests set it)
+	mu        sync.Mutex       // one Tick at a time: the cap is counted and filled under it
 	wg        sync.WaitGroup
 	lifeOnce  sync.Once
 	life      context.Context // the follow of the check runs in flight; Stop ends it

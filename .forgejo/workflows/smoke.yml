@@ -78,7 +78,8 @@ jobs:
           git init -q .
           git fetch -q "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" '+refs/heads/*:refs/remotes/origin/*'
           git checkout -q "${{ forgejo.sha }}"
-          mkdir -m 0777 .gl   # where the next step, whatever user its image has, leaves the program
+          mkdir -m 0777 .gl   # where the next steps, whatever user their image has, leave the programs
+          CGO_ENABLED=0 go build -buildvcs=false -o .gl/jqcopy ./ci/jqcopy   # static: the jq image has no shell and no libc
       # The job has no way out to download gitleaks (ops/forgejo/runner.sh); the runner fetches this image from outside the job's network. = IMG_GITLEAKS in ops/pins.txt
       - name: gitleaks out of its image
         if: env.CARD == 'true'
@@ -87,12 +88,26 @@ jobs:
         with:
           entrypoint: /bin/sh
           args: -c 'cp "$(command -v gitleaks)" "$GITHUB_WORKSPACE/.gl/gitleaks"'
+      # The job's Go image has no jq. = IMG_JQ in ops/pins.txt
+      - name: jq out of its image
+        if: env.CARD == 'true'
+        continue-on-error: true   # the step after the next ends the job and puts the reason where it is posted
+        uses: docker://ghcr.io/jqlang/jq@sha256:096b83865ad59b5b02841f103f83f45c51318394331bf1995e187ea3be937432
+        with:
+          entrypoint: ${{ github.workspace }}/.gl/jqcopy
+          args: ${{ github.workspace }}/.gl/jq
       - name: gitleaks is there, outside the tree
         if: env.CARD == 'true'
         run: |
           [ ! -f .gl/gitleaks ] || install -D -m 0755 .gl/gitleaks /usr/local/lib/paranoia/gitleaks
+          [ ! -f .gl/jq ] || install -m 0755 .gl/jq /usr/local/bin/jq
           rm -rf .gl
           [ -x /usr/local/lib/paranoia/gitleaks ] || { echo "RED      secrets: the step 'gitleaks out of its image' left no gitleaks: its own log in this job says why" | tee /tmp/card-check.log; exit 1; }
+      - name: jq is there, and it is the official one   # JQ_VERSION and JQ_SHA256 of ops/pins.txt
+        if: env.CARD == 'true'
+        run: |
+          echo "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5  /usr/local/bin/jq" | sha256sum -c - && [ "$(/usr/local/bin/jq --version)" = jq-1.7.1 ] \
+            || { echo "RED      jq: the step 'jq out of its image' left no jq 1.7.1 of the pinned sha256: its own log in this job says why" | tee /tmp/card-check.log; exit 1; }
       - name: quick gates and the tests of what changed
         if: env.CARD == 'true'
         run: |

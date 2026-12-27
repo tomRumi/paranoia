@@ -16,6 +16,7 @@ mkdir -p cmd/x ci/engine/engd ci/gates ci/harness-contract ci/features ops harne
 printf 'module fixture\n\ngo 1.21\n' > go.mod
 printf 'package main\n\nfunc main() {}\n' | tee cmd/x/main.go > ci/engine/engd/main.go
 printf '#!/bin/sh\n[ -d "$AO_JOB_GOCACHE" ] && [ "$GOCACHE" = "$AO_JOB_GOCACHE" ] && echo "$GOCACHE" >> "$SEEN_CACHE"\nexit 0\n' > ci/gates/ok.sh
+printf '#!/bin/sh\n[ "${MIGRATION_SETTLED:-}" = 1 ] || { echo "the gates were not told that the migration numbers are settled"; exit 1; }\n' > ci/gates/settled.sh
 printf '#!/bin/sh\necho "ITEM RESULT: ALL PASS"\n' > ci/harness-contract/run.sh
 touch ops/.keep harness/fake/.keep pkg/.keep; cp "$src/ci/merge-gates.sh" ci/merge-gates.sh
 printf 'import os\nprint(open(os.environ["FIXTURE_STEPS"]).read(), end="")\n' > ci/features/features.py   # the steps file of the test, not the repository's map

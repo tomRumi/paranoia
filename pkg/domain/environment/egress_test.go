@@ -28,10 +28,10 @@ func TestParseEgressReadsTheTypedListAndRefusesInWords(t *testing.T) {
 
 // The limits a version may hold, in words.
 func TestLimitsCheck(t *testing.T) {
-	if err := (Limits{Memory: "2g", CPUs: 2, Pids: 256, StateMB: 512}).Check(); err != nil {
+	if err := (Limits{Memory: "2g", CPUs: 2, Pids: 256}).Check(); err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range []Limits{{Memory: "2", CPUs: 2, Pids: 256, StateMB: 512}, {Memory: "2g", CPUs: 0, Pids: 256, StateMB: 512}, {Memory: "2g", CPUs: 2, Pids: 1, StateMB: 512}, {Memory: "2g", CPUs: 2, Pids: 256, StateMB: 1}} {
+	for _, l := range []Limits{{Memory: "2", CPUs: 2, Pids: 256}, {Memory: "2g", CPUs: 0, Pids: 256}, {Memory: "2g", CPUs: 2, Pids: 1}} {
 		if l.Check() == nil {
 			t.Errorf("%+v passed", l)
 		}

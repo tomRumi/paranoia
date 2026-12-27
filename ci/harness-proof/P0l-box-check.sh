@@ -6,6 +6,7 @@
 #      each check is red and names what it found, the status says not ok, the script exits 1
 #   5. the tailnet is checked only where it is the chosen access: a local install without Tailscale has no such check and no fault of it (the firewall warning stays), a
 #      recorded tailscale choice with Tailscale stopped is red, and an install from before the choice (an app.env, nothing recorded) counts as tailscale
+#   6. the CI user's network wall: red when its rules file is there and the table is not; a box without the file is not asked
 #   4. the timer counts from its own start, not from boot (its first install happens during a deploy, long after boot)
 #   3. what is not a fault stays green: a oneshot that ended, a unit whose condition does not hold, a socket-started service, a failed unit whose file is gone, an allow rule
 #      on tailscale0 or from a private range, a container port on loopback
@@ -66,7 +67,12 @@ S iptables <<'X'
 echo "-A DOCKER -d 127.0.0.1/32 ! -i br-x -p tcp -m tcp --dport 2586 -j DNAT --to-destination 172.21.0.2:80"
 [ ! -e $P/published ] || echo "-A DOCKER ! -i br-x -p tcp -m tcp --dport 3000 -j DNAT --to-destination 172.21.0.3:8080"
 X
+S nft <<'X'
+#!/bin/bash
+[ ! -e $P/no_wall ]
+X
 export PATH=$T/bin:$PATH
+mkdir -p $T/r/etc/paranoia; touch $T/r/etc/paranoia/ci-wall.nft
 # the box: name type active condition result exited triggeredby memorymax ("-" none)
 good() { cat > $T/units <<'U'
 ao.service simple active yes success 0 - 1610612736
@@ -83,7 +89,7 @@ ao_app:ao-squid.service simple active yes success 0 - infinity
 ao_app:ao-watchdog.timer - active yes - 0 - infinity
 U
 printf 'gone-probe.service not-found failed failed gone-probe.service\n' > $T/failed; printf 'ao_app:old-stack.service not-found failed failed x\n' >> $T/failed
-rm -f $T/upgrade $T/ts_down $T/dead_serve $T/open $T/published $T/r/var/run/reboot-required; }
+rm -f $T/no_wall $T/upgrade $T/ts_down $T/dead_serve $T/open $T/published $T/r/var/run/reboot-required; }
 st() { jq -r --arg n "$1" '.checks[] | select(.name==$n) | "\(.ok) \(.detail)"' $T/r/var/lib/paranoia/boxcheck/ao.json; }
 
 good; out=$(bash ops/box-check.sh 2>&1); rc=$?
@@ -109,6 +115,11 @@ want exposure "container ports published past the firewall: 3000"
 want bounds "forgejo-runner"
 [[ "$(st services)" != *gone-probe* ]] && [[ "$(st services)" != *old-stack* ]] && pass "3. failed units whose file is gone are left out" || fail "3. gone units named: $(st services)"
 [[ "$(st exposure)" != *8650* ]] && [[ "$(st exposure)" != *2586* ]] && pass "3. a private-range rule and a loopback container port are not exposure" || fail "3. exposure: $(st exposure)"
+good; touch $T/no_wall; bash ops/box-check.sh >/dev/null 2>&1; rc=$?
+[ $rc = 1 ] && [[ "$(st bounds)" == false*"network wall of the CI user is installed but not loaded"* ]] && pass "6. the CI wall installed and its table gone: red" || fail "6. wall gone: rc=$rc $(st bounds)"
+rm $T/r/etc/paranoia/ci-wall.nft; bash ops/box-check.sh >/dev/null 2>&1; rc=$?
+[[ "$(st bounds)" == true* ]] && pass "6. a box where the wall was never installed is not asked for it" || fail "6. no wall installed: rc=$rc $(st bounds)"
+touch $T/r/etc/paranoia/ci-wall.nft
 has_ts() { jq -e '[.checks[].name] | index("tailscale")' $T/r/var/lib/paranoia/boxcheck/ao.json >/dev/null; }
 rm $T/r/boot/vmlinuz-7.0.0-50-generic; good; touch $T/ts_down; access local; out=$(bash ops/box-check.sh 2>&1); rc=$?
 [ $rc = 0 ] && ! has_ts && [ "$(jq '.checks|length' $T/r/var/lib/paranoia/boxcheck/ao.json)" = 6 ] && pass "5. local access without Tailscale: no Tailscale check, the box passes" || fail "5. local: rc=$rc $(tail -n 8 <<<"$out")"

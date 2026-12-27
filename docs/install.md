@@ -51,6 +51,24 @@ The dev-box layer is a layer: `--profile devbox <key>` on a product install adds
 production install from before the profile existed (it has an `app.env`), counts as devbox, so the box that builds Paranoia keeps its behaviour. An instance (`--instance <name>`)
 has no profile of its own; it shares its box's parts.
 
+**The wall around the CI user.** A card's workflow runs as `ao_ci` before anyone approved it. So `ops/forgejo/gates-runner.sh` (run as root, safe to run again) gives `ao_ci`
+and the container ids of `/etc/subuid` no new connection to another machine of a private network (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, fc00::/7, fe80::/10),
+and none to multicast or broadcast; a connection is refused at once (over IPv4 as "no route to host"). Open stay: the box's own addresses, loopback, the Internet, and port 53 of the box's resolvers that lie in those
+ranges. The rules are `/etc/paranoia/ci-wall.nft`, loaded by `paranoia-ci-wall.service` before the network; the runner does not start without it, and the box check is red when
+the table is gone. After a change use `systemctl reload paranoia-ci-wall`, not restart (a restart restarts the runner and kills its job).
+
+On a box with Tailscale the installer also closes `/run/tailscale` to every account but root, because `tailscaled` would connect on a caller's behalf, past the wall: **any
+other account, an admin's own included, then needs `sudo` for the `tailscale` command** (a Tailscale operator account too). `tailscaled` is not restarted. Do not give it a
+proxy listener (`--socks5-server`, `--outbound-http-proxy-listen`): a CI job would pass the wall through it.
+
+To undo: `rm /etc/systemd/system/tailscaled.service.d/paranoia-ci-wall.conf; systemctl daemon-reload; chmod 0755 /run/tailscale`. For the wall itself, take the
+`Requires=paranoia-ci-wall.service` line out of `forgejo-gates-runner.service`, then `systemctl disable paranoia-ci-wall`, `nft delete table inet paranoia_ci`,
+`rm /etc/paranoia/ci-wall.nft`.
+
+**The branch where cards collect.** `ops/forgejo/repo.sh` (as root, with `FJ_URL` and `FJ_ADMIN_PASSWORD`) lets only the bot and the admin push or merge `next`
+(`FJ_COLLECT`); a CI job's own token may otherwise push to it. Undo: delete that branch rule in Forgejo. An update of Paranoia runs neither script: root runs both once on a
+server that was set up before them.
+
 **Test modules.** `--test-modules` is for a test install only (the CI acceptance VM; production never passes it). It records `AO_TEST_MODULES=yes`, and each deploy then
 installs the product's test modules with the connectors (`ops/install-connectors.sh --with-test-modules`): `seed/connectors/fake` (a site connector) and
 `seed/connectors/fake-provider` (a model provider with no key, for the fake harness). Both say `"test": true` in their manifest, and pages mark them. The install also starts the
@@ -91,7 +109,7 @@ yourself (`--prove`, below; that takes a box set up as ours, with the CI user an
 
 The build machine needs (read from `ops/build.sh` and `ops/harness-stage.sh`):
 - **Linux on x86-64.** The pinned downloads are the `linux-amd64` Go, the `linux-x64` Pi and the `linux-x64` Claude CLI. Other architectures are not built.
-- **Tools:** bash, git (with the history of the clone), curl, tar, gzip, sha256sum, openssl, jq, and GNU coreutils and findutils (`find`, `xargs`, `install`). No C compiler: the build is static Go.
+- **Tools:** bash, git 2.41 or later (with the history of the clone), curl, tar, gzip, sha256sum, openssl, jq, and GNU coreutils and findutils (`find`, `xargs`, `install`). No C compiler: the build is static Go.
 - **Network** to `go.dev` (the Go of `ops/pins.txt`, checked against its sha256), `github.com` (Pi) and `registry.npmjs.org` (the Claude CLI); each download is checked against the hash in `ops/pins.txt`.
   The memory service's modules come from the Go proxy, only when it is built (below).
 - **Disk:** about 3 GB free. Measured: the caches in `BUILD_HOME` are about 1.1 GB (Go 0.27, modules 0.37, build cache 0.31, harness downloads 0.18), the tree being built about 0.5 GB, the tarball about 0.25 GB.

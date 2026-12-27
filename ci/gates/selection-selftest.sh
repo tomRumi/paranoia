@@ -51,7 +51,7 @@ grep -q '^engine-backend|' <<<"$sc" && ! grep -q '^cards-ui|' <<<"$sc" && ! grep
 om=$(mktemp); trap 'rm -rf "$T" "$om"' EXIT
 plan_old() { python3 -I ci/features/features.py steps --old-map "$om" --files "$@"; }
 suites() { grep -E '^[a-z]+-(backend|ui)\|' <<<"$1" | cut -d'|' -f1 | tr '\n' ' '; }
-sed 's#pkg/naive/, ##' ci/features.yaml > "$om"; cmp -s "$om" ci/features.yaml && fail "(g) the fixture map did not differ"
+sed '/- pkg\/naive\/$/d' ci/features.yaml > "$om"; cmp -s "$om" ci/features.yaml && fail "(g) the fixture map did not differ"
 m=$(plan_old ci/features.yaml) || fail "steps failed on a map edit"
 [ "$(suites "$m")" = "engine-backend " ] || fail "(g) a map edit of one entry selected: $(suites "$m")"
 { cat ci/features.yaml; echo '# one more comment'; } > "$om"
@@ -87,10 +87,10 @@ git clone -q --no-hardlinks "$src" "$cl/t" 2>/dev/null; cp ci/features/features.
 ( cd "$cl/t" && git config user.email t@t && git config user.name t && git commit -q --allow-empty -am base )
 cplan() { ( cd "$cl/t" && python3 -I ci/features/features.py steps --old-map "$cl/real.yaml" --files "$@" ); }
 # (l1) ownership is read under the old and the new map: a path the new map makes not_code, or hands to another feature, still selects the old owner
-sed -i 's#^not_code: \[#not_code: [pkg/engine/move.go, #' "$cl/t/ci/features.yaml"
+sed -i 's#^not_code:$#&\n  - pkg/engine/move.go#' "$cl/t/ci/features.yaml"
 l=$(cplan ci/features.yaml pkg/engine/move.go) || fail "steps failed (l1)"
 grep -q '^engine-backend|' <<<"$l" || fail "(l1) a path made not_code selected: $(suites "$l")"
-( cd "$cl/t" && git checkout -q ci/features.yaml ); sed -i '/^  deputy:/,/^    backend:/ s#^    code: \[#    code: [pkg/engine/move.go, #' "$cl/t/ci/features.yaml"
+( cd "$cl/t" && git checkout -q ci/features.yaml ); sed -i '/^  deputy:/,/^    backend:/ s#^    code:$#&\n      - pkg/engine/move.go#' "$cl/t/ci/features.yaml"
 l=$(cplan ci/features.yaml pkg/engine/move.go) || fail "steps failed (l2)"
 grep -q '^engine-backend|' <<<"$l" && grep -q '^deputy-backend|' <<<"$l" || fail "(l2) a path moved to deputy selected: $(suites "$l")"
 ( cd "$cl/t" && git checkout -q ci/features.yaml )
@@ -102,7 +102,7 @@ grep -q '^engine-backend' <<<"$m" || fail "(m) a moved migration selected: $(tr 
 ( cd "$cl/t" && git reset -q --hard HEAD~1 )
 echo "ok   merge-gates-selftest: (m) a renamed path still selects what its old path selected"
 # (n) a rig file stays rig whatever the map names: ci/chain.sh as a file entry of a feature still selects every suite
-sed -i '/^  deputy:/,/^    backend:/ s#^    code: \[#    code: [ci/chain.sh, #' "$cl/t/ci/features.yaml"
+sed -i '/^  deputy:/,/^    backend:/ s#^    code:$#&\n      - ci/chain.sh#' "$cl/t/ci/features.yaml"
 n=$(cd "$cl/t" && python3 -I ci/features/features.py steps --files ci/chain.sh) || fail "steps failed (n)"
 grep -q '^cards-ui|' <<<"$n" && grep -q '^engine-backend|' <<<"$n" || fail "(n) a rig file named by the map left the rig"
 ( cd "$cl/t" && git checkout -q ci/features.yaml )

@@ -57,8 +57,8 @@ func GiveProjectEnv(ctx context.Context, q Execer, projectID, from, by int64) (e
 		return 0, fmt.Errorf("the project %s cannot get its environment: %w", slug, err)
 	}
 	var ev int64
-	if err := q.QueryRow(ctx, `INSERT INTO ao.env_versions(env_id, version, image_ref, image_digest, tools, mcp_server_ids, egress, secrets, memory, cpus, pids, shm, state_max_mb, browser, allow_dangerous, skills, slots, note, created_by, cache_folders, cache_command)
-		SELECT $1, 1, image_ref, image_digest, tools, mcp_server_ids, egress, secrets, memory, cpus, pids, shm, state_max_mb, browser, allow_dangerous,
+	if err := q.QueryRow(ctx, `INSERT INTO ao.env_versions(env_id, version, image_ref, image_digest, tools, mcp_server_ids, egress, secrets, memory, cpus, pids, shm, browser, allow_dangerous, skills, slots, note, created_by, cache_folders, cache_command)
+		SELECT $1, 1, image_ref, image_digest, tools, mcp_server_ids, egress, secrets, memory, cpus, pids, shm, browser, allow_dangerous,
 			'{}', '{}', $3, $4, cache_folders, cache_command
 		FROM ao.env_versions WHERE id=(SELECT current_version_id FROM ao.envs WHERE id=$2) RETURNING id`,
 		envID, from, fmt.Sprintf("copied from %s v%d", fromName, fromVer), by).Scan(&ev); err != nil {
@@ -93,7 +93,7 @@ type EnvChange struct {
 	Egress, Secrets    []byte   // JSON; nil: copied
 	Memory             *string
 	CPUs               *float64
-	Pids, StateMB      *int
+	Pids               *int
 	Browser, Dangerous *bool
 	Skills             []string                          // nil: copied; empty: none
 	Slots              map[string]environment.SlotAnswer // merged into the current answers, slot by slot (nil: copied)
@@ -134,13 +134,13 @@ func NewEnvVersion(ctx context.Context, q Execer, envID, by int64, ch EnvChange)
 		folders = ch.CacheFolders
 	}
 	var id int64
-	if err := q.QueryRow(ctx, `INSERT INTO ao.env_versions(env_id,version,image_ref,image_digest,tools,mcp_server_ids,egress,secrets,memory,cpus,pids,shm,state_max_mb,browser,allow_dangerous,skills,slots,note,created_by,cache_folders,cache_command)
+	if err := q.QueryRow(ctx, `INSERT INTO ao.env_versions(env_id,version,image_ref,image_digest,tools,mcp_server_ids,egress,secrets,memory,cpus,pids,shm,browser,allow_dangerous,skills,slots,note,created_by,cache_folders,cache_command)
 		SELECT env_id, version+1, coalesce($2::text,image_ref), CASE WHEN $3::text IS NOT NULL THEN $3 WHEN image_ref=coalesce($2::text,image_ref) THEN image_digest END,
 			coalesce(to_jsonb($4::text[]),tools), coalesce($5::bigint[],mcp_server_ids), coalesce($6::jsonb,egress), coalesce($7::jsonb,secrets), coalesce($8::text,memory),
-			coalesce($9::numeric,cpus), coalesce($10::integer,pids), shm, coalesce($11::integer,state_max_mb), coalesce($12::boolean,browser), coalesce($13::boolean,allow_dangerous),
-			coalesce($16::text[],skills), CASE WHEN $18 THEN coalesce($17::jsonb,'{}') ELSE slots || coalesce($17::jsonb,'{}') END, $14, $15, coalesce($19::text[],cache_folders), coalesce($20::text,cache_command)
+			coalesce($9::numeric,cpus), coalesce($10::integer,pids), shm, coalesce($11::boolean,browser), coalesce($12::boolean,allow_dangerous),
+			coalesce($15::text[],skills), CASE WHEN $17 THEN coalesce($16::jsonb,'{}') ELSE slots || coalesce($16::jsonb,'{}') END, $13, $14, coalesce($18::text[],cache_folders), coalesce($19::text,cache_command)
 		FROM ao.env_versions WHERE id=$1 RETURNING id`,
-		cur, ch.Image, ch.Digest, tools, mcp, ch.Egress, ch.Secrets, ch.Memory, ch.CPUs, ch.Pids, ch.StateMB, ch.Browser, ch.Dangerous, ch.Note, by, skills, slots, ch.ReplaceSlots, folders, ch.CacheCommand).Scan(&id); err != nil {
+		cur, ch.Image, ch.Digest, tools, mcp, ch.Egress, ch.Secrets, ch.Memory, ch.CPUs, ch.Pids, ch.Browser, ch.Dangerous, ch.Note, by, skills, slots, ch.ReplaceSlots, folders, ch.CacheCommand).Scan(&id); err != nil {
 		return 0, err
 	}
 	if err := MakeEnvCurrent(ctx, q, envID, id); err != nil {

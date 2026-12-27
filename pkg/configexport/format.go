@@ -149,7 +149,7 @@ type EnvVersion struct {
 	CPUs           json.Number       `json:"cpus"`
 	Pids           int               `json:"pids"`
 	Shm            *string           `json:"shm"`
-	StateMaxMB     int               `json:"state_max_mb"`
+	RetiredStateMB *int              `json:"state_max_mb,omitempty"` // retired (PAR-30): an older export has it, the import reads and drops it
 	Browser        bool              `json:"browser"`
 	AllowDangerous bool              `json:"allow_dangerous"`
 	MCPServers     []string          `json:"mcp_servers"`

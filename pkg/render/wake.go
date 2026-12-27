@@ -12,20 +12,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// limitNotice is what the agent is told when its own latest run on the card that started and ended reached a limit of its container (PAR-231): a paragraph of its own after everything else,
+// limitNotice is what the agent is told when its own latest run on the card, or in the chat session, that started and ended reached a limit of its container (PAR-231) or filled the disk (PAR-30): a paragraph of its own after everything else,
 // "" otherwise.
 func (r *Renderer) limitNotice(ctx context.Context, x *run) (string, error) {
-	if x.CardID == 0 {
-		return "", nil
-	}
 	var raw []byte
-	err := r.Pool.QueryRow(ctx, `SELECT p.limit_hit FROM ao.runs p JOIN ao.runs cur ON cur.id=$1 AND p.card_id=cur.card_id AND p.agent_id=cur.agent_id AND p.id<cur.id
+	err := r.Pool.QueryRow(ctx, `SELECT p.limit_hit FROM ao.runs p JOIN ao.runs cur ON cur.id=$1 AND (p.card_id=cur.card_id OR p.chat_id=cur.chat_id) AND p.agent_id=cur.agent_id AND p.id<cur.id
 		WHERE p.started_at IS NOT NULL AND p.ended_at IS NOT NULL ORDER BY p.id DESC LIMIT 1`, x.ID).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if h := runlimit.Parse(raw); err == nil && h != nil {
-		return "\n\n" + h.Notice(), nil
+		where := "on this card"
+		if x.CardID == 0 {
+			where = "in this session"
+		}
+		return "\n\n" + h.Notice(where), nil
 	}
 	return "", err
 }

@@ -205,6 +205,39 @@ func OfAgent(ctx context.Context, db DB, agent string) (int64, State, error) {
 	return id, s, err
 }
 
+// Agent is the hold as one agent's work meets it: the provider of its current version.
+type Agent struct {
+	DB   DB
+	Name string
+}
+
+// State is the hold of the agent's provider.
+func (a Agent) State(ctx context.Context) (State, error) {
+	_, s, err := OfAgent(ctx, a.DB, a.Name)
+	return s, err
+}
+
+// Seen is Seen for the agent's provider.
+func (a Agent) Seen(ctx context.Context, now time.Time) error {
+	id, _, err := OfAgent(ctx, a.DB, a.Name)
+	if err != nil {
+		return err
+	}
+	return Seen(ctx, a.DB, id, now)
+}
+
+// Probe is Probe for the agent's provider.
+func (a Agent) Probe(ctx context.Context, now time.Time) error {
+	id, _, err := OfAgent(ctx, a.DB, a.Name)
+	if err != nil {
+		return err
+	}
+	return Probe(ctx, a.DB, id, a.Backoff(ctx), now)
+}
+
+// Backoff is Backoff.
+func (a Agent) Backoff(ctx context.Context) time.Duration { return Backoff(ctx, a.DB) }
+
 // Backoff is the owner's wait before a provider is tried again (Settings, backoff_minutes; 5).
 func Backoff(ctx context.Context, db DB) time.Duration {
 	n := 5

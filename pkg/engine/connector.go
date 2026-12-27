@@ -514,9 +514,10 @@ type merging struct {
 		Detail string   `json:"detail"`
 		CI     *ciState `json:"ci"`
 	}
-	head  string // the head pushed at this visit
-	base  string // the commit of main this look brought in, "" if none
-	clean bool   // as ciLook.clean
+	head  string      // the head pushed at this visit
+	base  string      // the commit of main this look brought in, "" if none
+	moved [][2]string // as ciLook.moved
+	clean bool        // as ciLook.clean
 	steps []judgeStep
 }
 
@@ -546,7 +547,7 @@ func (e *eng) afterMerge(x Tx, c *card, g *graph.Graph, n *graph.Node, key strin
 	if ci := mg.CI; ci != nil && ci.State == "success" && ci.SHA != "" { // once per head
 		e.greenEvidence(x, c, *ci, mg.URL)
 	}
-	e.broughtUp(x, c, m.head, m.base, m.clean)
+	e.broughtUp(x, c, m.head, m.base, m.moved, m.clean)
 	recheck := func(detail string) error {
 		x.X(`UPDATE ao.effects SET output=(coalesce(output,'{}')-'unseen')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": m.head}))
 		e.recheck(x, c, detail)

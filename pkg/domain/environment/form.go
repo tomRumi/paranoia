@@ -16,12 +16,11 @@ const (
 // SystemProject is the kind of the project that is Paranoia itself (projects.kind): chats and the deputy run in its environment.
 const SystemProject = "system"
 
-// Limits are what a run's container may use (env_versions.memory, cpus, pids, state_max_mb).
+// Limits are what a run's container may use (env_versions.memory, cpus, pids).
 type Limits struct {
-	Memory  string // 512m, 2g
-	CPUs    float64
-	Pids    int
-	StateMB int
+	Memory string // 512m, 2g
+	CPUs   float64
+	Pids   int
 }
 
 var memoryRE = regexp.MustCompile(`^[1-9][0-9]{0,5}[mg]$`)
@@ -35,8 +34,6 @@ func (l Limits) Check() error {
 		return fmt.Errorf("CPUs must be 0.1 to 64.")
 	case l.Pids < 16 || l.Pids > 32768:
 		return fmt.Errorf("Processes (pids) must be 16 to 32768.")
-	case l.StateMB < 16 || l.StateMB > 102400:
-		return fmt.Errorf("State size must be 16 to 102400 MB.")
 	}
 	return nil
 }

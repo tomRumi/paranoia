@@ -26,7 +26,7 @@ type SchedVM struct {
 	Name, Prompt, Spec   string
 	Enabled              bool
 	NextUTC, NextOwner   string
-	Status, Note, LastAt string // the last run: ok, failed, running, interrupted, or "" before the first
+	Status, Note, LastAt string // the last run: ok, failed, running, interrupted, waiting (for the model), or "" before the first
 	Pill                 string
 	Streak               int
 	Agent                string
@@ -57,6 +57,9 @@ func (c *C) schedulesVM(ctx context.Context, canEdit bool) SchedulesVM {
 			Status: s.LastStatus, Note: s.LastNote, Pill: pill(s.LastStatus), Streak: s.FailStreak, Agent: deputy.Agent, ChatID: s.ChatID, RunID: s.LastRunID, Duty: s.Duty}
 		if s.LastRunAt != nil {
 			r.LastAt = s.LastRunAt.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		if s.Waiting != "" {
+			r.Status, r.Note, r.Pill = "waiting", s.Waiting, "mu"
 		}
 		vm.Rows = append(vm.Rows, r)
 	}

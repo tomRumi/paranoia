@@ -34,8 +34,8 @@ func (s *Step) EnsureScratchVolume(ctx context.Context, name string) error {
 	return nil
 }
 
-// mountpoint is where the volume's files are on the host.
-func (s *Step) mountpoint(ctx context.Context, name string) (string, error) {
+// Mountpoint is where the volume's files are on the host.
+func (s *Step) Mountpoint(ctx context.Context, name string) (string, error) {
 	out, err := s.Pod(ctx, "volume", "inspect", "--format", "{{.Mountpoint}}", name)
 	if err != nil || out == "" {
 		return "", fmt.Errorf("podman volume inspect %s: %v: %s", name, err, out)
@@ -45,7 +45,7 @@ func (s *Step) mountpoint(ctx context.Context, name string) (string, error) {
 
 // volumeHasSession says whether the volume holds a session id (/state/session): read through agentfs, since the agent wrote it.
 func (s *Step) volumeHasSession(ctx context.Context, name string) bool {
-	mp, err := s.mountpoint(ctx, name)
+	mp, err := s.Mountpoint(ctx, name)
 	if err != nil {
 		return false
 	}
@@ -60,7 +60,7 @@ func (s *Step) volumeHasSession(ctx context.Context, name string) bool {
 
 // ScratchBytes is the size of what the volume holds: every file by its own size, a link as itself (never as its target), so a link the agent made out of the volume counts for nothing.
 func (s *Step) ScratchBytes(ctx context.Context, name string) (int64, error) {
-	mp, err := s.mountpoint(ctx, name)
+	mp, err := s.Mountpoint(ctx, name)
 	if err != nil {
 		return 0, err
 	}

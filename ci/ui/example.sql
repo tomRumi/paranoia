@@ -273,3 +273,8 @@ insert into ao.card_proposals(card_id,evidence,figure,project,step,before_num,be
 select c.id, array(select e.id from ao.cards e where e.project_id=c.project_id and e.no in (901,902)),'send_backs_per_card','demo','Implement',3,2,c.done_at-interval '2 days',
   case when c.no=907 then c.done_at end, case when c.no=907 then 1 end, case when c.no=907 then 4 end from c;
 update ao.projects set next_card_no=908 where slug='demo' and next_card_no<908;
+-- a run ended for filling the disk (PAR-30), on the closed card: its run page and card page say so
+insert into ao.runs(run_key,kind,agent_id,status,mode,agent_version_id,env_version_id,image_digest,harness_version_id,provider_id,model,effort,container_name,project_id,card_id,node_id,stage_key,fail_tag,reason,limit_hit,started_at,ended_at)
+select 'ui-disk-905','step',r.agent_id,'failed','rw',r.agent_version_id,r.env_version_id,r.image_digest,r.harness_version_id,r.provider_id,r.model,r.effort,'ui-disk-905',c.project_id,c.id,'n3','build','INFRA',
+ 'This run filled the disk: it wrote 3.2 GB, most of it in /work. Its files are kept. New runs wait until there is space.','{"disk":true,"disk_bytes":3435973837,"disk_folder":"/work"}',now()-interval '2 days',now()-interval '2 days'+interval '7 minutes'
+from ao.runs r, ao.cards c join ao.projects p on p.id=c.project_id where r.run_key='ui-run-901' and p.slug='demo' and c.no=905;

@@ -45,6 +45,8 @@ type Schedule struct {
 	LastRunID  int64  // 0: none
 	ChatID     int64  // the chat of its latest firing, where its run and answer appear; 0 before the first run
 	FailStreak int    // runs in a row that failed
+	LimitRuns  int    // runs in a row that ended on the model's limit; over 0: it waits to run again
+	Waiting    string // as the list reads it: why it waits for the model and until when, in words; "" when it does not
 	CreatedBy  int64
 	CreatedAt  time.Time
 	// Duty is the fixed key of a task the product ships. DutyMemory: the app runs it itself and Prompt only says what it does. DutyReview and "": a turn of the deputy-owner with Prompt.
@@ -125,6 +127,9 @@ type Claimed struct {
 	Due    time.Time // the next_run_at it was claimed at, in the key of its firing
 	Duty   string    // the task's fixed key, "" for the owner's own
 	Cannot string    // in words, when the claim found it cannot run (no deputy-owner agent, a schedule text that cannot be read): the loop ends it failed without a run
+	// LimitRuns is the runs in a row before this one that ended on the model's limit, CutAt when the last of them started.
+	LimitRuns int
+	CutAt     time.Time
 }
 
 // Result is how a run of a schedule ended.
@@ -132,12 +137,16 @@ type Result struct {
 	Status string // OK, Failed or Interrupted
 	Note   string // in words
 	RunID  int64  // 0: no run was made
+	// Limited: it ended on the model's limit or waited for it. It runs again at Retry, or at its next time when that is earlier; At is when it ended.
+	Limited   bool
+	At, Retry time.Time
 }
 
 // Finished is what ending a run left on the schedule: the name for the alert, the failures in a row.
 type Finished struct {
 	Name   string
 	Streak int
+	Status string // what was written; "" means the result's own
 }
 
 // Queue is the loop's side of the store: it is not a unit of work (a claim is one transaction of its own) and it writes no history (the history is the owner's changes).
@@ -145,7 +154,10 @@ type Queue interface {
 	// Claim takes the enabled schedules whose time has come and whose last run is not still going, at most max of them, and in the same transaction moves each next run to its first
 	// time after now: a schedule missed for days is claimed once. Two claimers never take the same schedule.
 	Claim(ctx context.Context, now time.Time, max int) ([]Claimed, error)
-	// Finish records how the run ended; a failure adds to the failures in a row, a success clears them, an interruption leaves them.
+	// Due says whether an enabled schedule's time has come.
+	Due(ctx context.Context, now time.Time) (bool, error)
+	// Finish records how the run ended; a failure adds to the failures in a row, a success clears them, an interruption leaves them. A limited one is no failure and runs again, until
+	// the third in a row, which is failed and waits for its next time.
 	Finish(ctx context.Context, id int64, r Result) (Finished, error)
 	// Recover ends the runs the last process left going, as interrupted.
 	Recover(ctx context.Context) (int, error)

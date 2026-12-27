@@ -23,7 +23,7 @@ func (s *site) firstEnv() (name string, current int64, version int) {
 }
 
 func envForm(image, egress string) url.Values {
-	return url.Values{"image_ref": {image}, "memory": {"2g"}, "cpus": {"2"}, "pids": {"256"}, "state_max_mb": {"512"}, "egress": {egress}, "note": {"edited on the page"}, "action": {"pin"}}
+	return url.Values{"image_ref": {image}, "memory": {"2g"}, "cpus": {"2"}, "pids": {"256"}, "egress": {egress}, "note": {"edited on the page"}, "action": {"pin"}}
 }
 
 // A save is a NEW current version; the old one stays as it was, so a run that holds it keeps it; a history row says it.

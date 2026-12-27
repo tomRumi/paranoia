@@ -14,6 +14,8 @@ import sys
 # bytes of its log (pkg/engine checks.go), after which ci/card-check.sh still adds its own red gates.
 END_BYTES, END_LINES, NAMES_BYTES = 5000, 60, 700
 SHORT = "agent_orchestrator/"
+# how Go, bash and sh say that a program is not there
+MISSING = re.compile(r'''exec: \\?"([^"\\]+)\\?": executable file not found|([^\s:"']+): command not found|(?:\bsh|\.sh): \d+: ([^\s:]+): not found''')
 FRAMING = re.compile(r"^\s*(=== (RUN|PAUSE|CONT|NAME)|--- (PASS|FAIL|SKIP))|^(FAIL|ok  )\t|^FAIL$|^dbtest: server ")
 
 
@@ -34,7 +36,20 @@ def reason(lines, built):
     return tuple(re.sub(r"\w*\d\w*", "#", re.sub(r"^\s*\S+_test\.go:\d+: ", "", x)).strip() for x in [y for y in pick if not y.startswith("# ")][:3])
 
 
-def by_reason(failures):
+def missing(failures):
+    """One line per program the failed tests did not find, with the tests; it goes last, where the end of the log is sure to be read."""
+    need = {}
+    for name, lines, _, label in failures:
+        for m in MISSING.finditer("\n".join(lines)):
+            need.setdefault(next(filter(None, m.groups())), {})[label] = True
+    out = []
+    for program, tests in sorted(need.items())[:8]:
+        line = f"offbox: MISSING PROGRAM {program[:60]}, needed by {', '.join(tests)}"
+        out.append(line if len(line) <= 200 else line[:196] + " ...")
+    return out
+
+
+def by_reason(failures, budget):
     """The end of the log: one entry per reason, the widest first, each with its reason; those there is no room for are named."""
     groups = {}
     for name, lines, built, label in failures:
@@ -54,10 +69,10 @@ def by_reason(failures):
     fit, size, rows = 0, 0, 0
     for head, pick, _ in entries:   # an entry is shown only with at least its first telling line
         size, rows = size + cost(head) + sum(map(cost, pick[:1])), rows + 1 + len(pick[:1])
-        if size > END_BYTES - NAMES_BYTES or rows > END_LINES - 2:
+        if size > budget - NAMES_BYTES or rows > END_LINES - 2:
             break
         fit += 1
-    room, rows, kept = END_BYTES - NAMES_BYTES, END_LINES - 2, {}
+    room, rows, kept = budget - NAMES_BYTES, END_LINES - 2, {}
     by_size = sorted(range(fit), key=lambda i: sum(map(cost, entries[i][1])))
     spare = room - sum(cost(h) + sum(map(cost, p[:1])) for h, p, _ in entries[:fit])
     spare_rows = rows - sum(1 + len(p[:1]) for _, p, _ in entries[:fit])
@@ -90,7 +105,6 @@ def allowed_skips(path):
 
 def main():
     allow = allowed_skips(sys.argv[1])
-    lenient = os.environ.get("OFFBOX_UNLISTED_SKIPS") == "not-run"   # ci/card-check.sh: a card's job lacks more than the off-box run does, and the bundle's gates stay strict
     tests, pkgs, output, pkg_output, built, failed_build = {}, {}, {}, {}, {}, {}
     took, server = {}, ""
     for line in sys.stdin:
@@ -148,9 +162,9 @@ def main():
         elif a == "skip":
             why = next((o.strip() for o in output.get((p, t), []) if o.strip() and not o.strip().startswith("=== ") and not o.strip().startswith("--- SKIP")), "")
             ok = (p, t.split("/")[0]) in allow
-            word = "SKIP (listed)" if ok else "NOT RUN" if lenient else "SKIP NOT LISTED"
+            word = "SKIP (listed)" if ok else "SKIP NOT LISTED"
             line = f"{word}  {p} {t}: {why[:160]}"
-            if ok or lenient:
+            if ok:
                 print(line)
             else:
                 bad += 1
@@ -184,8 +198,11 @@ def main():
         bad += 1
         failed(f"TOO FEW  {ran} top-level tests ran, fewer than {floor} (OFFBOX_MIN_TESTS; a narrowed run sets it)")
     if failures:
+        last = missing(failures)
         print("offbox: what failed, by reason")
-        by_reason(failures)
+        by_reason(failures, END_BYTES - sum(len(x) + 1 for x in last))
+        for x in last:
+            print(x)
     print("offbox: GREEN" if bad == 0 else f"offbox: {bad} problem(s)")
     return 0 if bad == 0 else 1
 

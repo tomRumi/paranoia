@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PAR-132: approved cards publish one after the other, checked against a real Forgejo (scratch: its own port, database and repository, removed at the end). The engine runs the real
-# Forgejo connector and pkg/gitsync; two approved cards whose branches both lack the newest main must both be merged, the second saying whom it waits for (ci/engine/gate).
+# Forgejo connector and pkg/gitsync; two approved cards whose branches both lack the newest main must both be merged, the second saying whom it waits for (ci/engine/gate). Both add a migration
+# with the same number, and the second is published under the next one (PAR-243).
 set -uo pipefail; cd "$(dirname "$0")/../../.."; . ci/lib.sh
 FJ=/usr/local/bin/forgejo; PW='Scratch-pw-0123456789'
 export AO_TEST_DSN="host=$PGSOCK user=ao_ci dbname=postgres"

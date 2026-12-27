@@ -31,6 +31,9 @@ type agent struct {
 	specs   []contract.WakeSpec
 	onStart func(sp contract.WakeSpec)
 	hold    chan struct{}
+	exit    int    // how the container ended (12: the harness's "the model's limit")
+	report  []byte // the harness's report, which names the limit when there is one
+	lost    bool   // the container is gone
 }
 
 func (a *agent) Prepare(_ context.Context, sp contract.WakeSpec) (contract.WakeSpec, error) {
@@ -53,7 +56,12 @@ func (a *agent) Inspect(context.Context, string) (contract.ContainerState, error
 			return contract.ContainerState{Exists: true, Status: "running"}, nil
 		}
 	}
-	return contract.ContainerState{Exists: true, Status: "exited"}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lost {
+		return contract.ContainerState{}, nil
+	}
+	return contract.ContainerState{Exists: true, Status: "exited", ExitCode: a.exit, Report: a.report}, nil
 }
 func (a *agent) Stop(context.Context, string, time.Duration) error           { return nil }
 func (a *agent) Remove(context.Context, string) error                        { return nil }

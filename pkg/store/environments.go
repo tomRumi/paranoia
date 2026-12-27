@@ -24,9 +24,9 @@ func (e environmentRepo) Get(ctx context.Context, name string) (environment.Curr
 	var c environment.Current
 	var tools, egress, secrets, slots []byte
 	err := e.q.QueryRow(ctx, `SELECT e.name, e.kind, coalesce(p.slug,''), coalesce(p.kind,''), ev.version, ev.image_ref, coalesce(ev.image_digest,''), coalesce(ev.tools,'[]'::jsonb),
-		ev.memory, ev.cpus::float8, ev.pids, ev.state_max_mb, ev.browser, ev.allow_dangerous, ev.note, ev.egress, ev.secrets, ev.mcp_server_ids, ev.slots, ev.skills, ev.cache_folders, ev.cache_command
+		ev.memory, ev.cpus::float8, ev.pids, ev.browser, ev.allow_dangerous, ev.note, ev.egress, ev.secrets, ev.mcp_server_ids, ev.slots, ev.skills, ev.cache_folders, ev.cache_command
 		FROM ao.envs e JOIN ao.env_versions ev ON ev.id=e.current_version_id LEFT JOIN ao.projects p ON p.id=e.project_id WHERE e.name=$1`, name).
-		Scan(&c.Name, &c.Kind, &c.Project, &c.ProjectKind, &c.Version, &c.Image.Ref, &c.Image.Digest, &tools, &c.Limits.Memory, &c.Limits.CPUs, &c.Limits.Pids, &c.Limits.StateMB,
+		Scan(&c.Name, &c.Kind, &c.Project, &c.ProjectKind, &c.Version, &c.Image.Ref, &c.Image.Digest, &tools, &c.Limits.Memory, &c.Limits.CPUs, &c.Limits.Pids,
 			&c.Browser, &c.Dangerous, &c.Note, &egress, &secrets, &c.Extra, &slots, &c.Skills, &c.CacheFolders, &c.CacheCommand)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, contract.Refuse(404, "There is no environment %q with a saved version.", name)
@@ -172,7 +172,7 @@ func envChangeOf(ch environment.Change) EnvChange {
 	}
 	browser := ch.Browser
 	out := EnvChange{Egress: egress, Secrets: files, MCP: nonNil(ch.Extra), Skills: nonNil(ch.Skills), Slots: slots, ReplaceSlots: true, Memory: &ch.Limits.Memory,
-		CPUs: &ch.Limits.CPUs, Pids: &ch.Limits.Pids, StateMB: &ch.Limits.StateMB, Dangerous: &ch.Dangerous, Note: ch.Note,
+		CPUs: &ch.Limits.CPUs, Pids: &ch.Limits.Pids, Dangerous: &ch.Dangerous, Note: ch.Note,
 		CacheFolders: nonNil(ch.CacheFolders), CacheCommand: &ch.CacheCommand}
 	if p := ch.Pin; p != nil {
 		out.Image, out.Digest = &p.Ref, &p.Digest

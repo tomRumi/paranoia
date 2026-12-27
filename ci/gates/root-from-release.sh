@@ -12,8 +12,14 @@
 #     runuser -u $APP_U, sudo -u $APP_U, asu $APP_U), and no redirect of root's points into it;
 #   - its REVISION is read by nothing: what is deployed is root's own record (ops/instance.sh deployed). The few lines that only look whether it is there say why.
 set -euo pipefail; cd "$(dirname "$0")/../.."
-# the scripts root runs (also read by ci/gates/fence-covers-broker.sh: `--list` prints them and stops)
-root=(ops/deploy.sh ops/autodeploy.sh ops/autodeploy-github.sh ops/autodeploy-cred.sh ops/release-build.sh ops/harness-stage.sh ops/box.sh ops/backup.sh ops/backup-parts.sh ops/restore.sh ops/install.sh ops/install-connectors.sh ops/install-ci-units.sh ops/install-ntfy.sh ops/install-watchdog.sh ops/install-backup.sh ops/nightly-backup.sh ops/install-boxcheck.sh ops/box-check.sh ops/memory/install.sh ops/memory/attach.sh ops/squid/install.sh ops/squid/refresh.sh ops/openbao/*.sh ops/instance.sh ops/versions.sh ops/settle.sh ops/forgejo/bot.sh ops/build.sh ops/release-recv.sh ci/lock.sh ci/real/M56prod.sh)
+# the scripts root runs are listed in ci/gates/root-run.txt (also read by ci/gates/fence-covers-broker.sh: `--list` prints them and stops)
+list=ci/gates/root-run.txt
+root=()
+while IFS= read -r e; do
+  case $e in ''|'#'*) continue;; esac
+  root+=($e)   # unquoted: a line may be a glob
+done < <(cat "$list")
+[ ${#root[@]} -gt 0 ] || { echo "root-from-release: $list is missing or lists no script, so nothing would be checked"; exit 1; }
 for f in ci/box/*.sh; do case $f in ci/box/run.sh|ci/box/M0.4-tunnel.sh|ci/box/M6.3-web.sh) ;; *) root+=("$f");; esac; done   # the Mac side, and the half that runs as ao_ci
 [ "${1:-}" != --list ] || { printf '%s\n' "${root[@]}"; exit 0; }
 check() { python3 -I - "$@" <<'PY'

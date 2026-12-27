@@ -44,7 +44,7 @@ func TestTheWordsSayBothLimitsAndTheirSizes(t *testing.T) {
 	if w := (Hit{Memory: true, MemoryMax: "512m"}).Words(); !strings.Contains(w, "512 MB") {
 		t.Errorf("%q", w)
 	}
-	if n := h.Notice(); strings.Contains(n, "tool call") || strings.Contains(n, "again") {
+	if n := h.Notice("on this card"); strings.Contains(n, "tool call") || strings.Contains(n, "again") {
 		t.Errorf("no call is known, yet: %q", n)
 	}
 }
@@ -56,7 +56,7 @@ func TestAQuotedCallStaysOneBoundedLine(t *testing.T) {
 		t.Errorf("%d %q", len(got), got)
 	}
 	h := Hit{Pids: true, LastCall: got}
-	if n := h.Notice(); strings.Count(n, "`") != 2 || strings.Contains(n, "\n") || !strings.Contains(n, "Do not start that command again unchanged.") {
+	if n := h.Notice("on this card"); strings.Count(n, "`") != 2 || strings.Contains(n, "\n") || !strings.Contains(n, "Do not start that command again unchanged.") {
 		t.Errorf("%q", n)
 	}
 }

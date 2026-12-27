@@ -13,13 +13,15 @@ they came from (M0.1 ... M5.5); `ci/features.yaml` maps each script to its featu
   then the backend and UI suites of the features whose owned paths changed. A docs-only change runs the gates only; a change to `go.mod`, `vendor/` or a CI rig path no feature
   owns runs every suite. The chain (`ci/chain.sh`) takes `/srv/ao_ci/ci.lock` once, and the job removes what it made when it ends; a killed job's leftovers are removed by the next one. Main's protection
   requires the check `gates / all (pull_request)` (`ops/forgejo/repo.sh`). `.forgejo/workflows/smoke.yml` runs vet and build on every push.
+- **What a CI job can reach:** `ao_ci` and its containers open no connection to a private network and have no Tailscale (`docs/install.md` section 1); its own services, the
+  Forgejo of the box and the Internet stay. `ci/features/ops/ci-network.sh` proves it: `rig` anywhere without root, `server` as `ao_ci` on the CI server.
 - **One package while writing a test:** `ci/modtest.sh WORKTREE ./pkg/x/ [TestName]`, run as root, copies the worktree for `ao_ci` and runs that package against the CI
   Postgres under the CI lock. Never `go test ./...` on the host: the host's time is shared by every gate.
 - **One suite by hand:** `ci/features/run.sh <feature>-backend|ui` (as `ao_ci`); `ci/run.sh` runs the static checks (`ci/checks.sh`).
 - **Off the host:** `ci/offbox/test.sh [go test args]` runs `go test -count=1 ./...` on any machine with rootless podman, git and python3 (a laptop, a CI runner), with nothing of
   the host: a throwaway Postgres (`IMG_PG`) and the Go container (`IMG_GOLANG` plus jq, `ci/offbox/Containerfile`), both `--network none`, meet on a Unix socket; vendored modules,
   no proxy; the database required (a missing one fails by default). Any skip fails the run unless `ci/offbox/box-tests.txt` names the test with its class (box, external,
-  everywhere, tool) and reason; a listed test that ran fails it too (`ci/offbox/summary.py`). It takes about 12 to 14 minutes on 2 CPUs; the critical path is `ci/engine/gate`.
+  everywhere, tool) and reason; a listed test that ran fails it too (`ci/offbox/summary.py`). A test that failed because a program is not there is named with the program. `ci/gates/offbox-box-tests.sh` asks for the list line already on the card: it reads the test files for the helpers that need a box. It takes about 12 to 14 minutes on 2 CPUs; the critical path is `ci/engine/gate`.
   The run's JSON stays in `~/.cache/ao-offbox/last-run.json`.
 - **Root halves** (`ci/box/`) need root, the real users, Postgres and OpenBao, and some touch real state: an operator with root runs them by hand. Read each script's header first.
 - **Release acceptance:** owner journeys in a real browser against a fresh install on a VM (`ci/acceptance/README.md`).
@@ -52,7 +54,7 @@ they came from (M0.1 ... M5.5); `ci/features.yaml` maps each script to its featu
 `go test ./...` on a real database (a missing database fails, never skips; `AO_ALLOW_NO_DB=1` is the one way to skip the database tests); builds `bin/` and `bin/engd`; then every `ci/gates/*.sh`.
 
 ### Gates (`ci/gates/`, run by checks.sh; each is first shown to flag a bad sample)
-`agentfs-only.sh` (host reads agent files only through `pkg/agentfs`), `secrets.sh` (gitleaks on the tree and on the commits of the change; needs gitleaks, and `secrets-selftest.sh --stand-in` tries the scripts around it without), `argv-secrets.sh` (no secret on argv), `canary.sh` (no secret-looking value in repo or saved output),
+`agentfs-only.sh` (host reads agent files only through `pkg/agentfs`), `secrets.sh` (gitleaks on the tree and on the commits of the change; needs gitleaks, and `secrets-selftest.sh --stand-in` tries the scripts around it without), `argv-secrets.sh` (no secret on argv), `canary.sh` (no secret-looking value in repo or saved output), `lists-merge.sh` (two cards' additions to `ci/imports.txt`, `ci/features.yaml` and `ci/gates/root-run.txt`, one entry a line, merge without a conflict; `.gitattributes` gives these three files git's `union` merge and no other),
 `integrity.sh` (see below), `offbox-box-tests.sh` (each test that does not run off the box is listed once, exists, can skip, and the list stays under the gate's ceiling), `licence-check.sh` (no AGPL/SSPL), `no-host-git.sh` (the host never runs git), `pg-container.sh` (no script names the shared Postgres; a run on its own database cannot stop it),
 `static-sha.sh` (vendored frontend files match `web/static/SHA256SUMS`), `screens-no-sql.sh` (the screens on services hold no SQL), `service-tests-no-db.sh` (the domain and service
 tests reach no database and pass with no `AO_TEST_DSN` in under 60 s), `mirror-write-only.sh` (no product code reads `projects.skills` or `projects.mcp_slots`, the mirror a

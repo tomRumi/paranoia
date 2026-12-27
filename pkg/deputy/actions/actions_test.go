@@ -151,7 +151,7 @@ func (f ag) SaveProject(_ context.Context, by contract.ActorID, _, _ string) (in
 
 // envs is what Find knows, by name or by project; the registry's policy reads it.
 var envs = map[string]denv.Current{
-	"shop-env":    {Name: "shop-env", Kind: denv.KindProject, Project: "shop", Version: 5, Image: denv.Image{Ref: "img:1"}, Limits: denv.Limits{Memory: "2g", CPUs: 1, Pids: 100, StateMB: 10}, Egress: []denv.EgressRow{{Host: "a.example"}}, Slots: map[string]denv.SlotAnswer{"build": {Server: 5}, "none": {None: true}}},
+	"shop-env":    {Name: "shop-env", Kind: denv.KindProject, Project: "shop", Version: 5, Image: denv.Image{Ref: "img:1"}, Limits: denv.Limits{Memory: "2g", CPUs: 1, Pids: 100}, Egress: []denv.EgressRow{{Host: "a.example"}}, Slots: map[string]denv.SlotAnswer{"build": {Server: 5}, "none": {None: true}}},
 	"tpl":         {Name: "tpl", Kind: denv.KindTemplate},
 	"agent-build": {Name: "agent-build", Kind: denv.KindProject, Project: "other", Version: 1},
 	"deputy-ops":  {Name: "deputy-ops", Kind: denv.KindProject, Project: "paranoia", ProjectKind: denv.SystemProject},

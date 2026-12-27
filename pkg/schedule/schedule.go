@@ -16,6 +16,7 @@ import (
 
 	"agent_orchestrator/pkg/chat"
 	dom "agent_orchestrator/pkg/domain/schedules"
+	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/ops"
 	"agent_orchestrator/pkg/richtext"
 )
@@ -34,6 +35,14 @@ type Firer interface {
 	Fire(ctx context.Context, chatID, by int64, key, text string) (chat.Result, error)
 }
 
+// Limit is what the loop asks of the hold on the model's limit.
+type Limit interface {
+	State(ctx context.Context) (hold.State, error)
+	Seen(ctx context.Context, now time.Time) error
+	Probe(ctx context.Context, now time.Time) error
+	Backoff(ctx context.Context) time.Duration
+}
+
 // Loop fires the schedules. Cap is how many runs go at once (zero: DefaultCap).
 type Loop struct {
 	Q      dom.Queue
@@ -50,6 +59,8 @@ type Loop struct {
 	Unattended func(context.Context) (bool, error)
 	// Paused is the owner's Pause switch: while it is on nothing is claimed, so a due task stays due and no failure is counted.
 	Paused func(context.Context) bool
+	// Limit is the wait for the deputy-owner's model (hold.Agent); nil: none is looked at.
+	Limit Limit
 
 	busy atomic.Int64
 	wg   sync.WaitGroup
@@ -65,17 +76,41 @@ func (l *Loop) cap() int {
 // Tick claims the schedules that are due, as many as there are free places, and starts each in the background. It returns how many it started. A due schedule that finds no place is not
 // claimed: it stays due and the next tick takes it.
 func (l *Loop) Tick(ctx context.Context) (int, error) {
-	free := l.cap() - int(l.busy.Load())
-	if free < 1 || l.Paused != nil && l.Paused(ctx) {
+	if l.Paused != nil && l.Paused(ctx) {
 		return 0, nil
 	}
-	now := time.Now()
-	if l.Now != nil {
-		now = l.Now()
+	now := l.now()
+	var h hold.State
+	if l.Limit != nil {
+		var err error
+		if h, err = l.Limit.State(ctx); err != nil {
+			return 0, err
+		}
+	}
+	if h.Holds(now) { // nothing is claimed, so a due task stays due and runs once after
+		due, err := l.Q.Due(ctx, now.UTC())
+		if err == nil && due {
+			err = l.Limit.Seen(ctx, now)
+		}
+		return 0, err
+	}
+	free := l.cap() - int(l.busy.Load())
+	if free < 1 {
+		return 0, nil
+	}
+	probe := !h.Timed && h.Active(now) // one task goes first; the others wait for how it ends
+	if probe {
+		free = 1
 	}
 	got, err := l.Q.Claim(ctx, now.UTC(), free)
 	if err != nil {
 		return 0, err
+	}
+	// only for a task that will start; the memory curation probes itself
+	if probe && len(got) > 0 && got[0].Cannot == "" && got[0].Duty != dom.DutyMemory && l.refusal(ctx) == "" {
+		if err := l.Limit.Probe(ctx, now); err != nil {
+			log.Printf("schedule: the model's limit: %v", err)
+		}
 	}
 	for _, c := range got {
 		l.busy.Add(1)
@@ -87,6 +122,34 @@ func (l *Loop) Tick(ctx context.Context) (int, error) {
 		}()
 	}
 	return len(got), nil
+}
+
+func (l *Loop) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
+}
+
+// limited says when a run that ended on the model's limit is tried again, and words it.
+func (l *Loop) limited(ctx context.Context, res *dom.Result) {
+	now := l.now()
+	res.At = now
+	var h hold.State
+	backoff := 5 * time.Minute
+	if l.Limit != nil {
+		var err error
+		if h, err = l.Limit.State(ctx); err != nil {
+			log.Printf("schedule: the model's limit: %v", err)
+		}
+		backoff = l.Limit.Backoff(ctx)
+	}
+	if h.Holds(now) {
+		res.Retry, res.Note = h.Until, "waits for the model's limit. "+h.Words(now)
+		return
+	}
+	res.Retry = now.Add(backoff)
+	res.Note = "waits for the model: it is overloaded, tried again at " + hold.Clock(res.Retry, now)
 }
 
 // Wait waits for the runs in flight (the app stopping, tests).
@@ -123,10 +186,23 @@ func (l *Loop) fire(ctx context.Context, c dom.Claimed) {
 		res = l.turn(ctx, c)
 	}
 	bg := context.WithoutCancel(ctx)
+	if res.Limited {
+		was := res.Note
+		l.limited(bg, &res)
+		if c.Duty == dom.DutyMemory { // what the other projects did, a failure among it, stays on the line
+			res.Note = clip(res.Note + "; " + was)
+		}
+	}
 	f, err := l.Q.Finish(bg, c.ID, res)
 	if err != nil {
 		log.Printf("schedule: %s: the outcome could not be written: %v", c.Name, err)
 		return
+	}
+	if f.Status != "" {
+		res.Status = f.Status
+		if res.Limited && f.Status == dom.Failed {
+			res.Note = "it ended on the model's limit again and again"
+		}
 	}
 	l.alert(bg, c.ID, f, res)
 }
@@ -144,6 +220,10 @@ func (l *Loop) turn(ctx context.Context, c dom.Claimed) dom.Result {
 		}
 		text += "\n\n" + facts
 	}
+	if c.LimitRuns > 0 {
+		text += fmt.Sprintf("\n\nAn earlier run of this task, started on %s, was cut off by the model's limit: first look at what is there already, and do not file the same card twice.",
+			c.CutAt.UTC().Format("2006-01-02 15:04 UTC"))
+	}
 	key := fmt.Sprintf("schedule:%d:%d", c.ID, c.Due.Unix())
 	r, err := l.F.Fire(ctx, c.ChatID, c.By, key, text)
 	switch {
@@ -152,7 +232,7 @@ func (l *Loop) turn(ctx context.Context, c dom.Claimed) dom.Result {
 	case err != nil:
 		return dom.Result{Status: dom.Failed, Note: "could not start: " + err.Error()}
 	}
-	return dom.Result{Status: r.Status, Note: clip(richtext.Line(r.Note)), RunID: r.RunID}
+	return dom.Result{Status: r.Status, Note: clip(richtext.Line(r.Note)), RunID: r.RunID, Limited: r.Limited}
 }
 
 // refusal is why an unattended run may not start now, in words for the schedule's line; "" when it may. A rule that cannot be read refuses (fail closed, as a check does).

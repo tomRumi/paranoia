@@ -1,0 +1,34 @@
+# The scripts root runs (ci/gates/root-from-release.sh checks each; ci/gates/fence-covers-broker.sh takes the list from it). One script or glob per line.
+# .gitattributes merges this file by union: two cards that add a script both keep theirs.
+ops/deploy.sh
+ops/autodeploy.sh
+ops/autodeploy-github.sh
+ops/autodeploy-cred.sh
+ops/release-build.sh
+ops/harness-stage.sh
+ops/box.sh
+ops/backup.sh
+ops/backup-parts.sh
+ops/restore.sh
+ops/install.sh
+ops/install-connectors.sh
+ops/install-ci-units.sh
+ops/install-ntfy.sh
+ops/install-watchdog.sh
+ops/install-backup.sh
+ops/nightly-backup.sh
+ops/install-boxcheck.sh
+ops/box-check.sh
+ops/memory/install.sh
+ops/memory/attach.sh
+ops/squid/install.sh
+ops/squid/refresh.sh
+ops/openbao/*.sh
+ops/instance.sh
+ops/versions.sh
+ops/settle.sh
+ops/forgejo/bot.sh
+ops/build.sh
+ops/release-recv.sh
+ci/lock.sh
+ci/real/M56prod.sh

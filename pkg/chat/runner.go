@@ -412,6 +412,7 @@ func (r *Runner) holdWords(ctx context.Context, runID int64, report []byte) (wor
 
 // end writes the run's end once (only a live row is ended), reads the answer from its outbox, and removes the container.
 func (r *Runner) end(ctx context.Context, runID int64, name, status, reason string, st *contract.ContainerState) Outcome {
+	status, reason = r.diskEnd(ctx, runID, status, reason)
 	o := Outcome{Status: status, Reason: reason}
 	if name != "" {
 		o.Reply = r.reply(name, st)
@@ -560,6 +561,9 @@ func (r *Runner) Sweep(ctx context.Context) (int, error) {
 		if err := r.L.Remove(ctx, c.Name); err != nil {
 			alive, failed = append(alive, c.Name), fmt.Errorf("the container %s was not removed: %w", c.Name, err)
 		}
+	}
+	if err := r.sweepDisk(ctx, r.left.runs, append([]string{}, alive...)); err != nil {
+		return len(inv), err
 	}
 	tag, err := r.DB.Exec(ctx, `UPDATE ao.runs SET status='lost', reason='the app restarted while this turn ran', ended_at=now() WHERE id = ANY($1) AND status IN ('starting','running')
 		AND NOT (container_name = ANY($2))`, r.left.runs, append([]string{}, alive...))

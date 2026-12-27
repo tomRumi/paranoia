@@ -9,14 +9,25 @@
 #   gitsync.sh takeback <bare> <work> <image> <branch>  AFTER an rw wake: in a helper (<work> read-only) bundle <branch>; then, here, fetch THAT ONE ref from the bundle into the bare repository
 #                                                    (a bundle is data: no hook runs, objects are checked, nothing else in it is taken). The bundle holds only what the bare repository does not. Work that is NOT on <branch> (uncommitted or untracked files, commits on another branch, an unreadable /work)
 #                                                    is an error, exit 7, in words: the run's work is not taken back, and the engine blocks the card with that sentence.
+#                                                    With "committed" (a run ended for filling the disk, which could not tidy up) the branch is taken all the same; what is left beside it: exit 13, in words.
 #   gitsync.sh diff <bare> <branch>                  what <branch> changes against main, read from the bare repository only (no agent tree, no external diff or text conversion; output capped at 200000 bytes, and then its last line says so).
 #                                                    With no such branch yet, nothing: the card has changed no file. The product's own record of the changed files (design 6.6 evidence kind files).
 #   gitsync.sh update <bare> <branch>                before the code host's CI is read, and before a publish: main brought into <branch>, on the bare repository only (git merge-tree: no tree
 #                                                    on disk). Prints the branch's head; nothing when the branch is missing or holds nothing beyond main. A conflict: exit 3, "CONFLICT" and then
-#                                                    one file per line, and the branch stays as it was.
+#                                                    one file per line, and the branch stays as it was. The merge rules (.gitattributes) are main's: a bare repository reads none by itself,
+#                                                    and a branch cannot bring its own. Needs git 2.41 or newer (--attr-source).
+#                                                    A new numbered file of the branch whose number main holds already, or a lower one, is renamed in that same merge (renumber): one line
+#                                                    "old<TAB>new" each follows the head. When that cannot be done for certain: exit 12, "UNNUMBERED" and the reason, and the branch stays as it was.
+#   gitsync.sh renumber <bare> <main> <tree>         the tree an update commits for <tree>, git's clean merge with <main>, and after it one "old<TAB>new" line per renamed file. Numbered files
+#                                                    are those .gitattributes on <main> marks `numbered` (NNNN_name). Those <tree> adds whose number is not above the highest <main> holds in that
+#                                                    folder take the next free ones, in their order. On the lines the branch wrote, the file's name (with or without its ending), "migration NNNN"
+#                                                    and "version=NNN" follow. Unclear (exit 12, the reason on stdout): a bare number there, two folders, a removed or renamed numbered file of
+#                                                    <main>, two new files with one number, an odd name or a link, or a git without `check-attr --source`.
+#   gitsync.sh barenumbers <file-name>...            of the "path<TAB>line" lines on stdin, those that name one of these new files by its bare number in a way renumber does not follow: in a
+#                                                    document, a comment or quotes, and not beside a word for a file mode (the gate ci/gates/migration-compat.sh asks the same before a hand-in).
 #   gitsync.sh head <bare> <branch>                  the commit <branch> holds; nothing when the branch is missing or holds nothing beyond main.
 #   gitsync.sh unseen <bare> <head> [<seen>]         the commits of <head> that nobody who saw <seen> has seen, one "sha<TAB>author<TAB>subject" a line: all beyond <seen> and main but clean merges of
-#                                                    main (two parents, one of them main's, the tree exactly what git merges by itself). No <seen>, or one <head> does not build on: everything beyond main.
+#                                                    main (two parents, one of them main's, the tree exactly what git merges by itself, or what renumber makes of that). No <seen>, or one <head> does not build on: everything beyond main.
 #   gitsync.sh tip <bare>                           the commit time of main; nothing when there is no main.
 #   gitsync.sh has <bare> <rev>                      exit 0 when the bare repository holds the commit <rev> (the product asks before it goes to the code host for it).
 #   gitsync.sh snapshot <bare> <work> <image> [<rev>]  an agent's /work with no card (a chat, a check): in a helper, clone the repository into <work> if it is empty and put the tree at <rev> (a full
@@ -46,7 +57,8 @@ helper() { # <podman run arguments after the flags: mounts, -e, the image, the c
     -e GIT_CONFIG_KEY_2=core.fsmonitor -e GIT_CONFIG_VALUE_2=false -e GIT_CONFIG_KEY_3=protocol.file.allow -e GIT_CONFIG_VALUE_3=always -e GIT_CONFIG_KEY_4=core.sshCommand -e GIT_CONFIG_VALUE_4=false \
     "$@"
 }
-# inmain <bare> <commit> <main>: the parent of a two-parent merge of main that git merges by itself to the very same tree; fails for any other commit (author and message are never trusted)
+# inmain <bare> <commit> <main>: the parent of a two-parent merge of main that git merges by itself to the very same tree, or that renumber turns into it (its renames follow, a line
+# each); fails for any other commit (author and message are never trusted)
 inmain() {
   local bare=$1 c=$2 m=$3 p t n=0 main=""
   read -ra p <<<"$(G --git-dir="$bare" rev-list --parents -1 "$c")"
@@ -56,9 +68,12 @@ inmain() {
   done
   [ "$n" = 1 ] || return 1
   # merge-tree prints a tree on a conflict too: only its exit status says the merge is clean
-  t=$(G --git-dir="$bare" merge-tree --write-tree --no-messages "${p[1]}" "${p[2]}" 2>/dev/null) || return 1
-  [ "$t" = "$(G --git-dir="$bare" rev-parse "$c^{tree}")" ] || return 1
-  echo "$main"
+  t=$(G --git-dir="$bare" --attr-source="$main" merge-tree --write-tree --no-messages "${p[1]}" "${p[2]}" 2>/dev/null) || return 1
+  local want r; want=$(G --git-dir="$bare" rev-parse "$c^{tree}") || return 1
+  if [ "$t" = "$want" ]; then echo "$main"; return 0; fi
+  r=$(bash "$0" renumber "$bare" "$main" "$t") || return 1
+  [ "${r%%$'\n'*}" = "$want" ] || return 1
+  echo "$main"; echo "${r#*$'\n'}"
 }
 # a helper image that is not on this box is exit 9 (prepare and takeback), said in words before podman is asked to start it: podman would try to pull a localhost image and fail on the network
 needimage() { podman image exists "$1" || { echo "the image $1 is not built on this box" >&2; exit 9; }; }
@@ -78,7 +93,7 @@ tidy() {
 }
 # mkbare <bare>, with the lock held: made aside and renamed, so a helper that is killed leaves no half-made repository and a reader never sees one
 mkbare() { [ -d "$1" ] || { rm -rf "$1.new"; G init -q --bare -b main "$1.new"; G --git-dir="$1.new" config core.hooksPath /dev/null; G --git-dir="$1.new" config transfer.fsckObjects true; mv -T "$1.new" "$1"; }; }
-cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|head|unseen|tip|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
+cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|renumber|barenumbers|head|unseen|tip|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
 case $cmd in
 init)
   bare=$1; src=${2:-}
@@ -129,7 +144,7 @@ prepare)
       git rev-parse HEAD
     fi' ;;
 takeback)
-  bare=$1; work=$2; image=$3; branch=$4; needimage "$image"; out=$(mktemp -d); chmod 777 "$out"; trap 'rm -rf "$out"' EXIT
+  bare=$1; work=$2; image=$3; branch=$4; committed=${5:-}; needimage "$image"; out=$(mktemp -d); chmod 777 "$out"; trap 'rm -rf "$out"' EXIT
   # What the box holds already (the newest commits of main and of the branch, either of which may be missing): the bundle leaves out those the copy has too. A file: too long for one argument.
   : >"$out/have"
   for r in main "$branch"; do
@@ -137,7 +152,8 @@ takeback)
   done
   # The helper first checks that nothing the agent did is left outside the card's branch (exit 7, in words): a take-back that ships only the branch and says nothing about the rest ends
   # "ok" for a run whose work the next agent never sees (slice-5 recheck N1). Only then is the branch bundled.
-  helper -v "$work":/in:ro -v "$out":/out:rw -e B="$branch" "$image" sh -c '
+  # The agent's .git/config is active in the helper (a filter runs at `git status`), so anything in $out may be of its making: what is left comes on the helper's output, never in a file.
+  left=$(helper -v "$work":/in:ro -v "$out":/out:rw -e B="$branch" -e C="$committed" "$image" sh -c '
     cd /in
     git rev-parse --git-dir >/dev/null 2>/out/err || { echo "the agent copy of the project is not a readable git repository: $(tr "\n" " " </out/err)" >&2; exit 7; }
     git rev-parse -q --verify "refs/heads/$B" >/dev/null || { echo "the card branch $B is missing from the agent copy of the project, so its work cannot be taken back" >&2; exit 7; }
@@ -147,14 +163,20 @@ takeback)
       m="the agent left work that is not on the card branch $B (commit it there):"
       [ -z "$dirty" ] || m="$m uncommitted changes in: $(printf "%s\n" "$dirty" | head -n 10 | cut -c4- | tr "\n" " ")"
       [ "$stray" -eq 0 ] || m="$m $stray commit(s) not on $B (the checkout is on $(git branch --show-current | grep . || echo a detached head))"
-      echo "$m" >&2; exit 7
+      [ -n "$C" ] || { echo "$m" >&2; exit 7; }
+      echo "$m"
     fi
     git cat-file --batch-check="%(objectname) %(objecttype)" </out/have 2>/dev/null | sed -n "s/^\([0-9a-f]*\) commit\$/^\1/p" >/tmp/not
     # nothing new is an empty bundle, which git refuses: the last commit goes then, so that the fetch below still makes or checks the branch
     if [ "$(git rev-list --count "refs/heads/$B" --stdin </tmp/not 2>/dev/null)" = 0 ]; then set -- -1; else set -- --stdin; fi
-    git bundle create /out/x.bundle "refs/heads/$B" "$@" </tmp/not >/dev/null 2>/out/err || { echo "cannot bundle $B: $(tr "\n" " " </out/err)" >&2; exit 6; }'
+    git bundle create /out/x.bundle "refs/heads/$B" "$@" </tmp/not >/dev/null 2>/out/err || { echo "cannot bundle $B: $(tr "\n" " " </out/err)" >&2; exit 6; }' | { head -c 65536; cat >/dev/null; })
+  # git fetch follows a link, and a file that names a repository: only a bundle that is a plain file is fetched from
+  first=""; [ -L "$out/x.bundle" ] || [ ! -f "$out/x.bundle" ] || IFS= read -r -n 32 first <"$out/x.bundle" || :
+  [[ $first == "# v"[23]" git bundle" ]] || { echo "cannot bundle $branch: the helper left no bundle" >&2; exit 6; }
   lock "$bare"   # only now: the helper above may take as long as it has, and it only reads the repository
-  G --git-dir="$bare" fetch -q "$out/x.bundle" "refs/heads/$branch:refs/heads/$branch"; tidy "$bare"; echo "$branch" ;;
+  G --git-dir="$bare" fetch -q "$out/x.bundle" "refs/heads/$branch:refs/heads/$branch"; tidy "$bare"
+  [ -z "$left" ] || { echo "what it committed on $branch is in the project's repository; the rest stays in its own copy: $left" >&2; exit 13; }
+  echo "$branch" ;;
 update)
   bare=$1; branch=$2
   # printed: the head, and after it the commit of main that this update brought in, if it did
@@ -168,12 +190,110 @@ update)
     fi
   }
   settled; lock "$bare"; settled
-  rc=0; out=$(G --git-dir="$bare" merge-tree --write-tree --name-only --no-messages "$h" "$m") || rc=$?
+  rc=0; out=$(G --git-dir="$bare" --attr-source="$m" merge-tree --write-tree --name-only --no-messages "$h" "$m") || rc=$?
   if [ "$rc" = 1 ]; then echo CONFLICT; printf '%s\n' "$out" | tail -n +2; exit 3; fi
   [ "$rc" = 0 ] || exit "$rc"
-  c=$(G --git-dir="$bare" -c user.name=agent_orchestrator -c user.email=paranoia@localhost commit-tree "$out" -p "$h" -p "$m" -m "Merge main into $branch")
+  r=$(bash "$0" renumber "$bare" "$m" "$out") || { rc=$?; [ "$rc" != 12 ] || printf 'UNNUMBERED\n%s\n' "$r"; exit "$rc"; }
+  c=$(G --git-dir="$bare" -c user.name=agent_orchestrator -c user.email=paranoia@localhost commit-tree "${r%%$'\n'*}" -p "$h" -p "$m" -m "Merge main into $branch")
   G --git-dir="$bare" update-ref "refs/heads/$branch" "$c" "$h"
-  echo "$c $m" ;;
+  echo "$c $m"
+  [[ $r != *$'\n'* ]] || echo "${r#*$'\n'}" ;;
+renumber)
+  bare=$1; m=$2; t=$3; export LC_ALL=C
+  # without the mark on main, the tree stays git's own
+  rc=0; G --git-dir="$bare" grep -qE '(^|[[:space:]])numbered([[:space:]]|$)' "$m" -- ':(glob)**/.gitattributes' || rc=$?
+  if [ "$rc" = 1 ]; then echo "$t"; exit 0; fi
+  [ "$rc" = 0 ] || exit "$rc"
+  w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
+  unclear() { echo "$*"; exit 12; }
+  declare -A mode=() sha=() onmain=() marked=() top=() clash=() gone=()
+  G --git-dir="$bare" ls-tree -r -z "$t" >"$w/t"; G --git-dir="$bare" ls-tree -r -z "$m" >"$w/m"
+  while IFS= read -r -d '' e; do p=${e#*$'\t'}; read -r mo _ o <<<"${e%%$'\t'*}"; mode[$p]=$mo; sha[$p]=$o; done <"$w/t"
+  while IFS= read -r -d '' e; do onmain[${e#*$'\t'}]=1; done <"$w/m"
+  { [ ${#sha[@]} = 0 ] || printf '%s\0' "${!sha[@]}"; for p in "${!onmain[@]}"; do [ -n "${sha[$p]:-}" ] || printf '%s\0' "$p"; done; } >"$w/paths"
+  G --git-dir="$bare" check-attr --source="$m" --stdin -z numbered <"$w/paths" >"$w/attr" 2>"$w/err" || unclear "this server's git cannot read which files are numbered (check-attr --source): $(tr '\n' ' ' <"$w/err")"
+  while IFS= read -r -d '' p && IFS= read -r -d '' _ && IFS= read -r -d '' v; do [ "$v" != set ] || marked[$p]=1; done <"$w/attr"
+  folder() { local d=.; [[ $1 != */* ]] || d=${1%/*}; printf %s "$d"; }
+  num() { local n=${1##*/}; [[ $n =~ ^([0-9]{1,9})_ ]] && printf %s "${BASH_REMATCH[1]}"; }
+  added=()
+  for p in "${!marked[@]}"; do
+    d=$(folder "$p")
+    if [ -z "${onmain[$p]:-}" ]; then added+=("$p")
+    elif n=$(num "$p"); then
+      [ $((10#$n)) -le "${top[$d]:-0}" ] || top[$d]=$((10#$n))
+      [ -n "${sha[$p]:-}" ] || gone["$d/$((10#$n))"]=1
+    fi
+  done
+  # a file that only takes the place, under the same number, of one the branch removed is a rename, not a second use of the number
+  for p in "${added[@]}"; do d=$(folder "$p"); if n=$(num "$p") && [ $((10#$n)) -le "${top[$d]:-0}" ] && [ -z "${gone[$d/$((10#$n))]:-}" ]; then clash[$d]=1; fi; done
+  # no number has to change: nothing else about the files matters here (the project's own checks judge them)
+  if [ ${#clash[@]} = 0 ]; then echo "$t"; exit 0; fi
+  [ ${#clash[@]} = 1 ] || unclear "new numbered files in more than one folder need a new number: ${!clash[*]}"
+  dir=("${!clash[@]}"); dir=${dir[0]}
+  for p in "${!marked[@]}"; do [ -n "${sha[$p]:-}" ] || [ "$(folder "$p")" != "$dir" ] || unclear "the branch removes or renames $p, a numbered file that main holds"; done
+  : >"$w/new"
+  for p in "${added[@]}"; do
+    [ "$(folder "$p")" = "$dir" ] || continue
+    [[ ${p##*/} =~ ^[0-9]{1,9}_[A-Za-z0-9_.-]+$ && $p != *[$'\t\n']* && ${mode[$p]} == 100* ]] || unclear "$p is not a plain file named NNNN_name"
+    printf '%d %s\n' "$((10#$(num "$p")))" "$p" >>"$w/new"
+  done
+  next=${top[$dir]}; last=""; : >"$w/moved"
+  while read -r n p; do
+    [ "$n" != "$last" ] || unclear "two new files in $dir have the number $n"
+    last=$n
+    if [ "$n" -gt "$next" ]; then next=$n; continue; fi
+    next=$((next + 1)); old=$(num "$p"); base=${p##*/}
+    printf '%s\t%s\t%s\n' "$p" "${p%"$base"}$(printf '%0*d' "${#old}" "$next")${base#"$old"}" "$next" >>"$w/moved"
+  done < <(sort -n "$w/new")
+  declare -A to=(); map=(); names=()
+  while IFS=$'\t' read -r p q _; do to[$p]=$q; map+=("${p##*/}" "${q##*/}"); names+=("${p##*/}"); done <"$w/moved"
+  G --git-dir="$bare" diff --no-ext-diff --no-textconv --no-renames --numstat -z --diff-filter=AM "$m" "$t" >"$w/changed"
+  : >"$w/lines"; : >"$w/drop"; : >"$w/put"
+  while IFS=$'\t' read -r -d '' plus _ p; do
+    q=${to[$p]:-$p}; blob=${sha[$p]}
+    if [ "$plus" != - ] && [[ ${mode[$p]} == 100* ]]; then
+      # the lines the branch wrote, as "first-last" ranges of the merged file
+      ranges=$(G --git-dir="$bare" diff --no-ext-diff --no-textconv --no-renames --text -U0 "$m" "$t" -- ":(literal)$p" |
+        sed -n 's/^@@ [^+]*+\([0-9,]*\) @@.*/\1/p' | awk -F, '{ n = NF > 1 ? $2 : 1; if (n > 0) printf "%d-%d ", $1, $1 + n - 1 }')
+      G --git-dir="$bare" cat-file blob "$blob" >"$w/in"
+      perl -e '($p, $r) = splice @ARGV, 0, 2; @r = map { [split /-/] } split " ", $r; while (<STDIN>) { chomp; for $x (@r) { if ($. >= $x->[0] && $. <= $x->[1]) { print "$p\t$_\n"; last } } }' "$p" "$ranges" <"$w/in" >>"$w/lines"
+      # one pass over each line, so that a new name is not read again as another file's old one
+      perl -e '
+        my @r = map { [split /-/] } split " ", shift; my (%stem, %num);
+        while (my ($a, $b) = splice @ARGV, 0, 2) { my ($x) = $a =~ /^(\d+)/; my ($y) = $b =~ /^(\d+)/; $num{$x} = [$y, $y + 0]; s/\.[^.]*$// for $a, $b; $stem{$a} = $b }
+        my $s = join "|", map quotemeta, sort { length $b <=> length $a } keys %stem; my $n = join "|", keys %num; my $v = join "|", map { $_ + 0 } keys %num;
+        my %short = map { ($_ + 0 => $num{$_}[1]) } keys %num;
+        binmode STDIN; binmode STDOUT;
+        while (my $l = <STDIN>) {
+          $l =~ s{(?<!\w)($s)(?!\w)|\b([Mm]igration )($n)\b|\b(version=)($v)\b}{defined $1 ? $stem{$1} : defined $2 ? "$2$num{$3}[0]" : "$4$short{$5}"}ge
+            if grep { $. >= $_->[0] && $. <= $_->[1] } @r;
+          print $l }' "$ranges" "${map[@]}" <"$w/in" >"$w/out"
+      cmp -s "$w/in" "$w/out" || blob=$(G --git-dir="$bare" hash-object -w --no-filters --stdin <"$w/out")
+    fi
+    [ "$q" != "$p" ] || [ "$blob" != "${sha[$p]}" ] || continue
+    [ "$q" = "$p" ] || printf '0 %040d\t%s\0' 0 "$p" >>"$w/drop"
+    printf '%s %s\t%s\0' "${mode[$p]}" "$blob" "$q" >>"$w/put"
+  done <"$w/changed"
+  bad=$(bash "$0" barenumbers "${names[@]}" <"$w/lines")
+  [ -z "$bad" ] || unclear "a line of the branch names its new file by the bare number, which the update does not follow (use the file's name): $(head -n 5 <<<"$bad" | cut -c1-200 | tr '\t\n' '  ')"
+  export GIT_INDEX_FILE=$w/index
+  G --git-dir="$bare" read-tree "$t"
+  cat "$w/drop" "$w/put" | G --git-dir="$bare" update-index -z --index-info
+  G --git-dir="$bare" write-tree
+  cut -f1,2 "$w/moved" ;;
+barenumbers)
+  perl -e '
+    my @names = @ARGV;
+    while (my $l = <STDIN>) {
+      chomp $l; my ($path, $text) = split /\t/, $l, 2; my $rest = $text // next;
+      for (@names) { my ($n) = /^(\d+)_/ or next; (my $stem = $_) =~ s/\.[^.]*$//; my $v = $n + 0;
+        $rest =~ s/(?<!\w)\Q$stem\E(?!\w)/ /g; $rest =~ s/\b[Mm]igration $n\b/ /g; $rest =~ s/\bversion=$v\b/ /g }
+      next if $rest =~ /chmod|umask|mkdir|writefile|openfile|permission|\bperms?\b|mode(?!l)|\binstall\s+-|\s-m\s/i;
+      for (@names) { my ($n) = /^(\d+)_/ or next;
+        next unless $rest =~ /(?<!\w)$n(?!\w)/;
+        if ($path =~ /\.(md|txt)$/i || $rest =~ /(["\x27])$n\1/ || $rest =~ m{(//|#|--|/\*|^\s*\*).*?(?<!\w)$n(?!\w)}) { print "$path: $text\n"; last }
+      }
+    }' "$@" ;;
 head)
   bare=$1; branch=$2
   h=$(G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch^{commit}") || exit 0
