@@ -200,28 +200,7 @@ func (s *Service) SaveMoves(ctx context.Context, by contract.ActorID, slug strin
 		if x.G == nil || role == "" {
 			return nil, wf.Refusal{Text: "Pick a role first."}
 		}
-		on := map[string]bool{}
-		for _, k := range ticked {
-			on[k] = true
-		}
-		l := [][2]string{}
-		for _, a := range x.G.Stages() {
-			for _, b := range x.G.Stages() {
-				if a.Key != b.Key && on[a.Key+">"+b.Key] {
-					l = append(l, [2]string{a.Key, b.Key})
-				}
-			}
-		}
-		b, _ := x.G.MarshalIndent()
-		g, err := graph.Parse(b) // a copy: the loaded graph stays what the version holds
-		if err != nil {
-			return nil, err
-		}
-		if g.Moves == nil {
-			g.Moves = map[string][][2]string{}
-		}
-		g.Moves[role] = l
-		return g, nil
+		return graph.WithMoves(x.G, role, ticked)
 	})
 }
 

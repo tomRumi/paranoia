@@ -196,3 +196,28 @@ func TestClef422SplitOverlapsTheCut(t *testing.T) {
 		t.Fatalf("score %+v err %v: the phrase across the cut must be scored whole", sc, err)
 	}
 }
+
+// Only a refusal of the text itself says asking again is useless (PAR-245): 413, a truncated read, and a 422 that splitting does not solve, also from a half.
+func TestOnlyARefusalOfTheTextIsUnscorable(t *testing.T) {
+	for name, c := range map[string]struct {
+		status     int
+		body, text string
+		want       bool
+	}{
+		"413":                 {413, `{}`, "x", true},
+		"422 short":           {422, `{}`, "x", true},
+		"422 still in a half": {422, `{}`, strings.Repeat("word ", splitMin/2), true},
+		"truncated":           {200, answer("0.1", "0.1", `,"truncated":true`), "x", true},
+		"400":                 {400, `{}`, "x", false},
+		"401":                 {401, `{}`, "x", false},
+		"429":                 {429, `{}`, "x", false},
+		"500":                 {500, `{}`, "x", false},
+		"not json":            {200, `<html>`, "x", false},
+		"no noul":             {200, `{}`, "x", false},
+	} {
+		f := newFake(t, c.status, c.body)
+		if r := Evaluate(context.Background(), Clef{Key: testKey, BaseURL: f.srv.URL}, c.text, 0.5); r.Outcome != Unscreened || r.Unscorable != c.want {
+			t.Errorf("%s: %+v, want unscorable %v", name, r, c.want)
+		}
+	}
+}

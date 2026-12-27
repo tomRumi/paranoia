@@ -47,6 +47,11 @@ check('an earlier failed test and then a timeout is still a kill (a test did fai
 OUT = '--- FAIL: TestWalk (599.00s)\n    walk_test.go:1: TestWalk ran out of time after 2000 of 3000 steps, nothing wrong found up to here\nFAIL\n'
 run, n = seq((1, OUT)); v, rc, out = decide(run)
 check('a walk that stopped itself for lack of time is undecided, after one re-run, and says timed out', v == 'undecided' and len(n) == 2 and why(rc, out) == 'timed out')
+# the walk's episodes are subtests: only TestWalk itself may fail for lack of time, or its FAIL line would not be the one the judge drops
+EPISODES = ('=== RUN   TestWalk/episodes/0\n    walk_test.go:1: TestWalk ran out of time after 2000 of 3000 steps, nothing wrong found up to here\n'
+            '--- FAIL: TestWalk (599.00s)\n    --- PASS: TestWalk/episodes (598.00s)\n        --- PASS: TestWalk/episodes/0 (598.00s)\nFAIL\n')
+check('a walk of subtests that ran out of time is undecided', verdict(1, EPISODES) == 'undecided')
+check('a walk of subtests whose episode failed is a kill', verdict(1, EPISODES.replace('--- PASS: TestWalk/episodes/0', '--- FAIL: TestWalk/episodes/0')) == 'fail')
 check('a walk out of time and another failed test is a kill', verdict(1, OUT + ASSERT[1]) == 'fail')
 check('a walk that found a difference is a kill, also with time short', verdict(1, 'WALK FAILED in episode 0\n' + OUT) == 'fail')
 check('a plain walk failure is a kill', verdict(1, '--- FAIL: TestWalk (1.00s)\nFAIL\n') == 'fail')

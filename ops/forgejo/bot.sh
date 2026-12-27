@@ -46,7 +46,7 @@ if [ "${1:-}" = --renew ]; then
 fi
 
 [ -x /usr/local/bin/forgejo ] && systemctl is-active --quiet forgejo.service || { echo "RESULT codehost=skipped: the bundled Forgejo is not running (ops/forgejo/install.sh)"; exit 0; }
-[ -f "$APP_HOME/REVISION" ] || { echo "RESULT codehost=skipped: the app is not deployed yet (ops/deploy.sh)"; exit 0; }
+deployed || { echo "RESULT codehost=skipped: the app is not deployed yet (ops/deploy.sh)"; exit 0; }
 fj_ready || { echo "forgejo-bot: Forgejo does not answer its health check on 127.0.0.1:$FJ_PORT"; exit 1; }
 
 domain=$(sed -n 's/^DOMAIN *= *//p' /etc/forgejo/app.ini); domain=${domain:-localhost}

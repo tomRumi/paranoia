@@ -48,6 +48,7 @@ import (
 //	                         here when the vault has none, and handed to the module only
 //	POST /memory/ensure      {namespace, scope}: make the namespace's tokens in the vault and its token file for hms (repeatable; the token values never leave the broker)
 //	POST /memory/call        {namespace, kind, tool, args}: one hms tool as the namespace's admin or read token (the review page, the seed command, the recall score)
+//	POST /memory/curate      {namespace, verb, max, answer}: the service's own `curate -pending` or `-submit` for one live project (curate.go)
 //	POST /notify             {title, text, priority}: one message to the owner's phone; the broker resolves server, topic and token itself (notify.go); the app holds no token
 //	GET  /notify             whether phone alerts can be sent (what is missing, in words) and the last push's result
 //	GET  /healthz            the runs the broker serves
@@ -57,6 +58,8 @@ type Admin struct {
 	// Memory is the provisioner of memory namespaces and Mem the client of hms; the broker holds the tokens, so the app asks it (nil: those two calls are refused with words).
 	Memory *memory.Provisioner
 	Mem    *memory.Client
+	// CurateSock is the memory service's curation socket (AO_HMS_CURATE_SOCK, ops/units/ao-hms-curate.socket); "" = curation is refused with words.
+	CurateSock string
 	// MemoryOff: this instance has no memory service (AO_MEMORY_URL unset), so a delete's memory step has nothing to remove.
 	MemoryOff bool
 	// Connectors runs the projects' connectors (design 4.6); nil: connector calls are refused with words.
@@ -95,6 +98,7 @@ func (a *Admin) Handler() http.Handler {
 	mux.HandleFunc("POST /codehost-webhook/{project}", a.codeHostWebhook)
 	mux.HandleFunc("POST /memory/ensure", a.memoryEnsure)
 	mux.HandleFunc("POST /memory/call", a.memoryCall)
+	mux.HandleFunc("POST /memory/curate", a.memoryCurate)
 	mux.HandleFunc("POST /notify", a.notify)
 	mux.HandleFunc("GET /notify", a.notifyStatus)
 	return mux

@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"agent_orchestrator/pkg/contract"
@@ -32,8 +33,11 @@ type card struct {
 	BlockedIn string // the stage a blocked card was blocked in ("" when it is not blocked)
 	Choice    []byte // ao.cards.step_choice: the steps of its workflow this card leaves out
 	ask       *call  // set by a transition that needs an outside call (see call)
+	image     string // set while a re-run for a new image writes its row: once per image
 	cmd, role string // set while a command acts on the card: every history row it writes names the command and the role (the checker pairs them)
 	blockTag  string // set while the block row is written
+	back      string // set while the row of a send-back is written: which kind, or "held" when the round limit stops it (pkg/report counts them)
+	count     string // beside back: the entry of Rounds the send-back counts in
 }
 
 func (c *card) key() string { return fmt.Sprintf("%s-%d", c.Prefix, c.No) }
@@ -89,8 +93,20 @@ func (e *eng) hist(tx Tx, actor contract.ActorID, kind, action string, c *card, 
 	if c.cmd != "" {
 		m["cmd"], m["role"] = c.cmd, c.role
 	}
+	if c.Node != "" { // the step, and the version that names it: the report counts time and send-backs by them (pkg/report)
+		m["node"] = c.Node
+		if c.WFV != 0 {
+			m["wfv"] = strconv.FormatInt(c.WFV, 10)
+		}
+	}
+	if c.image != "" {
+		m["image"] = c.image
+	}
 	if c.blockTag != "" { // a second block at the same step with the same tag stops the deputy-owner (pkg/deputy/runs)
-		m["node"], m["tag"] = c.Node, c.blockTag
+		m["tag"] = c.blockTag
+	}
+	if c.back != "" {
+		m["back"], m["count"] = c.back, c.count
 	}
 	var after any
 	if len(m) > 0 {
@@ -105,7 +121,16 @@ func (e *eng) hist(tx Tx, actor contract.ActorID, kind, action string, c *card, 
 func (e *eng) histMove(tx Tx, cmd contract.Command, c *card, wfv int64, placement int, fromCol, gateFrom, to, summary string) {
 	before, _ := json.Marshal(map[string]any{"stage": fromCol, "gate_from": gateFrom, "state": c.State, "placement": placement, "wfv": wfv})
 	after, _ := json.Marshal(map[string]any{"stage": to, "cmd": cmd.ID, "role": cmd.Role})
-	tx.X(`INSERT INTO ao.history(actor_id,kind,action,project_id,card_id,summary,before,after) VALUES ($1,'card','card.moved',$2,$3,$4,$5,$6)`, int64(cmd.By), c.Project, c.ID, summary, before, after)
+	tx.X(`INSERT INTO ao.history(actor_id,kind,action,project_id,card_id,summary,before,after) VALUES ($1,'card','card.moved',$2,$3,$4,$5,
+		$6::jsonb || coalesce((SELECT jsonb_build_object('node',engine_node,'wfv',workflow_version_id::text) FROM ao.cards WHERE id=$3 AND engine_node IS NOT NULL),'{}'))`, int64(cmd.By), c.Project, c.ID, summary, before, after)
+}
+
+// backKind names the send-back a row is about to record along ed. A round over the limit is not followed: the card blocks and asks, so it is not one yet.
+func (c *card) backKind(kind, k string) string {
+	if c.RoundsMax > 0 && c.Rounds[k] >= c.RoundsMax {
+		return "held"
+	}
+	return kind
 }
 
 // sanitize makes a container name out of a run key.

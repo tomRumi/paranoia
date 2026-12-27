@@ -8,6 +8,8 @@ import (
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/engine/fakes"
+	"agent_orchestrator/pkg/render"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // PAR-57: CI runs after the step that writes (node n22 of the software workflow), before anybody is asked to look. n8 Implement, n10 the first reviewer, n16 Publish.
@@ -89,6 +91,7 @@ func TestARedCIGoesBackToTheSameEngineerWithTheReason(t *testing.T) {
 }
 
 func TestNobodyIsAskedUntilTheCIOfTheHeadIsGreen(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, c := range []struct {
 		name string
 		set  func(*fakes.CodeHost)
@@ -127,6 +130,7 @@ func TestNobodyIsAskedUntilTheCIOfTheHeadIsGreen(t *testing.T) {
 }
 
 func TestEveryRedCIIsARoundAndTheLimitAsksTheOwner(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, limited := range []bool{true, false} {
 		t.Run(fmt.Sprintf("limited=%v", limited), func(t *testing.T) {
 			w, host, id := ciWorld(t, Options{Rounds: 2})
@@ -150,6 +154,7 @@ func TestEveryRedCIIsARoundAndTheLimitAsksTheOwner(t *testing.T) {
 }
 
 func TestACancelledCIOrASilentHostCostsNothing(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, c := range []struct {
 		name    string
 		set     func(*fakes.CodeHost)
@@ -188,7 +193,7 @@ func TestAConflictAtTheChecksStepWakesTheEngineerWithTheFiles(t *testing.T) {
 	host.Conflict = []string{"a.go", "docs/b.md"}
 	implement(t, w, id)
 	body := w.Str(`SELECT body FROM ao.evidence WHERE card_id=$1 AND kind='ci_run' AND title LIKE 'Conflict with main: %'`, id)
-	if v := w.View(id); v.Node != "n8" || v.State != "running" || !strings.Contains(v.Rounds, `"n22": 1`) || !strings.Contains(body, "a.go\ndocs/b.md") || w.CN.Calls("mr_open") != 0 {
+	if v := w.View(id); v.Node != "n8" || v.State != "running" || !strings.Contains(v.Rounds, `"@conflict": 1`) || !strings.Contains(body, "a.go\ndocs/b.md") || w.CN.Calls("mr_open") != 0 {
 		t.Fatalf("a conflict: %+v\n%s", v, body)
 	}
 }
@@ -204,6 +209,7 @@ func TestADivergedBranchBlocks(t *testing.T) {
 
 // At Publish a branch that main moved past is brought up to date and waits for its CI, then merges with no second approval; a conflict or a red goes back to the engineer.
 func TestPublishBringsTheBranchUpToDateFirst(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, what := range []string{"clean", "conflict", "red"} {
 		t.Run(what, func(t *testing.T) {
 			w, host, id := ciWorld(t, Options{})
@@ -219,7 +225,7 @@ func TestPublishBringsTheBranchUpToDateFirst(t *testing.T) {
 			w.Drain()
 			key := cardKeyOf(w, id)
 			if what == "conflict" {
-				if v := w.View(id); v.Node != "n8" || v.State != "running" || !strings.Contains(v.Rounds, `"n16": 1`) || w.CN.Merged(key) {
+				if v := w.View(id); v.Node != "n8" || v.State != "running" || !strings.Contains(v.Rounds, `"@conflict": 1`) || w.CN.Merged(key) {
 					t.Fatalf("a conflict at Publish: %+v", v)
 				}
 				return
@@ -239,6 +245,68 @@ func TestPublishBringsTheBranchUpToDateFirst(t *testing.T) {
 			look(w, id)
 			if !w.CN.Merged(key) || w.asked(id) != 0 {
 				t.Fatalf("after the green: merged %v, asked %d, %+v", w.CN.Merged(key), w.asked(id), w.View(id))
+			}
+		})
+	}
+}
+
+// Going on because the code host has no check for the commit is said on the card's history, once for that commit, and the next agent reads it there, not as a red CI. A
+// green one and a project without a code host say nothing.
+func TestGoingOnWithoutAnyCIIsSaidOnce(t *testing.T) {
+	dbtest.Parallel(t)
+	const said = `SELECT coalesce(string_agg(summary, '|'),'') FROM ao.history WHERE card_id=$1 AND action='connector.nochecks'`
+	for _, c := range []string{"no CI", "green", "no code host"} {
+		t.Run(c, func(t *testing.T) {
+			w, host, id := ciWorld(t, Options{})
+			switch c {
+			case "no CI":
+				host.CI = "none"
+			case "no code host":
+				w.CN.Code = nil
+			}
+			implement(t, w, id)
+			if v := w.View(id); v.Node != "n10" {
+				t.Fatalf("the card did not go on: %+v", v)
+			}
+			got := w.Str(said, id)
+			if c != "no CI" {
+				if got != "" {
+					t.Fatalf("history: %q", got)
+				}
+				return
+			}
+			head := "head-"
+			if !strings.HasPrefix(got, "No checks ran for "+head) || !strings.HasSuffix(got, ": the repository has no CI for it and the base branch requires none") || strings.Contains(got, "|") {
+				t.Fatalf("history: %q", got)
+			}
+			var key, uid string
+			if err := w.Pool.QueryRow(w.Ctx, `SELECT r.run_key, c.uid::text FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id WHERE c.id=$1 ORDER BY r.id DESC LIMIT 1`, id).Scan(&key, &uid); err != nil {
+				t.Fatal(err)
+			}
+			dbtest.RecordPlan(t, w.Ctx, w.Pool, key)
+			files, err := (&render.Renderer{Pool: w.Pool}).Render(w.Ctx, contract.WakeSpec{RunKey: key, CardUID: uid})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var all strings.Builder
+			for _, b := range files {
+				all.Write(b)
+			}
+			if text := all.String(); !strings.Contains(text, got) || strings.Contains(text, "CI failure") || strings.Contains(text, "sent your work back") {
+				t.Errorf("the next agent's run text:\n%s", text)
+			}
+			// the same commit comes by again
+			for _, it := range evidenceAfter["n10"] {
+				w.GiveEvidence(id, it)
+			}
+			w.Finish(id, fakes.Exit{Result: PassResult("send_back")})
+			w.Drain()
+			implement(t, w, id)
+			if v := w.View(id); v.Node != "n10" || w.Int(`SELECT count(*) FROM ao.runs WHERE card_id=$1 AND node_id='n10'`, id) != 2 {
+				t.Fatalf("the second time round: %+v", v)
+			}
+			if again := w.Str(said, id); again != got {
+				t.Fatalf("said twice for one commit: %q", again)
 			}
 		})
 	}

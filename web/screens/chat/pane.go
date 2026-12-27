@@ -46,7 +46,7 @@ func remember(w http.ResponseWriter, r *http.Request, chatID int64) {
 }
 
 // paneSession is the chat the pane shows: the one asked for, else the one opened last in this browser, else 0. fresh is a new session, asked for and not stored yet; 0 without it is what the
-// Chat page would open.
+// Chat page would open. The button (pane) does not take a look at alerts from the cookie.
 func (c *C) paneSession(ctx context.Context, r *http.Request, u *core.User) (chatID int64, fresh bool) {
 	raw := r.URL.Query().Get("chat")
 	if ck, err := r.Cookie(core.PaneAtCookie); raw == "" && err == nil {
@@ -88,6 +88,14 @@ func (c *C) pane(w http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	chatID, fresh := c.paneSession(r.Context(), r, u)
 	vm, err := c.paneVM(r.Context(), u, chatID, fresh, r.FormValue("page"), r.FormValue("title"))
+	// a press opens a session that takes a message: a look is shown only when it is asked for
+	if err == nil && r.URL.Query().Get("chat") == "" && vm.List.Look() {
+		var id int64
+		if id, err = c.Chats.Newest(r.Context(), deputy.Agent, u.ID); err == nil {
+			vm, err = c.paneVM(r.Context(), u, id, id == 0, r.FormValue("page"), r.FormValue("title"))
+			fresh = id == 0
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	if err != nil {

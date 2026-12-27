@@ -37,6 +37,8 @@ type Deps struct {
 	Catalog wfbind.Catalog
 	// Purge removes a deleted project's repository, memory and vault entries (the broker's POST /purge); nil on an instance without a broker, which then cannot delete.
 	Purge provision.Purger
+	// Git moves a deleted project's git copies on this server aside; nil on an install without a git store.
+	Git provision.GitCopies
 	// Env judges what a run of each step would get: the one place that lists a project's problems (the plan page's). The overview and the list read it; nil, they say it cannot be checked.
 	Env *envsvc.Service
 	// Targets serves the project's Targets tab; nil: the tab is not registered.
@@ -274,10 +276,13 @@ func (s *S) lifecycle(what string) func(http.ResponseWriter, *http.Request, *cor
 		case "delete":
 			r.ParseForm()
 			var gone provision.Purged
-			if gone, err = provision.Delete(r.Context(), s.DB, s.Purge, slug, strings.TrimSpace(r.PostForm.Get("confirm")), u.ID); err == nil {
+			if gone, err = provision.Delete(r.Context(), s.DB, s.Purge, s.Git, slug, strings.TrimSpace(r.PostForm.Get("confirm")), u.ID); err == nil {
 				q := url.Values{"deleted": {slug}}
 				if gone.Repo != "" {
 					q.Set("repo", gone.Repo)
+				}
+				if strings.HasPrefix(gone.Git, "moved") {
+					q.Set("git", "1")
 				}
 				http.Redirect(w, r, "/projects?"+q.Encode(), http.StatusSeeOther)
 				return

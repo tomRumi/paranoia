@@ -14,7 +14,7 @@ import sys
 # bytes of its log (pkg/engine checks.go), after which ci/card-check.sh still adds its own red gates.
 END_BYTES, END_LINES, NAMES_BYTES = 5000, 60, 700
 SHORT = "agent_orchestrator/"
-FRAMING = re.compile(r"^\s*(=== (RUN|PAUSE|CONT|NAME)|--- (PASS|FAIL|SKIP))|^(FAIL|ok  )\t|^FAIL$")
+FRAMING = re.compile(r"^\s*(=== (RUN|PAUSE|CONT|NAME)|--- (PASS|FAIL|SKIP))|^(FAIL|ok  )\t|^FAIL$|^dbtest: server ")
 
 
 def said(chunks):
@@ -92,6 +92,7 @@ def main():
     allow = allowed_skips(sys.argv[1])
     lenient = os.environ.get("OFFBOX_UNLISTED_SKIPS") == "not-run"   # ci/card-check.sh: a card's job lacks more than the off-box run does, and the bundle's gates stay strict
     tests, pkgs, output, pkg_output, built, failed_build = {}, {}, {}, {}, {}, {}
+    took, server = {}, ""
     for line in sys.stdin:
         line = line.strip()
         if not line.startswith("{"):
@@ -101,6 +102,8 @@ def main():
         except ValueError:
             continue
         p, t, a = e.get("Package", ""), e.get("Test"), e.get("Action")
+        if not server and e.get("Output", "").startswith("dbtest: server "):   # every test process that uses a database says it
+            server = e["Output"].strip()
         if a == "build-output":   # why a package did not build
             built.setdefault(e.get("ImportPath", ""), []).append(e.get("Output", ""))
             continue
@@ -113,6 +116,8 @@ def main():
             pkg_output.setdefault(p, []).append(e.get("Output", ""))
         elif a in ("pass", "fail", "skip"):
             pkgs[p] = a
+            if "Elapsed" in e and a != "skip":
+                took[p] = e["Elapsed"]
             if e.get("FailedBuild"):
                 failed_build[p] = e["FailedBuild"]
     top = {k: v for k, v in tests.items() if "/" not in k[1]}
@@ -120,6 +125,11 @@ def main():
     print(f"offbox: packages {len(pkgs)}: {count(pkgs, 'pass')} ok, {count(pkgs, 'fail')} FAILED, {count(pkgs, 'skip')} without tests")
     print(f"offbox: tests (top level) {len(top)}: {count(top, 'pass')} passed, {count(top, 'fail')} FAILED, {count(top, 'skip')} skipped;"
           f" with subtests {len(tests)}: {count(tests, 'pass')} passed, {count(tests, 'fail')} failed, {count(tests, 'skip')} skipped")
+    # near the top: the end of a red log is kept for the failures
+    if server:
+        print(f"offbox: {server}")
+    for p, s in sorted(took.items(), key=lambda x: -x[1]):
+        print(f"offbox: {s:7.1f}s  {p.removeprefix(SHORT)}")
     bad, failures = 0, []
 
     def failed(name, lines=(), built=False, label=""):

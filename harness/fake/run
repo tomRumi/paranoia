@@ -238,5 +238,5 @@ if [ -S "$sock" ]; then   # the agent's way: tell the broker; result.json then h
 fi
 [ -n "$fv" ] && vf="$fv"
 claim=; [ -n "$vf" ] && claim=",\"verdict\":\"$vf\",\"summary\":\"$sm\""
-printf '{"session":"%s","model":"fake-model","turns":1,"input_tokens":0,"output_tokens":0,"cache_tokens":0,"tool_calls":0,"stop_reason":"end_turn","exit":0%s}\n' "$sid" "$claim" > /outbox/result.json
+printf '{"session":"%s","model":"fake-model","turns":1,"input_tokens":0,"output_tokens":0,"cache_tokens":0,"model_calls":0,"tool_calls":0,"stop_reason":"end_turn","exit":0%s}\n' "$sid" "$claim" > /outbox/result.json
 exit 0

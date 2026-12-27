@@ -54,6 +54,22 @@ func (s *Server) widens(ctx context.Context, by deputy.Caller, tool, args string
 	return s.Actions.Widening(ctx, in.Action, in.Input)
 }
 
+// Changes is what a held workflow save or image recipe would change, in words, for the thread; nil for every other proposal. It is read at each look, so it is compared with the version then in force.
+func (s *Server) Changes(ctx context.Context, p deputy.Proposal) []string {
+	var in struct {
+		Action string
+		Input  json.RawMessage
+	}
+	if p.Source != deputy.SourceDeputy || p.Name != "act" || s.Actions == nil || json.Unmarshal(p.Args, &in) != nil {
+		return nil
+	}
+	lines, err := s.Actions.Changes(ctx, in.Action, in.Input)
+	if err != nil {
+		return []string{"What this would change could not be worked out; the whole call is below."}
+	}
+	return lines
+}
+
 // readsOnly: the call is act of an action that only reads. act is one tool for every action, so the tool's class alone would hold a list; the action's own Read says it changes nothing.
 func (s *Server) readsOnly(tool, args string) bool {
 	if tool != "act" || s.Actions == nil {

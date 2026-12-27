@@ -48,10 +48,10 @@ func (r scheduleRepos) Schedules() schedules.Repo         { return scheduleRepo(
 type scheduleRepo repos
 
 const scheduleCols = `s.id, s.name, s.prompt, s.spec, s.enabled, s.next_run_at, s.last_run_at, coalesce(s.last_status,''), s.last_note, coalesce(s.last_run_id,0),
-	coalesce((SELECT c.id FROM ao.chats c WHERE c.schedule_id=s.id ORDER BY c.id DESC LIMIT 1),0), s.fail_streak, s.created_by, s.created_at`
+	coalesce((SELECT c.id FROM ao.chats c WHERE c.schedule_id=s.id ORDER BY c.id DESC LIMIT 1),0), s.fail_streak, s.created_by, s.created_at, s.duty`
 
 func scanSchedule(row pgx.Row) (s schedules.Schedule, err error) {
-	err = row.Scan(&s.ID, &s.Name, &s.Prompt, &s.Spec, &s.Enabled, &s.NextRunAt, &s.LastRunAt, &s.LastStatus, &s.LastNote, &s.LastRunID, &s.ChatID, &s.FailStreak, &s.CreatedBy, &s.CreatedAt)
+	err = row.Scan(&s.ID, &s.Name, &s.Prompt, &s.Spec, &s.Enabled, &s.NextRunAt, &s.LastRunAt, &s.LastStatus, &s.LastNote, &s.LastRunID, &s.ChatID, &s.FailStreak, &s.CreatedBy, &s.CreatedAt, &s.Duty)
 	return
 }
 
@@ -137,7 +137,7 @@ func (q ScheduleQueue) Claim(ctx context.Context, now time.Time, max int) ([]sch
 	var out []schedules.Claimed
 	err := pgx.BeginFunc(ctx, q.DB, func(tx pgx.Tx) error {
 		out = nil
-		rows, err := tx.Query(ctx, `SELECT id, name, prompt, spec, created_by, next_run_at FROM ao.schedules
+		rows, err := tx.Query(ctx, `SELECT id, name, prompt, spec, created_by, next_run_at, duty FROM ao.schedules
 			WHERE enabled AND removed_at IS NULL AND next_run_at <= $1 AND last_status IS DISTINCT FROM 'running'
 			ORDER BY next_run_at, id LIMIT $2 FOR UPDATE SKIP LOCKED`, now, max)
 		if err != nil {
@@ -147,7 +147,7 @@ func (q ScheduleQueue) Claim(ctx context.Context, now time.Time, max int) ([]sch
 		for rows.Next() {
 			var c schedules.Claimed
 			var spec string
-			if err := rows.Scan(&c.ID, &c.Name, &c.Prompt, &spec, &c.By, &c.Due); err != nil {
+			if err := rows.Scan(&c.ID, &c.Name, &c.Prompt, &spec, &c.By, &c.Due, &c.Duty); err != nil {
 				rows.Close()
 				return err
 			}
@@ -166,6 +166,18 @@ func (q ScheduleQueue) Claim(ctx context.Context, now time.Time, max int) ([]sch
 		return nil
 	})
 	return out, err
+}
+
+// AddDuty stores the row of a task the product ships under a fixed key, once ever: a removed one is not made again. spec is its schedule text.
+func (q ScheduleQueue) AddDuty(ctx context.Context, duty, name, prompt, spec string, now time.Time) error {
+	sp, err := schedules.ParseSpec(spec)
+	if err != nil {
+		return err
+	}
+	_, err = q.DB.Exec(ctx, `INSERT INTO ao.schedules(name, prompt, spec, enabled, next_run_at, created_by, duty)
+		SELECT $2, $3, $4, true, $5, u.id, $1 FROM ao.actors u WHERE u.name=$6 AND NOT EXISTS (SELECT 1 FROM ao.schedules s WHERE s.duty=$1)
+		ON CONFLICT DO NOTHING`, duty, name, prompt, sp.String(), sp.Next(now), deputyOwner)
+	return err
 }
 
 // take moves one claimed schedule on: its next run, its running mark, and the chat of this firing (made here).

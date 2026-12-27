@@ -359,3 +359,19 @@ func TestDeputyMaySwitchesDefaultOffAndAreReadLive(t *testing.T) {
 		t.Error("an unknown class was read as off")
 	}
 }
+
+func TestAlertLookHours(t *testing.T) {
+	s, st := setup()
+	ctx := context.Background()
+	for _, h := range []int{0, -1, 169} {
+		refused(t, s.SetAlertLookHours(ctx, owner, h), 422, "are 1 to 168")
+	}
+	untouched(t, st, "alert_look_hours")
+	refused(t, s.SetAlertLookHours(ctx, 0, 6), 400, "")
+	if err := s.SetAlertLookHours(ctx, owner, 168); err != nil || st.Row("alert_look_hours") != "168" {
+		t.Fatal(err, st.Row("alert_look_hours"))
+	}
+	if h := st.History(); len(h) != 1 || h[0].Summary != "alert_look_hours set to 168" {
+		t.Errorf("history %+v", h)
+	}
+}

@@ -10,6 +10,10 @@ for f in ('.forgejo/workflows/smoke.yml', '.github/workflows/check.yml'):
         if img != v['IMG_GOLANG']: bad.append(f'{f}: {img} is not IMG_GOLANG of ops/pins.txt')
     for img in re.findall(r'image:\s*(\S*postgres\S*)', open(f).read()):
         if img != v['IMG_PG']: bad.append(f'{f}: {img} is not IMG_PG of ops/pins.txt')
+got = re.findall(r'docker://(\S*gitleaks\S*)', open('.forgejo/workflows/smoke.yml').read())
+if got != [v.get('IMG_GITLEAKS')]: bad.append(f'.forgejo/workflows/smoke.yml: the gitleaks image {got} is not IMG_GITLEAKS of ops/pins.txt')
+above = re.search(r'^(#.*)\nIMG_GITLEAKS=', pins, re.M)
+if not above or v['GITLEAKS_VERSION'] not in re.findall(r'\d+\.\d+\.\d+', above[1]): bad.append('ops/pins.txt: the comment of IMG_GITLEAKS does not name GITLEAKS_VERSION')
 for f, name, key in (('DEPENDENCIES.md', 'Go', 'GO_VERSION'), ('DEPENDENCIES.md', 'OpenBao', 'OPENBAO_VERSION'), ('docs/architecture.md', 'OpenBao', 'OPENBAO_VERSION')):
     for got in re.findall(name + r' (\d+\.\d+\.\d+)', open(f).read()):
         if got != v[key]: bad.append(f'{f}: {name} {got}, but {key} is {v[key]}')

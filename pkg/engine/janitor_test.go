@@ -13,6 +13,7 @@ import (
 
 // A container that belongs to no committed run is only an orphan when it is old: a young one is a transition in flight.
 func TestJanitorLeavesYoungUnknownContainersAndRemovesOldOnes(t *testing.T) {
+	dbtest.Parallel(t)
 	dsn := dbtest.New(t)
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dsn)
@@ -44,6 +45,7 @@ func TestJanitorLeavesYoungUnknownContainersAndRemovesOldOnes(t *testing.T) {
 
 // The dry run says what the janitor would do and does none of it, with the same rule: the containers a real run would remove are the ones it lists, and nothing is removed.
 func TestJanitorDryRunListsWhatTheLoopWouldRemoveAndRemovesNothing(t *testing.T) {
+	dbtest.Parallel(t)
 	dsn := dbtest.New(t)
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dsn)

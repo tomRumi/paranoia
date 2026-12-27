@@ -245,6 +245,8 @@ func (e *eng) watch(x Tx, c *card, g *graph.Graph, n *graph.Node) {
 					e.lastErr.Store("progress: " + perr.Error()) // not knowing is not a reason to end a run: it is looked at again
 				} else if v.Hung {
 					l.hung, l.hungTag = v.Words, v.Tag
+				} else if v.Done {
+					e.endWithResult(ctx, c.Project, c.ID, r, v.Words) // it is read as ended by the next look
 				}
 			}
 			if err == nil && st.Exists && st.Status == "exited" {
@@ -263,6 +265,30 @@ func (e *eng) watch(x Tx, c *card, g *graph.Graph, n *graph.Node) {
 	}
 }
 
+// resultTaken is the history row of a run the engine stopped because it had handed in its result and was only left open (pkg/progress Done). The row is written before the stop, so a look
+// after a restart of the app still reads the exit as the engine's doing.
+const resultTaken = "run.ended_with_result"
+
+func (e *eng) endWithResult(ctx context.Context, project, card int64, r *liveRun, why string) {
+	if _, err := e.pool.Exec(ctx, `INSERT INTO ao.history(actor_id,kind,action,project_id,card_id,run_id,summary) SELECT $1::bigint,'run',$2::text,$3::bigint,$4::bigint,$5::bigint,$6::text
+		WHERE NOT EXISTS (SELECT 1 FROM ao.history WHERE run_id=$5 AND action=$2)`, e.sys, resultTaken, project, card, r.ID, cut.Keep(r.Agent+"'s run is ended with its result taken: "+why)); err != nil {
+		e.lastErr.Store("progress: " + err.Error())
+		return
+	}
+	const grace = 10 * time.Second // the harness writes its report in it
+	sctx, cancel := context.WithTimeout(ctx, e.cfg.TxTimeout+grace)
+	defer cancel()
+	if err := e.d.Launcher.Stop(sctx, r.Name, grace); err != nil {
+		e.lastErr.Store("stop: " + err.Error()) // the next look asks again
+	}
+}
+
+func (e *eng) endedWithResult(tx Tx, run int64) bool {
+	var ended bool
+	tx.Q1(`SELECT EXISTS (SELECT 1 FROM ao.history WHERE run_id=$1 AND action=$2)`, []any{run, resultTaken}, &ended)
+	return ended
+}
+
 // look is what one inspect saw and when it was asked, and, for a container that had exited, whether its work could be taken back (nil: it was, or there was none to take).
 type look struct {
 	st       contract.ContainerState
@@ -275,6 +301,9 @@ type look struct {
 // applyOutcome does what classify decided, in the card's transaction: the run's ending through endRun, the block through block, the retry rule (design 4.5) once. at is the time of the look.
 func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liveRun, l look, asked error) error {
 	st := l.st
+	if asked == nil && st.Status == "exited" && handedIn(st.Result) && e.endedWithResult(tx, r.ID) { // stopped by this engine: the ending is its own, not a fault from outside
+		st.ExitCode, st.OOMKilled = 0, false
+	}
 	o := classify(seen{run: r, st: st, asked: asked, now: l.at, grace: e.cfg.StartGrace, node: n.Cfg.Name, question: e.hasOpenQuestion(tx, r, st, asked), research: e.hasResearch(tx, r, st, asked), tookBack: l.tookBack, hung: l.hung, hungTag: l.hungTag, refusal: e.configRefusal(tx, r, st, asked), slug: c.Slug})
 	if o.end != nil {
 		var exited *contract.ContainerState

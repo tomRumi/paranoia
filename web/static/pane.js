@@ -24,7 +24,7 @@
   var key = function (what) { var f = el('pane-chat-form'); return f ? 'ao.pane.' + what + '.' + f.getAttribute('hx-post') : null; };
   var wantFocus = false;
 
-  function focus() { var i = el('pane-chat-input'); if (i && wantFocus) { wantFocus = false; i.focus(); } }
+  function focus() { var i = el('pane-chat-input'); if (i && wantFocus && !i.form.classList.contains('d-none')) { wantFocus = false; i.focus(); } }
   function scroll() {
     var m = el('pane-msgs'), k = key('scroll'); if (!m || !k) return;
     var v = get(k); m.scrollTop = v === null ? m.scrollHeight : +v;
@@ -71,7 +71,8 @@
     openCookie(true);
     wantFocus = !!e.relatedTarget; // pressed open, not drawn open with the page
     if (button) button.setAttribute('aria-expanded', 'true');
-    if (!el('pane-chat-form')) load();
+    var f = el('pane-chat-form');
+    if (!f || (e.relatedTarget && f.classList.contains('d-none'))) load();
   });
   pane.addEventListener('shown.bs.offcanvas', function () {
     pane.removeAttribute('aria-modal'); // the page beside it stays usable

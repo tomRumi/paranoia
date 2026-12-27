@@ -29,9 +29,9 @@ report() {
   else
     pid=$(systemctl show -p MainPID --value $U_BRK.service 2>/dev/null || true); exe=$(readlink "/proc/${pid:-0}/exe" 2>/dev/null || true)
     if [[ $exe == "$VERS"/* && $exe != "$VERS/$old"/* ]]; then
-      live=$(apg -c "select count(*) from ao.runs where status in ('starting','running')" 2>/dev/null || echo 1)
+      live=$(apg -c "$LIVE_SQL" 2>/dev/null || echo 1)
       if [ "$live" = 0 ]; then systemctl restart $U_BRK.service || NOTES="$NOTES $U_BRK.service did not start."
-      else NOTES="$NOTES $U_BRK.service still runs the other version: $live live run(s) would lose their sockets; restart it when they are done."; fi
+      else NOTES="$NOTES $U_BRK.service still runs the other version: $live live run(s) or confirmed call(s) would be cut; restart it when they are done."; fi
     fi
   fi
   said; rm -f "$f"

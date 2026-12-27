@@ -31,6 +31,7 @@ type SchedVM struct {
 	Streak               int
 	Agent                string
 	ChatID, RunID        int64
+	Duty                 string // the fixed key of a task the product ships; "memory": the app runs it itself and its text only says what it does
 }
 
 func pill(status string) string {
@@ -53,7 +54,7 @@ func (c *C) schedulesVM(ctx context.Context, canEdit bool) SchedulesVM {
 	}
 	for _, s := range l {
 		r := SchedVM{ID: s.ID, Name: s.Name, Prompt: s.Prompt, Spec: s.Spec, Enabled: s.Enabled, NextUTC: s.NextRunAt.UTC().Format("2006-01-02 15:04 UTC"), NextOwner: dom.OwnerClock(s.NextRunAt),
-			Status: s.LastStatus, Note: s.LastNote, Pill: pill(s.LastStatus), Streak: s.FailStreak, Agent: deputy.Agent, ChatID: s.ChatID, RunID: s.LastRunID}
+			Status: s.LastStatus, Note: s.LastNote, Pill: pill(s.LastStatus), Streak: s.FailStreak, Agent: deputy.Agent, ChatID: s.ChatID, RunID: s.LastRunID, Duty: s.Duty}
 		if s.LastRunAt != nil {
 			r.LastAt = s.LastRunAt.UTC().Format("2006-01-02 15:04 UTC")
 		}
@@ -133,7 +134,7 @@ const schedTplText = `
 
 {{define "schedule_form"}}<form method="post" action="/settings/deputy/schedules{{if .ID}}/{{.ID}}{{end}}" class="mt-2" style="max-width:40rem"><div class="mb-2"><label class="form-label small" for="sf-name-{{.ID}}">Name</label><input class="form-control form-control-sm" id="sf-name-{{.ID}}" name="name" value="{{.Name}}" maxlength="80" required></div>
 <div class="mb-2"><label class="form-label small" for="sf-spec-{{.ID}}">Schedule (UTC)</label><input class="form-control form-control-sm" id="sf-spec-{{.ID}}" name="spec" value="{{.Spec}}" placeholder="daily at 06:30" required><div class="form-text">{{.Forms}}</div></div>
-<div class="mb-2"><label class="form-label small" for="sf-prompt-{{.ID}}">What the deputy-owner is told</label><textarea class="form-control form-control-sm" id="sf-prompt-{{.ID}}" name="prompt" rows="3" required>{{.Prompt}}</textarea></div>
+{{if eq .Duty "memory"}}<input type="hidden" name="prompt" value="{{.Prompt}}">{{else}}<div class="mb-2"><label class="form-label small" for="sf-prompt-{{.ID}}">What the deputy-owner is told</label><textarea class="form-control form-control-sm" id="sf-prompt-{{.ID}}" name="prompt" rows="3" required>{{.Prompt}}</textarea></div>{{end}}
 <div class="form-check mb-2"><input class="form-check-input" type="checkbox" name="on" value="1" id="sf-on-{{.ID}}"{{if .Enabled}} checked{{end}}><label class="form-check-label small" for="sf-on-{{.ID}}">On</label></div>
 <button class="btn btn-sm btn-primary">{{if .ID}}Save{{else}}Add{{end}}</button></form>{{end}}
 `

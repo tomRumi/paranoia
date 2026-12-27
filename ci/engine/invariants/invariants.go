@@ -55,7 +55,7 @@ var All = []Invariant{
 	{"run-has-position", "A live run belongs to a card whose position allows it: at that agent node (or agent gate), starting or running. A starting or running card has exactly its live run.",
 		"backlog 'Engine gate' 1 (no run without a card position that allows it); design 4.3", runHasPosition},
 	{"one-running-step", "At most one live (starting or running) run per card.", "backlog 'Engine gate' 1 (one running step per card)", oneRunningStep},
-	{"history-records-moves", "Every placement, every applied command, every gate outcome and every arrival in Done has its history row.",
+	{"history-records-moves", "Every placement, every applied command, every gate outcome and every arrival in Done has its history row; a card has at most one re-run row per changed image.",
 		"backlog 'Engine gate' 1 (history records every move); design 4.9 (history on every command)", historyRecordsMoves},
 	{"only-permitted-moves", "Every recorded hand move is in the role's moves table, Blocked is left only to the stage it came from or Backlog, and no move forward leaves a stage whose exit gates had no approval (nor reaches Done past an unapproved gate).",
 		"backlog 'Engine gate' 1 (only permitted moves succeed); design 4.4 role-move matrix, 4.9; owner words in slices/1-state.md (Blocked returns only to its stage)", onlyPermittedMoves},
@@ -584,6 +584,10 @@ func historyRecordsMoves(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violatio
 	if err := add(`SELECT p.prefix||'-'||c.no, 'decisions: '||d.n||' send_back, history: '||h.n||' gate.sent_back' FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id
 		CROSS JOIN LATERAL (SELECT count(*) n FROM ao.decisions WHERE card_id=c.id AND kind='gate' AND chosen='send_back') d
 		CROSS JOIN LATERAL (SELECT count(*) n FROM ao.history WHERE card_id=c.id AND action='gate.sent_back') h WHERE d.n <> h.n`, "send-backs and history disagree: %s"); err != nil {
+		return nil, err
+	}
+	if err := add(`SELECT p.prefix||'-'||c.no, count(*)||' re-runs for '||(h.after->>'image') FROM ao.history h JOIN ao.cards c ON c.id=h.card_id JOIN ao.projects p ON p.id=c.project_id
+		WHERE h.action='card.rerun' AND h.after->>'image' IS NOT NULL GROUP BY p.prefix, c.no, h.card_id, h.after->>'image' HAVING count(*) > 1`, "an image re-ran the card more than once: %s"); err != nil {
 		return nil, err
 	}
 	return out, nil

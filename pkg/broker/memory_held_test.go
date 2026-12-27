@@ -251,3 +251,22 @@ func TestAHeldNoteWhoseArgumentsAreNoObjectIsRefused(t *testing.T) {
 		t.Errorf("memory was reached: %v", mb.calls)
 	}
 }
+
+// A run started for open alerts (PAR-198) reaches the deputy-owner's own tools and its memory: no other server, no credential file, no factory tool.
+func TestAnAlertLookKeepsItsToolsAndItsMemoryAlone(t *testing.T) {
+	w, _ := memoryWorld(t, "rw")
+	chatID := chatRun(t, w)
+	w.exec(t, `UPDATE ao.chats SET looks_at_alerts=true WHERE id=$1`, chatID)
+	g := Grant{RunID: w.runID, FactoryTools: []string{"submit_result"}, Files: []FileGrant{{}},
+		Servers: []ServerGrant{{Name: "agent_memory"}, {Name: "github"}, {Name: "project_memory"}, {Name: "shared_memory"}, {Name: deputyToolsServer, Tools: []string{"act", "research"}}, {Name: "playwright"}}}
+	if err := narrowWoken(context.Background(), w.pool, &g); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range g.Servers {
+		names = append(names, s.Name)
+	}
+	if !slices.Equal(names, []string{"agent_memory", "project_memory", "shared_memory", deputyToolsServer}) || !slices.Equal(g.Servers[3].Tools, []string{"act", "research"}) || g.Files != nil || g.FactoryTools != nil {
+		t.Errorf("granted %v, files %v, factory tools %v", g.Servers, g.Files, g.FactoryTools)
+	}
+}

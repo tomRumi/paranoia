@@ -177,6 +177,24 @@ const twice = p => p.evaluate(() => { const n = {}; for (const e of document.que
     await x.close();
   }
 
+  // PAR-255: an alert session takes no message, so the button never opens on one; picked in the pane it is read there
+  await p.goto(L.B + '/health');
+  const look = await p.locator('a[href^="/chat/deputy-owner/"]').first().getAttribute('href'), lookID = look.split('/').pop();
+  const writable = () => p.waitForFunction(() => { const i = document.getElementById('pane-chat-input'); return !!i && i.offsetParent !== null && document.activeElement === i; }, null, { timeout: 5000 }).then(() => true, () => false);
+  const reading = () => p.waitForFunction(id => { const s = document.querySelector('.pane-head select'), i = document.getElementById('pane-chat-input'), t = document.getElementById('pane').innerText; return !!s && s.value === id && !!i && i.offsetParent === null && /It can be read, not written to/.test(t) && /I looked at the alert/.test(t); }, lookID, { timeout: 5000 }).then(() => true, () => false);
+  const pick = async () => { await p.selectOption('.pane-head select', lookID); return reading(); };
+  if (await open(p)) await press(p);
+  await p.goto(L.B + look); await p.goto(L.B + '/inbox'); await press(p);
+  L.ok('after an alert session was read on the Chat page, the button opens a field with the focus', await writable() && await p.inputValue('.pane-head select') !== lookID);
+  L.ok('an alert session picked in the list is read in the pane', await pick());
+  await side(p, '/runs'); await settle(p);
+  L.ok('and it is still shown on the next page, the pane left open', await reading());
+  await press(p); await press(p);
+  L.ok('closed and pressed on the same page: a field with the focus', await writable());
+  await pick(); await press(p);
+  await p.goto(L.B + '/inbox'); await press(p);
+  L.ok('closed and pressed on the next page: a field with the focus', await writable());
+
   // nothing typed stays behind after sign out
   await p.goto(L.B + '/inbox'); await p.waitForSelector('#pane-chat-input'); await p.fill('#pane-chat-input', 'private');
   await p.evaluate(() => document.querySelector('form[action="/logout"]').requestSubmit()); await p.waitForURL(u => u.pathname === '/login');

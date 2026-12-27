@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -14,6 +16,8 @@ import (
 
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/deputy/runs"
+	"agent_orchestrator/pkg/memory"
+	"agent_orchestrator/pkg/memory/record"
 )
 
 // The tools of a woken run and of a proposal.
@@ -146,7 +150,8 @@ type papers struct {
 
 type note struct{ ID, Text string }
 
-// papersOf reads what an answer may rest on: the goals, the instructions and the project's verified notes. A note nobody verified is an agent's word, no source.
+// papersOf reads what an answer may rest on: the goals, the instructions and the notes the owner verified (pkg/memory/record). A note nobody verified is an agent's word, and one the
+// deputy-owner verified is its own: no source. Nor is a wiki page.
 func (s *Server) papersOf(ctx context.Context, by deputy.Caller) (p papers, err error) {
 	const latest = `SELECT coalesce((SELECT body_md FROM ao.instruction_versions WHERE project_id IS NOT DISTINCT FROM $1 ORDER BY version DESC LIMIT 1),'')`
 	if err = s.DB.QueryRow(ctx, `SELECT goals FROM ao.projects WHERE id=$1`, by.Project).Scan(&p.Goals); err != nil {
@@ -167,9 +172,23 @@ func (s *Server) papersOf(ctx context.Context, by deputy.Caller) (p papers, err 
 		p.NotesError = nerr.Error()
 		return p, nil
 	}
+	if err := record.Baseline(ctx, s.DB, by.Project, func(context.Context) ([]memory.Note, error) { return all, nil }); err != nil {
+		return p, err
+	}
+	rows, err := record.Of(ctx, s.DB, by.Project)
+	if err != nil {
+		return p, err
+	}
 	for _, n := range all {
-		if n.Status != "unverified" {
+		key := record.Key(n)
+		if n.Status != "unverified" && rows[key].Ground(true) {
 			p.Notes = append(p.Notes, note{n.Short, n.Text})
+		}
+	}
+	// a note the owner verified that the service has since merged into a page: its own text stays ground, until the owner stops it
+	for _, key := range slices.Sorted(maps.Keys(rows)) {
+		if r := rows[key]; r.State == record.Merged && r.Ground(false) {
+			p.Notes = append(p.Notes, note{key[:min(8, len(key))], r.Body})
 		}
 	}
 	return p, nil

@@ -119,8 +119,8 @@ func (r *Runs) stopReason(ctx context.Context, s State) (string, error) {
 	var key, what string
 	err := r.DB.QueryRow(ctx, `SELECT p.prefix||'-'||c.no, coalesce(h.after->>'tag','') FROM ao.history h JOIN ao.cards c ON c.id=h.card_id JOIN ao.projects p ON p.id=c.project_id
 		JOIN ao.project_runs x ON x.project_id=c.project_id
-		WHERE c.project_id=$1 AND c.state='blocked' AND h.action='card.blocked' AND h.at>x.since AND h.after->>'cmd' IS NULL
-		GROUP BY p.prefix, c.no, h.after->>'node', h.after->>'tag' HAVING count(*)>1 ORDER BY c.no LIMIT 1`, s.Project).Scan(&key, &what)
+		WHERE c.project_id=$1 AND c.state='blocked' AND h.action='card.blocked' AND h.at>x.since AND h.after->>'cmd' IS NULL AND h.summary NOT LIKE $2
+		GROUP BY p.prefix, c.no, h.after->>'node', h.after->>'tag' HAVING count(*)>1 ORDER BY c.no LIMIT 1`, s.Project, store.MissingProgramBlock+"%").Scan(&key, &what) // a missing program is no dead end: the image is repaired, at most DeputyImageTriesMax times
 	if err == nil {
 		return fmt.Sprintf("%s is blocked a second time at the same step (%s)", key, what), nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {

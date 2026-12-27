@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/broker"
+	"agent_orchestrator/pkg/deputy"
+	"agent_orchestrator/pkg/deputy/looks"
 	dom "agent_orchestrator/pkg/domain/settings"
 	"agent_orchestrator/pkg/ops"
 	stsvc "agent_orchestrator/pkg/service/settings"
@@ -54,6 +56,8 @@ type S struct {
 	Watchdog ops.Watchdog   // the watchdog's heartbeat, read for its words
 	// PhoneEvery is how long Fingerprint reuses the broker's status (it is polled; the status reads the vault): default 30 s. Draw and Settings always ask the broker.
 	PhoneEvery time.Duration
+	// Unattended is the switch for runs nobody asked for, which the Alerts box names when an alert wakes nobody.
+	Unattended func(context.Context) (bool, error)
 	tpl        *template.Template
 
 	mu     sync.Mutex
@@ -64,11 +68,11 @@ type S struct {
 // Register adds the alert list to the health slot, the Ack, Resolve and Send again routes and the notifications page. The broker's admin client is e.Admin, asserted here once;
 // wd is how the watchdog is read.
 func Register(e core.Env, a Store, wd ops.Watchdog) *S {
-	s := &S{Env: e, Alerts: a, Watchdog: wd, Settings: &stsvc.Service{UoW: store.SettingsUnit{DB: e.DB}}}
+	s := &S{Env: e, Alerts: a, Watchdog: wd, Unattended: (&deputy.Checks{DB: e.DB}).Unattended, Settings: &stsvc.Service{UoW: store.SettingsUnit{DB: e.DB}}}
 	if e.Admin != nil {
 		s.Phone = e.Admin.(Phone)
 	}
-	s.tpl = template.Must(template.New("").Funcs(core.Funcs()).Funcs(template.FuncMap{"ago": ago}).ParseFS(tplFS, "templates/*.html"))
+	s.tpl = template.Must(template.New("").Funcs(core.Funcs()).Funcs(template.FuncMap{"ago": ago, "look": underAlert}).ParseFS(tplFS, "templates/*.html"))
 	e.Core.AddSection(core.SectionDef{Slot: core.SlotHealth, Order: Order, Name: "alerts", Draw: s.Draw, Fingerprint: s.Fingerprint})
 	m, au := e.Core.Mux, e.Core.Auth
 	m.HandleFunc("POST /alerts/{id}/ack", au(false, s.ack))
@@ -140,6 +144,14 @@ func (s *S) watchdog() line {
 	return line{"warn", "Watchdog not working", r.Words + ": if the app dies, nothing reaches the phone."}
 }
 
+// lookVM is one alert's line about the deputy-owner's look; a Line with no State draws nothing.
+type lookVM struct {
+	Line     looks.Line
+	ReadOnly string
+}
+
+func underAlert(l looks.Line, readOnly string) lookVM { return lookVM{l, readOnly} }
+
 // Draw is the Alerts box: open alerts on top, in words, with cause and since when (and Ack and Resolve for the owner), then the recently resolved ones greyed, then the phone and
 // the watchdog as observed.
 func (s *S) Draw(ctx context.Context, u *core.User, _ string) (template.HTML, error) {
@@ -147,29 +159,46 @@ func (s *S) Draw(ctx context.Context, u *core.User, _ string) (template.HTML, er
 	if err != nil {
 		return "", err
 	}
-	open := 0
-	for _, a := range list {
+	open, ids := 0, make([]int64, len(list))
+	for i, a := range list {
+		ids[i] = a.ID
 		if a.Open() {
 			open++
 		}
 	}
+	board, err := looks.View(ctx, s.DB, s.Unattended, time.Now(), ids)
+	if err != nil {
+		return "", err
+	}
 	ph, _ := s.phoneFresh(ctx)
 	var b bytes.Buffer
-	if err := s.tpl.ExecuteTemplate(&b, "section", map[string]any{"Alerts": list, "Open": open, "CanAck": u.CanDecide(), "Phone": ph, "Watchdog": s.watchdog()}); err != nil {
+	if err := s.tpl.ExecuteTemplate(&b, "section", map[string]any{"Alerts": list, "Open": open, "Looks": board.Lines, "Off": board.Off, "ReadOnly": looks.ReadOnlyWords, "CanAck": u.CanDecide(), "Phone": ph, "Watchdog": s.watchdog()}); err != nil {
 		return "", err
 	}
 	return template.HTML(b.String()), nil
 }
 
-// Fingerprint changes with any alert row, the phone's observed state (as read within PhoneEvery), and the watchdog's.
+// Fingerprint changes with any alert row, what the Alerts box says of the deputy-owner's looks, the phone's observed state (as read within PhoneEvery), and the watchdog's.
 func (s *S) Fingerprint(ctx context.Context, _ string) (string, error) {
 	var v string
 	err := s.DB.QueryRow(ctx, `SELECT count(*)::text||'/'||coalesce(max(id),0)::text||'/'||coalesce(max(greatest(opened_at, resolved_at, acked_at, pushed_at))::text,'')||'/'||
 		coalesce(sum(attempts),0)::text||'/'||coalesce(string_agg(push_error,','),'') FROM ao.alerts`).Scan(&v)
+	if err != nil {
+		return "", err
+	}
+	list, err := s.Alerts.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	ids := make([]int64, len(list))
+	for i, a := range list {
+		ids[i] = a.ID
+	}
+	board, err := looks.View(ctx, s.DB, s.Unattended, time.Now(), ids)
 	ph := s.phoneCached(ctx)
 	wd := s.watchdog()
 	// the watchdog's pill only: its words carry an age that changes every second
-	return fmt.Sprintf("%x", md5.Sum([]byte(v+"|"+ph.Pill+ph.Words+"|"+wd.Pill))), err
+	return fmt.Sprintf("%x", md5.Sum([]byte(fmt.Sprint(v, "|", board, "|", ph.Pill, ph.Words, "|", wd.Pill)))), err
 }
 
 // alertID is the path's alert id, or 0.
@@ -212,8 +241,13 @@ func (s *S) resend(w http.ResponseWriter, r *http.Request, u *core.User) {
 // answer ends an Ack, a Resolve or a Send again: the redrawn box for htmx (it is its own hx-target), else back to the status page.
 func (s *S) answer(w http.ResponseWriter, r *http.Request, u *core.User, err error, done string) {
 	if errors.Is(err, ops.ErrNoAlert) {
-		http.Error(w, "no such open alert", http.StatusNotFound)
-		return
+		// an alert that closed (or was sent again) while the page was open gets the box as it is now
+		var known bool
+		if s.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM ao.alerts WHERE id=$1)`, alertID(r)).Scan(&known) != nil || !known {
+			http.Error(w, "no such open alert", http.StatusNotFound)
+			return
+		}
+		err = nil
 	}
 	if err != nil {
 		http.Error(w, "the alert could not be "+done, http.StatusInternalServerError)

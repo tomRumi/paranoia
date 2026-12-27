@@ -46,6 +46,7 @@ func (s *S) list(w http.ResponseWriter, r *http.Request, u *core.User) {
 			if rp := r.URL.Query().Get("repo"); refRe.MatchString(rp) {
 				data["Repo"] = rp
 			}
+			data["Git"] = r.URL.Query().Get("git") != ""
 		}
 	}
 	s.show(w, r, u, 200, "Projects", []core.Crumb{{Label: "Projects"}}, "list", data)

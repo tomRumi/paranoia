@@ -337,10 +337,10 @@ def suite(doc, name, full):
 
 
 GATES_FIRST = ['ci/deps.sh', 'ci/imports.sh', 'ci/generic-names.sh', 'ci/tracked-files.sh', 'ci/role-lint.sh']
-# fast: the Go half of ci/checks.sh on the change only (the same go test environment: the git image required), no -count=1 (Go's cache reruns what changed). Never `./...` (owner rule: only the modules a change touches).
+# fast: the Go half of ci/checks.sh on the change only (the same go test environment: the git image required; packages on half the cores, since on all of them the tests that hold a time limit went red one after another, 2026-12-27), no -count=1 (Go's cache reruns what changed). Never `./...` (owner rule: only the modules a change touches).
 # It brings the Postgres up as the owner (`ci/stack up pg`, as ci/run.sh does), not only attaches: a change to the part's own definition (ci/services.sh up_pg) makes the running one
 # stale, and `need` refused it before anything recreated it (2026-12-18, PR 143).
-FAST_TEST = 'ci/stack up pg >/dev/null && AO_TEST_GIT_IMAGE=localhost/ao-tools-build:1 AO_REQUIRE_GIT_IMAGE=1 go test -timeout 40m %s && echo FAST OK'
+FAST_TEST = 'ci/stack up pg >/dev/null && AO_TEST_GIT_IMAGE=localhost/ao-tools-build:1 AO_REQUIRE_GIT_IMAGE=1 go test -p $(( ($(nproc) + 1) / 2 )) -timeout 40m %s && echo FAST OK'
 
 
 def test_packages(doc, files, graph):

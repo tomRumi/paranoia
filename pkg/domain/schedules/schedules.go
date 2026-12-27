@@ -17,6 +17,12 @@ const (
 	MaxPrompt = 8000
 )
 
+// DutyMemory is the curation of the projects' memory (pkg/deputy/curate).
+const DutyMemory = "memory"
+
+// DutyReview is the weekly review: a turn of the deputy-owner with Prompt and, under it, what Paranoia measured (pkg/review).
+const DutyReview = "review"
+
 // The outcomes a run of a schedule leaves on it.
 const (
 	Running     = "running"
@@ -41,6 +47,8 @@ type Schedule struct {
 	FailStreak int    // runs in a row that failed
 	CreatedBy  int64
 	CreatedAt  time.Time
+	// Duty is the fixed key of a task the product ships. DutyMemory: the app runs it itself and Prompt only says what it does. DutyReview and "": a turn of the deputy-owner with Prompt.
+	Duty string
 }
 
 // Input is what a person or the deputy-owner gives for a schedule.
@@ -115,6 +123,7 @@ type Claimed struct {
 	By     int64     // the actor it was made by: its chat is that actor's
 	ChatID int64     // its chat, made by the claim when there was none; 0 when the deputy-owner agent does not exist
 	Due    time.Time // the next_run_at it was claimed at, in the key of its firing
+	Duty   string    // the task's fixed key, "" for the owner's own
 	Cannot string    // in words, when the claim found it cannot run (no deputy-owner agent, a schedule text that cannot be read): the loop ends it failed without a run
 }
 

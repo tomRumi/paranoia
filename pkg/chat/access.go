@@ -109,14 +109,14 @@ const AccessLine = "Access: "
 // SourceLine starts the line that says a run works without the source project's files, and why. It is a notice beside the turn, not its end and not a failure.
 const SourceLine = "Working without source:"
 
-const requestsSQL = `SELECT a.id, s.name, coalesce(t.name,''), coalesce(NOT t.may_change, false), coalesce(s.url,'')=$2, a.ssh_user, a.ssh_host, a.reason, a.state, coalesce(a.run_id,0), a.requested_at, a.decided_at,
+const requestsSQL = `SELECT a.id, s.name, coalesce(t.name,''), coalesce(NOT t.may_change, false), coalesce(s.url,'')=ANY($2::text[]), a.ssh_user, a.ssh_host, a.reason, a.state, coalesce(a.run_id,0), a.requested_at, a.decided_at,
 	s.transport='http' AND s.rw_secret_ref_id IS NULL AND s.ro_secret_ref_id IS NULL AND s.cred_path IS NULL, a.fingerprint, a.confirmed_research < ch.research_seq, a.cred_ref_id IS NOT NULL
 	FROM ao.session_access a JOIN ao.chats ch ON ch.id=a.chat_id JOIN ao.mcp_servers s ON s.id=a.server_id
 	LEFT JOIN LATERAL (SELECT name, may_change FROM ao.project_targets WHERE project_id=ch.project_id AND tool_server_id=a.server_id AND removed_at IS NULL ORDER BY id LIMIT 1) t ON true
 	WHERE a.chat_id=$1 `
 
 func (c *Chats) requests(ctx context.Context, chatID int64, where string, args ...any) ([]AccessRequest, error) {
-	rows, err := c.R.DB.Query(ctx, requestsSQL+where+` ORDER BY a.id`, append([]any{chatID, integrations.BuiltinSSH}, args...)...)
+	rows, err := c.R.DB.Query(ctx, requestsSQL+where+` ORDER BY a.id`, append([]any{chatID, []string{integrations.BuiltinSSH, integrations.BuiltinSSHListed}}, args...)...)
 	if err != nil {
 		return nil, err
 	}

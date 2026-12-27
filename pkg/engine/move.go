@@ -87,11 +87,10 @@ func (e *eng) place(tx Tx, c *card, stage string, by contract.ActorID, m *manife
 		return contract.Refuse(409, "%s cannot run the workflow in this project: %s", c.key(), strings.Join(errs, "; "))
 	}
 	e.setPlacement(tx, c.ID, v, si.Node, si.Key)
-	c.Stage = si.Key
+	c.Stage, c.Node, c.WFV = si.Key, si.Node, v
 	c.Placement++
 	e.supersedeFrom(tx, c, g, si.Node)
 	e.hist(tx, by, "card", "card.placed", c, 0, "placed in "+si.Name)
-	c.WFV = v
 	e.histLeftOut(tx, c, full, off)
 	notify(tx)
 	return nil

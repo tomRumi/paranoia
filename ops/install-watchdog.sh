@@ -7,10 +7,12 @@
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd); . "$R/ops/pins.txt"; . "$R/ops/instance.sh"
 [ -n "$WATCHDOG" ] || { echo "RESULT watchdog_timer=none (this install has no watchdog)"; exit 0; }
-cmp -s $R/ops/watchdog/ao-watchdog /srv/ao_app/bin/ao-watchdog || install -o ao_app -g ao_app -m 0755 $R/ops/watchdog/ao-watchdog /srv/ao_app/bin/ao-watchdog
-install -d -o ao_app -g ao_app /srv/ao_app/.config /srv/ao_app/.config/systemd /srv/ao_app/.config/systemd/user
-first=yes; [ ! -e /srv/ao_app/.config/systemd/user/ao-watchdog.timer ] || first=no
-for u in ao-watchdog.service ao-watchdog.timer; do cmp -s $R/ops/units/$u /srv/ao_app/.config/systemd/user/$u || install -o ao_app -g ao_app -m 0644 $R/ops/units/$u /srv/ao_app/.config/systemd/user/$u; done
+# (written by the app's account: a link planted in its home leads only where that account can write by itself)
+put_app() { as_app cmp -s "$1" "$2" || as_app install -T -m "$3" "$1" "$2"; }
+put_app $R/ops/watchdog/ao-watchdog $APP_HOME/bin/ao-watchdog 0755
+app_dirs 0755 $APP_HOME/.config $APP_HOME/.config/systemd $APP_HOME/.config/systemd/user
+first=yes; [ ! -e $APP_HOME/.config/systemd/user/ao-watchdog.timer ] || first=no
+for u in ao-watchdog.service ao-watchdog.timer; do put_app $R/ops/units/$u $APP_HOME/.config/systemd/user/$u 0644; done
 asu ao_app 'systemctl --user daemon-reload' >/dev/null 2>&1
 [ "$first" = no ] || asu ao_app 'systemctl --user enable --now ao-watchdog.timer' >/dev/null 2>&1
 echo "RESULT watchdog_timer=$(asu ao_app 'echo "$(systemctl --user is-enabled ao-watchdog.timer) $(systemctl --user is-active ao-watchdog.timer)"' 2>&1)$([ "$first" = yes ] && echo " (enabled at its first install)" || echo " (left as it was)")"

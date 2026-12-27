@@ -72,11 +72,11 @@ func TestDeleteRemovesWhatTheProjectsSessionsSaidAndTheirPictures(t *testing.T) 
 		}
 	}
 	status(`UPDATE ao.runs SET status='running', ended_at=NULL WHERE id=$1`)
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "Research of a session about demo is running") {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "Research of a session about demo is running") {
 		t.Fatalf("a delete while research runs: %v", err)
 	}
 	status(`UPDATE ao.runs SET status='ok', ended_at=now() WHERE id=$1`)
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err != nil {
 		t.Fatal(err)
 	}
 	var got string
@@ -120,7 +120,7 @@ func TestACardsResearchHoldsUpArchiveAndDeleteAndGoesWithTheProject(t *testing.T
 		if err := provision.Archive(ctx, pool, "demo", by); err == nil || !strings.Contains(err.Error(), words) {
 			t.Fatalf("an archive %s: %v", when, err)
 		}
-		if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), words) {
+		if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), words) {
 			t.Fatalf("a delete %s: %v", when, err)
 		}
 	}
@@ -131,7 +131,7 @@ func TestACardsResearchHoldsUpArchiveAndDeleteAndGoesWithTheProject(t *testing.T
 	exec(`UPDATE ao.card_research SET state='failed', closed_at=now()`)
 	refused("while a closed question's run is still ending")
 	exec(`UPDATE ao.runs SET status='ok', ended_at=now() WHERE id=$1`, research)
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err != nil {
 		t.Fatal(err)
 	}
 	var got string

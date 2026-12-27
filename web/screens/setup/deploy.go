@@ -1,6 +1,6 @@
 package setup
 
-// Update Paranoia on the owner's Settings: the owner presses a button and the box deploys Forgejo's protected main. The app deploys nothing and holds no root: it writes a request
+// Update Paranoia on the owner's Settings: the owner presses a button and the box deploys Forgejo's protected main, or, on an install from GitHub, the newest release there. The app deploys nothing and holds no root: it writes a request
 // file (one line, the time and the owner), and a root systemd path unit on the box sees the file change, runs the deploy and writes a status file, which this page shows.
 
 import (
@@ -20,10 +20,18 @@ func (s *S) deployPage(w http.ResponseWriter, r *http.Request, u *core.User) {
 	s.showDeploy(w, r, u, 200, map[string]any{})
 }
 
+// deploy is the request and the status of an update, with what runs.
+func (s *S) deploy() ops.Deploy {
+	return ops.Deploy{DB: s.DB, Version: s.Core.Version, Revision: s.Core.Revision}
+}
+
 // showDeploy draws the page: the running version, the last outcome from the status file, and whether a request is waiting for the box to start it.
 func (s *S) showDeploy(w http.ResponseWriter, r *http.Request, u *core.User, status int, data map[string]any) {
-	d := ops.Deploy{DB: s.DB}
-	data["SetUp"], data["Version"] = d.SetUp(), s.Core.VersionLine()
+	d := s.deploy()
+	data["SetUp"], data["Version"], data["Repo"] = d.SetUp(), s.Core.VersionLine(), d.Source()
+	if data["Repo"] != "" {
+		data["Release"] = d.Newest(r.Context())
+	}
 	st, seen := d.Status()
 	if seen {
 		data["Status"], data["StatusAt"] = st, st.When.UTC().Format("2006-01-02 15:04 UTC")
@@ -42,7 +50,7 @@ func (s *S) deployRequest(w http.ResponseWriter, r *http.Request, u *core.User) 
 			http.Error(w, "Nothing was requested: the request does not say it comes from this site.", http.StatusForbidden)
 			return
 		}
-		if err := (ops.Deploy{DB: s.DB}).Request(r.Context(), u.ID, u.Login); err != nil {
+		if err := s.deploy().Request(r.Context(), u.ID, u.Login, r.PostFormValue("release"), r.PostFormValue("commit")); err != nil {
 			code, text := 500, err.Error()
 			var rf contract.Refusal
 			if errors.As(err, &rf) {

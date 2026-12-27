@@ -6,6 +6,7 @@ import (
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/engine/fakes"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // M6.2 part 3 (design 4.6, "The owner's Restore names both points and what each undoes"; section 13.4 "Restore: outward-facing, owner only"): the Restore button of the card page is the
@@ -116,6 +117,7 @@ func TestARestoreNeedsAPointOfThatKindAndAnIdleCard(t *testing.T) {
 // fn-restore: the card's words must say what the connector said. A restore the connector refused restored nothing; a restore that ran on the target and did not end clean (its own
 // check after it differs, or it stopped part way) restored something, and the card says that and what differs. Either way the card is Blocked as before (INFRA, the request kept for Re-run): only the words and the record differ, never the rule.
 func TestARestoreThatRanButDiffersIsNotCalledNothingRestored(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, tc := range []struct {
 		name       string
 		set        func(*World)

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,12 +18,14 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/deputy/actions"
+	"agent_orchestrator/pkg/deputy/curate"
+	"agent_orchestrator/pkg/deputy/looks"
 	deputymoves "agent_orchestrator/pkg/deputy/moves"
 	"agent_orchestrator/pkg/deputy/notes"
 	deputyruns "agent_orchestrator/pkg/deputy/runs"
 	"agent_orchestrator/pkg/deputy/tools"
+	dom "agent_orchestrator/pkg/domain/schedules"
 	"agent_orchestrator/pkg/engine"
-	"agent_orchestrator/pkg/imagebuild"
 	"agent_orchestrator/pkg/launcher"
 	"agent_orchestrator/pkg/memory"
 	"agent_orchestrator/pkg/ops"
@@ -105,8 +106,9 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 	scheds := &schsvc.Service{UoW: store.SchedulesUnit{DB: env.DB}, Alerts: alerts} // the one service the owner's list and the deputy-owner's schedules_* actions call
 	svcs.Schedules = scheds
 	adm := env.Admin.(broker.AdminClient)
+	curator := memoryCurator(env.DB, adm)
 	props := recoveredProposals(appCtx, env.DB)
-	srv := tools.New(tools.Deps{Research: researchTool(research), Hold: props.Propose, AfterResearch: (&stsvc.Service{UoW: store.SettingsUnit{DB: env.DB}}).AfterResearch, Instance: envOr("AO_INSTANCE", "ao"), Squid: envOr("AO_SQUID", "ao-squid"), DB: env.DB, Cards: env.Cards.(*store.Cards), Checks: checks, Alerts: alerts, Redact: redact.New(), CI: ciCode(env.DB, adm), Health: selfHealth, Actions: deputyGateway(svcs, adm, env.DB), Notes: projectNotes(adm), Answer: deputymoves.Cards{Engine: env.Eng.(engine.Engine), Pool: env.DB}.Answer, Runs: &deputyruns.Runs{DB: env.DB, Engine: env.Eng.(engine.Engine)}}, "")
+	srv := tools.New(tools.Deps{Research: researchTool(research), Hold: props.Propose, AfterResearch: (&stsvc.Service{UoW: store.SettingsUnit{DB: env.DB}}).AfterResearch, Instance: envOr("AO_INSTANCE", "ao"), Squid: envOr("AO_SQUID", "ao-squid"), DB: env.DB, Cards: env.Cards.(*store.Cards), Checks: checks, Alerts: alerts, Redact: redact.New(), CI: ciCode(env.DB, adm), Health: selfHealth, Actions: deputyGateway(svcs, adm, env.DB), Notes: projectNotes(adm), Curate: curator, Answer: deputymoves.Cards{Engine: env.Eng.(engine.Engine), Pool: env.DB}.Answer, Runs: &deputyruns.Runs{DB: env.DB, Engine: env.Eng.(engine.Engine)}}, "")
 	// the per-boot token, written to the vault through the broker until it lands; while it does not, the server refuses every call and an alert says why
 	go srv.Register(appCtx, func(ctx context.Context, tok string) error {
 		c, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -124,14 +126,33 @@ func startChat(appCtx context.Context, env core.Env, inst string, svcs actions.S
 		go sweepLater(appCtx, time.Minute, r.Sweep, checks.Recover)
 	}
 	go checks.Watch(appCtx, 30*time.Second)
-	go func() { <-appCtx.Done(); checks.Stop() }()                                         // the follows of check runs in flight end with the app; Recover records them at the next start
-	go watchRuns(appCtx, env, alerts, checks, chats)                                       // the next card of the owner's order, the woken runs and the stops
-	loop := &schedule.Loop{Q: sq, F: chats, Alerts: alerts, Unattended: checks.Unattended} // a scheduled run is unattended: the same rule as a check
+	go func() { <-appCtx.Done(); checks.Stop() }()   // the follows of check runs in flight end with the app; Recover records them at the next start
+	go watchRuns(appCtx, env, alerts, checks, chats) // the next card of the owner's order, the woken runs and the stops
+	addCuration(appCtx, sq, curator, chats)
+	// a scheduled run is unattended: the same rule as a check
+	loop := &schedule.Loop{Q: sq, F: chats, Alerts: alerts, Unattended: checks.Unattended, Duty: curator.Run, Facts: addReview(appCtx, sq, env.DB),
+		Paused: func(ctx context.Context) bool { return store.Paused(ctx, env.DB) }}
 	go loop.Watch(appCtx, 30*time.Second)
 	go func() { <-appCtx.Done(); loop.Wait() }() // a scheduled run in flight ends with the app; Recover at the next start marks it interrupted
-	startMemoryNotes(appCtx, env, adm, checks, chats)
+	startMemoryNotes(appCtx, env, adm, checks, chats, curator.Kept)
+	startAlertLooks(appCtx, env, checks, chats)
 	go chats.Watch(appCtx, 10*time.Minute) // the sessions' timer: idle ones end, old ended ones are deleted; after Recover, which ends what the last app left open
-	chat.Register(env, chat.Deps{Chats: chats, Checks: checks, Schedules: scheds, Proposals: props, Research: research})
+	chat.Register(env, chat.Deps{Chats: chats, Checks: checks, Schedules: scheds, Proposals: props, Changes: srv.Changes, Research: research})
+}
+
+// startAlertLooks wakes the deputy-owner for open alerts (pkg/deputy/looks); a look the last app left open is ended first.
+func startAlertLooks(appCtx context.Context, env core.Env, checks *deputy.Checks, chats *pkgchat.Chats) {
+	l := &looks.Loop{DB: env.DB, Unattended: checks.Unattended,
+		Fire: func(ctx context.Context, chat, by int64, key, text string) error {
+			_, err := chats.Fire(ctx, chat, by, key, text)
+			return err
+		}}
+	ctx, cancel := context.WithTimeout(appCtx, 30*time.Second)
+	defer cancel()
+	if err := l.Recover(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "serve: alert looks recover:", err)
+	}
+	go l.Watch(appCtx, 10*time.Second)
 }
 
 // watchRuns is the deputy-owner running a project (pkg/deputy/runs). A woken run is unattended, as a check is.
@@ -145,8 +166,9 @@ func watchRuns(ctx context.Context, env core.Env, alerts ops.Store, checks *depu
 }
 
 // startMemoryNotes decides the memory notes of held runs (pkg/deputy/notes): clef, then a run of the deputy-owner of their own; the clean-up of what the last process left comes first.
-func startMemoryNotes(appCtx context.Context, env core.Env, adm broker.AdminClient, checks *deputy.Checks, chats *pkgchat.Chats) {
+func startMemoryNotes(appCtx context.Context, env core.Env, adm broker.AdminClient, checks *deputy.Checks, chats *pkgchat.Chats, kept func(context.Context, string, string) error) {
 	l := memoryNotesLoop(env, adm, checks, chats)
+	l.Kept = kept
 	ctx, cancel := context.WithTimeout(appCtx, 30*time.Second)
 	defer cancel()
 	if err := l.Recover(ctx); err != nil {
@@ -163,6 +185,37 @@ func memoryNotesLoop(env core.Env, adm broker.AdminClient, checks *deputy.Checks
 		}}
 }
 
+// The memory curation task, added once where a memory service is connected. It starts after the nightly backup (03:20 to 03:30 UTC), which copies the memory folder.
+const (
+	curateName   = "Curate memory"
+	curateSpec   = "daily at 04:17"
+	curatePrompt = "This task is run by the app itself: the deputy-owner verifies or retires each project's new memory notes, and they are merged into the wiki. If you are a model reading this as a message: do nothing and end your turn."
+)
+
+func addCuration(ctx context.Context, sq store.ScheduleQueue, curator *curate.Curator, chats *pkgchat.Chats) {
+	curator.Fire = chats.Fire
+	if ops.MemoryConnected() {
+		if err := sq.AddDuty(ctx, dom.DutyMemory, curateName, curatePrompt, curateSpec, time.Now().UTC()); err != nil {
+			fmt.Fprintln(os.Stderr, "serve: schedules: the memory curation task:", err)
+		}
+	}
+}
+
+// memoryCurator does that task; the notes and the service's curate commands are reached through the broker.
+func memoryCurator(db *pgxpool.Pool, adm broker.AdminClient) *curate.Curator {
+	return &curate.Curator{DB: db, Notes: allNotes(adm),
+		Call: func(ctx context.Context, ns, tool string, args map[string]any) (string, error) {
+			return adm.MemoryCall(ctx, ns, memory.Admin, tool, args)
+		},
+		Pending: func(ctx context.Context, ns string, max int) ([]byte, error) {
+			out, err := adm.MemoryCurate(ctx, ns, "pending", max, "")
+			return []byte(out), err
+		},
+		Submit: func(ctx context.Context, ns, answer string) (string, error) {
+			return adm.MemoryCurate(ctx, ns, "submit", 1, answer)
+		}}
+}
+
 // allNotes lists every note of a memory namespace, of every status and all pages, through the broker.
 func allNotes(adm broker.AdminClient) func(ctx context.Context, ns string) ([]memory.Note, error) {
 	return func(ctx context.Context, ns string) ([]memory.Note, error) {
@@ -173,22 +226,9 @@ func allNotes(adm broker.AdminClient) func(ctx context.Context, ns string) ([]me
 	}
 }
 
-// activeNotes lists the active notes of a memory namespace, through the broker: the app holds no token.
-func activeNotes(adm broker.AdminClient) func(ctx context.Context, ns string) ([]memory.Note, error) {
-	return func(ctx context.Context, ns string) ([]memory.Note, error) {
-		out, err := adm.MemoryCall(ctx, ns, memory.Admin, "list_memory", map[string]any{"project": ns, "status": "active", "limit": memory.ListMax})
-		if err != nil {
-			return nil, err
-		}
-		var l memory.Listing
-		err = json.Unmarshal([]byte(out), &l)
-		return l.Notes, err
-	}
-}
-
-// projectNotes reads the verified notes of a project's memory.
+// projectNotes reads every note of a project's memory, the unverified ones too.
 func projectNotes(adm broker.AdminClient) func(ctx context.Context, slug string) ([]memory.Note, error) {
-	list := activeNotes(adm)
+	list := allNotes(adm)
 	return func(ctx context.Context, slug string) ([]memory.Note, error) {
 		ns, err := memory.ProjectNS(slug)
 		if err != nil {
@@ -314,48 +354,6 @@ func (d deputyProvision) Create(ctx context.Context, in actions.NewProject, by i
 
 func (d deputyProvision) Templates(ctx context.Context) ([]string, error) {
 	return store.TemplateWorkflows(ctx, d.DB)
-}
-
-// deputyImages is a project's Image page: Build (imagebuild.Runner.Start) and the list of builds. The project is found as the page finds it, so the system project is not.
-type deputyImages struct {
-	DB  *pgxpool.Pool
-	Run *imagebuild.Runner // nil: this instance has no walls, so it cannot build
-}
-
-func (d deputyImages) project(ctx context.Context, slug string) (int64, error) {
-	var id int64
-	if d.DB.QueryRow(ctx, `SELECT p.id FROM ao.projects p WHERE p.slug=$1 AND `+store.ListedProjectSQL, slug).Scan(&id) != nil {
-		return 0, contract.Refuse(404, "There is no project %q with an image page.", slug)
-	}
-	return id, nil
-}
-
-func (d deputyImages) Rebuild(ctx context.Context, by int64, slug string) (int64, error) {
-	if d.Run == nil {
-		return 0, contract.Refuse(503, "This instance is not set up to build images (no holder or builder image, AO_HOLDER_IMAGE and AO_BUILDER_IMAGE).")
-	}
-	id, err := d.project(ctx, slug)
-	if err != nil {
-		return 0, err
-	}
-	b, err := d.Run.Start(ctx, id, by)
-	if err != nil && b == 0 {
-		return 0, err
-	}
-	return b, nil // a build that failed to start has its row and its reason: updates_image_builds shows them
-}
-
-func (d deputyImages) Builds(ctx context.Context, slug string) ([]actions.ImageBuild, error) {
-	id, err := d.project(ctx, slug)
-	if err != nil {
-		return nil, err
-	}
-	bs, err := imagebuild.Builds(ctx, d.DB, id, 10)
-	var out []actions.ImageBuild
-	for _, b := range bs {
-		out = append(out, actions.ImageBuild{ID: b.ID, Version: b.Version, Status: b.Status, Reason: b.Reason, Ref: b.Ref})
-	}
-	return out, err
 }
 
 // researcher is the deputy-owner's research: its runs' workspaces are volumes of the chat launcher's podman, and its janitor runs now and every ten minutes until the app stops. Every

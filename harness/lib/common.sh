@@ -9,6 +9,7 @@
 #   session_check VERB   (needs own_session from the harness) sets SESSION_NOTE when a `deliver` finds no conversation of this harness; note_session writes /state/session after the fact
 #   redact_filter      stdin to stdout, every line with the run's secret values replaced by [redacted] (finding 2 of the slice-3 review)
 #   redact_stored      the same, in place, for the files a run leaves (its outbox and the harness's own session files)
+#   ask_with PROMPT    how the prompt reaches the agent program: as an argument, or on stdin when it is long
 #   run_streamed ...   an agent process whose stdout is kept raw and translated into events.jsonl WHILE it runs
 #   supervise ...      waits for it; stops it at the turn cap only when the role sets one (max_turns; none by default, 13 Nov)
 #   exit_class TEXT    the one table from an error text to an exit code (design 8.2)
@@ -171,14 +172,21 @@ ready_verb() {
 # --- running an agent process with its output translated while it runs
 # run_streamed RAW FILTER CMD... : CMD runs in the background, stdout appended to RAW and, through the jq FILTER (applied to each parsed JSON line), to /outbox/events.jsonl. Sets CHILD, TRANS, FIFO.
 # The agent's stdout and stderr both pass the redaction before they touch a file (raw stream, events, error file), so a run that is killed leaves nothing to clean.
+# ask_with PROMPT: one argument of a program holds at most 128 KiB, so a long prompt (a memory merge) reaches the agent on stdin. Sets ASK (the prompt as an argument, or none) and STDIN.
+ask_with() {
+  ASK=("$1"); STDIN=
+  [ "${#1}" -le 30000 ] && return 0   # characters; at four bytes each still under the limit
+  STDIN="$(mktemp "${ASK_DIR:-/state/tmp}/prompt.XXXXXX")" && printf %s "$1" > "$STDIN" && ASK=()
+}
+
 run_streamed() {
   local raw="$1" filter="$2"; shift 2
   FIFO="$(mktemp -u /state/tmp/fifo.XXXXXX)"; mkfifo "$FIFO"; FIFOE="$FIFO.err"; mkfifo "$FIFOE"
   ( redact_filter < "$FIFO" | tee -a "$raw" | jq --unbuffered -Rc "(fromjson? // empty) | ($filter)" >> /outbox/events.jsonl 2>/dev/null ) & TRANS=$!
   ( redact_filter < "$FIFOE" >> "${ERRF:-/outbox/agent-err.txt}" 2>/dev/null ) & TRANSE=$!
-  "$@" > "$FIFO" 2> "$FIFOE" < /dev/null & CHILD=$!
+  "$@" > "$FIFO" 2> "$FIFOE" < "${STDIN:-/dev/null}" & CHILD=$!
 }
-finish_streamed() { wait "$CHILD" 2>/dev/null; RC=$?; wait "$TRANS" "${TRANSE:-}" 2>/dev/null; rm -f "$FIFO" "${FIFOE:-}"; return 0; }
+finish_streamed() { wait "$CHILD" 2>/dev/null; RC=$?; wait "$TRANS" "${TRANSE:-}" 2>/dev/null; rm -f "$FIFO" "${FIFOE:-}" ${STDIN:+"$STDIN"}; return 0; }
 
 # supervise TURNS_FN : until CHILD ends. No cap by default (owner, 13 Nov): only a role.json that sets max_turns stops the child, with SIGTERM, when TURNS_FN counts that many. Sets CAP to "" | turn_cap.
 # The only other limit on a run is the app's: the janitor's no-progress rule ends a run that has been silent for N minutes (pkg/progress).

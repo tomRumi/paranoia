@@ -4,26 +4,38 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/gitsync"
 	"agent_orchestrator/pkg/launcher"
+	"agent_orchestrator/pkg/store"
 )
 
 // cleaner is the app's one cleanup (owner rule 2026-11-23: a card is Done only when what it made is gone). The engine runs it on a cadence and the moment a card reaches Done
-// (engine.Deps.Sweep); `ao janitor` runs the same code by hand. What it clears: run networks and tool credentials a crash left, the workspaces of Done cards (their caches deleted at once, the rest to trash, wiped after 14 days; in trash, the .git directories of merged cards deleted),
-// the refs a refused push left of Done cards, the config of every ended run (its inbox and outbox stay while the card or chat exists), the run directories and workspaces of deleted cards and chats (to trash, wiped after 14 days), and project images that are
-// neither pinned nor the one before. Containers are the engine's own janitor (pkg/engine/janitor.go), which `ao janitor` asks first.
+// (engine.Deps.Sweep); `ao janitor` runs the same code by hand. What it clears: run networks and tool credentials a crash left, the workspaces of Done cards (their caches deleted at once, the rest to trash, wiped after 14 days, or sooner when the disk is nearly full: trash.go; in trash, the .git directories of merged cards deleted),
+// the refs a refused push left of Done cards, the config of every ended run (its inbox and outbox stay while the card or chat exists), the run directories and workspaces of deleted cards and chats (to trash, wiped like the rest), and project images that are
+// neither pinned nor the one before, what deleted projects left (images and build folders of no build, their git copies) and the stored files nothing refers to (to trash). Containers are the engine's own janitor (pkg/engine/janitor.go), which `ao janitor` asks first.
 type cleaner struct {
 	pool   *pgxpool.Pool
 	w      *launcher.Walls
 	runDir string
-	chat   *launcher.Walls // the chat instance's launcher (its networks are its own); nil: none
-	git    *gitsync.Store  // the projects' repositories; nil: none
+	chat   *launcher.Walls                                   // the chat instance's launcher (its networks are its own); nil: none
+	git    *gitsync.Store                                    // the projects' repositories; nil: none
+	files  string                                            // the store of evidence and attachment files; "": not swept
+	builds string                                            // the image build folders; "": not swept for leftovers
+	disk   func(path string) (used, total uint64, err error) // nil: the real disk
 }
+
+// The ages a leftover must have: what is being made is not yet in the database.
+const (
+	orphanImageAge = 10 * time.Minute
+	unownedAge     = 24 * time.Hour // git copies and stored files, which go to trash
+)
 
 // all runs every sweep once and returns one line per action and 1 if any sweep failed; one that fails does not keep the others from running. minAge is the age a network, a credential
 // or a run directory must have (a start makes them just before the container exists). dry only reports.
@@ -72,8 +84,62 @@ func (c *cleaner) all(ctx context.Context, minAge time.Duration, dry bool) (line
 		for _, n := range imgs {
 			lines = append(lines, fmt.Sprintf("%s project image %s (neither pinned nor the one before)", verb, n))
 		}
+		ir.Dir = c.builds
+		left, err := ir.Orphans(ctx, max(minAge, orphanImageAge), dry)
+		if err != nil {
+			fail(err)
+		}
+		lines = append(lines, planned(left, dry)...)
 	}
-	return lines, rc
+	now := time.Now()
+	trash := filepath.Join(c.runDir, "trash", now.UTC().Format("2006-01-02"))
+	if c.git != nil {
+		acts, err := c.git.SweepCopies(func() (map[string]bool, error) { return c.projects(ctx) }, trash, unownedAge, now, dry)
+		if err != nil {
+			fail(err)
+		}
+		lines = append(lines, planned(acts, dry)...)
+	}
+	if c.files != "" {
+		acts, err := (&store.Cards{DB: c.pool, Files: c.files}).SweepFiles(ctx, trash, unownedAge, now, dry)
+		if err != nil {
+			fail(err)
+		}
+		lines = append(lines, planned(acts, dry)...)
+	}
+	// last: what goes above frees space without cutting the time anything has in trash
+	acts, err := c.trashEarly(ctx, dry)
+	if err != nil {
+		fail(err)
+	}
+	return append(lines, acts...), rc
+}
+
+// planned marks the lines of a dry run as not done.
+func planned(lines []string, dry bool) []string {
+	if dry {
+		for i := range lines {
+			lines[i] = "would be: " + lines[i]
+		}
+	}
+	return lines
+}
+
+// projects names every project the database knows, the archived ones too.
+func (c *cleaner) projects(ctx context.Context) (map[string]bool, error) {
+	rows, err := c.pool.Query(ctx, `SELECT slug FROM ao.projects`)
+	if err != nil {
+		return nil, err
+	}
+	slugs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for _, s := range slugs {
+		known[s] = true
+	}
+	return known, nil
 }
 
 // sweep is what the engine runs (engine.Deps.Sweep): everything on the cadence (card ""), or one card that has just reached Done. It says what it did on stdout, and why it failed on stderr.

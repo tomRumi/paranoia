@@ -217,6 +217,11 @@ var corruptions = []corruption{
 		return historyf(`DELETE FROM ao.history WHERE card_id=%d AND action='card.blocked'`, g.Blocked)
 	}},
 
+	{"history-records-moves", "two re-runs of a card for one image", func(g *gallery) []string {
+		row := fmt.Sprintf(`INSERT INTO ao.history(actor_id,kind,action,project_id,card_id,summary,after) SELECT (SELECT id FROM ao.actors LIMIT 1),'card','card.rerun',project_id,id,'ran again','{"image":"sha256:x"}' FROM ao.cards WHERE id=%d`, g.Blocked)
+		return []string{row, row}
+	}},
+
 	{"only-permitted-moves", "a move no role has", func(g *gallery) []string {
 		return historyf(`UPDATE ao.history SET after=jsonb_set(after,'{stage}','"done"') WHERE action='card.moved' AND card_id=%d`, g.Running)
 	}},

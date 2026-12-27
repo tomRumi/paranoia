@@ -1,8 +1,9 @@
-# ops/autodeploy.sh of the deployed release, started by paranoia-deploy-now.path when the owner asks (Settings → Update Paranoia): deploys protected main now, passing a hold or a failed tip.
+# ops/autodeploy.sh of the deployed release, started by paranoia-deploy-now.path when the owner asks (Settings → Update Paranoia): deploys protected main now, passing a hold or a failed tip; on an
+# install from GitHub it installs the newest release there, the one the request names (ops/autodeploy-github.sh).
 # It runs the script of the release that runs now (root's tree, /usr/local/lib/paranoia/<deployed commit>), so a deploy brings its own next version of it. The commit comes from
 # root's own record (/var/lib/paranoia/deployed.ao_app, written by ops/deploy.sh), never from the app's REVISION, and must be a commit id ($$ is systemd's literal $).
 [Unit]
-Description=Paranoia: deploy Forgejo's protected main now (the owner asked)
+Description=Paranoia: update now, as the owner asked
 After=network-online.target postgresql.service ao.service
 [Service]
 Type=oneshot

@@ -34,6 +34,8 @@ type Action struct {
 	Run    func(ctx context.Context, by contract.ActorID, in json.RawMessage) (Done, error)
 	// Widens says what this input would give the deputy-owner that it does not have, in words (widening.go); nil: the action cannot.
 	Widens func(ctx context.Context, in json.RawMessage) (string, error)
+	// Changes says what this input would change, in words, for the owner who confirms it; nil: the call is shown as it is.
+	Changes func(ctx context.Context, in json.RawMessage) ([]string, error)
 }
 
 // runFn is what an action does with its input once the policy has passed it.

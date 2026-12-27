@@ -1,10 +1,13 @@
-{{define "runs_list"}}<div class="doc wide"><nav class="nav nav-pills gap-1" aria-label="Filter"><a class="nav-link py-1{{if eq .Filter "all"}} active{{end}}" href="/runs">All</a><a class="nav-link py-1{{if eq .Filter "live"}} active{{end}}" href="/runs?f=live">Live</a><a class="nav-link py-1{{if eq .Filter "failed"}} active{{end}}" href="/runs?f=failed">Failed</a></nav>
+{{define "runs_nav"}}<nav class="nav nav-pills gap-1" aria-label="Filter"><a class="nav-link py-1{{if eq . "all"}} active{{end}}" href="/runs">All</a><a class="nav-link py-1{{if eq . "live"}} active{{end}}" href="/runs?f=live">Live</a><a class="nav-link py-1{{if eq . "failed"}} active{{end}}" href="/runs?f=failed">Failed</a><a class="nav-link py-1{{if eq . "report"}} active{{end}}" href="/runs/report">Report</a></nav>{{end}}
+{{define "runs_list"}}<div class="doc wide">{{template "runs_nav" .Filter}}
 {{table .Table}}</div>{{end}}
 {{define "run_link"}}<a class="link fw-semibold" href="/runs/{{.ID}}">R-{{.ID}}</a>{{end}}
 {{define "run_status"}}<span class="d-inline-flex align-items-center gap-1">{{st .Icon}}<span class="badge text-bg-secondary">{{.Status}}</span></span>{{end}}
+{{define "run_waiting"}}<div id="run-waiting" class="{{if .On}}small text-body-secondary{{else}}d-none{{end}}"{{if .Live}} hx-get="/runs/{{.ID}}/waiting" hx-trigger="every 5s" hx-swap="outerHTML"{{end}}>{{if .On}}Waiting for a background job since {{.Since}}: <em class="text-break">{{.Job}}</em>{{if .More}} and {{.More}} more{{end}}{{end}}</div>{{end}}
 {{define "run_page"}}<div class="doc wide" data-page="run" data-run="{{.ID}}">
 <div class="d-flex flex-wrap align-items-center gap-2">{{st .Icon 18}}<h1 class="h4 m-0">R-{{.ID}} <span class="fw-normal text-body-secondary">{{.Agent}}{{if .Card}} on <a href="/card/{{.Card}}">{{.Card}}</a>{{end}}</span></h1><span class="badge text-bg-secondary" id="run-status">{{.Status}}</span>{{if .FailTag}}<span class="badge spill bad" id="run-tag">{{.TagWord}}</span>{{end}}
  <div class="ms-auto d-flex align-items-center gap-2">{{if and .Why.Href (not .Why.RerunHelps)}}<a class="btn btn-sm btn-primary" id="run-fix" href="{{.Why.Href}}">{{.Why.Label}}</a>{{end}}{{if .CanRerun}}<form method="post" action="/cards/{{.Card}}/rerun" class="m-0"><input type="hidden" name="cmd" value="run{{.ID}}-rerun"><button class="btn btn-sm {{if .Why.RerunHelps}}btn-primary{{else}}btn-outline-secondary{{end}}" id="run-rerun">Re-run</button></form>{{end}}{{if .CanCancel}}<div class="dropdown"><button type="button" class="btn btn-sm btn-outline-secondary" id="run-menu" data-bs-toggle="dropdown" aria-expanded="false" aria-label="More actions">&#8943;</button><ul class="dropdown-menu dropdown-menu-end"><li><button type="button" class="dropdown-item text-danger" id="run-cancel-open" data-bs-toggle="modal" data-bs-target="#run-cancel-modal">Cancel the run&hellip;</button></li></ul></div>{{end}}</div></div>
+{{template "run_waiting" .Waiting}}
 {{if .Why.Words}}<div class="alert alert-warning m-0" id="run-reason"><b>Why it ended</b> {{.Why.Words}}{{if .Why.Href}} <a class="alert-link" href="{{.Why.Href}}">{{.Why.Label}}</a>{{end}}{{with .Limit}}{{if .LastCall}}<div class="small" id="run-last-call">Last tool call that had started: <code class="text-break">{{.LastCall}}</code></div>{{end}}{{end}}</div>
 {{if and .Reason (ne .Reason .Why.Words)}}<details class="adv" id="run-details"><summary>Details</summary><pre class="logb brk" style="padding:8px 12px;white-space:pre-wrap">{{.Reason}}</pre></details>{{end}}{{end}}
 <div class="card" id="provenance"><div class="card-header fw-semibold">What ran</div><div class="table-responsive"><table class="table table-sm small mb-0 align-middle stk"><tbody>
@@ -29,3 +32,31 @@
 {{.Sections}}{{if .Result}}<div class="card"><div class="card-header fw-semibold">Typed result</div><div class="card-body"><pre class="logb" id="run-result" style="padding:8px 12px;white-space:pre-wrap">{{.Result}}</pre></div></div>{{end}}
 {{if .CanCancel}}<div class="modal fade" id="run-cancel-modal" tabindex="-1" aria-labelledby="run-cancel-title" aria-hidden="true"><div class="modal-dialog"><div class="modal-content"><form method="post" action="/cards/{{.Card}}/cancel"><input type="hidden" name="cmd" value="run{{.ID}}-cancel"><div class="modal-header"><h2 class="modal-title h5" id="run-cancel-title">Cancel R-{{.ID}}?</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div><div class="modal-body">The agent stops and the card is Blocked. Re-run starts it again.</div><div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Keep running</button><button class="btn btn-danger" id="run-cancel">Cancel the run</button></div></form></div></div></div>{{end}}
 </div>{{end}}
+{{define "report_page"}}<div class="doc wide" id="report">{{template "runs_nav" "report"}}
+<nav class="nav nav-pills gap-1" aria-label="Period">{{range .Periods}}<a class="nav-link py-1{{if .On}} active{{end}}" href="{{.Href}}">{{.Days}} days</a>{{end}}</nav>
+<p class="small text-body-secondary m-0">{{.Span}}. Each figure opens the list it counts.</p>
+<h2 class="h5 m-0">By step</h2>
+{{range .Workflows}}<section><h3 class="h6">{{.Name}}</h3>{{if .Table.Rows}}{{table .Table}}{{end}}{{if .NoStep}}<p class="small text-body-secondary m-0"><a href="{{.NoStepHref}}">{{.NoStep}}</a> had time at a step their history does not name (from before this was recorded). That time is not in the figures.</p>{{end}}</section>
+{{else}}<p class="text-body-secondary m-0">No card ran or waited in this period.</p>{{end}}
+<h2 class="h5 m-0">By agent</h2>
+{{table .Agents}}
+<h2 class="h5 m-0" id="findings">Findings</h2>
+<p class="small text-body-secondary m-0">What sent work back in the last 28 days, once per reason: the owner's after one card, a reviewer's, a tester's or CI's on a second card.</p>
+{{table .Findings}}
+<h2 class="h5 m-0" id="improvements">Did the proposals help?</h2>
+<p class="small text-body-secondary m-0">The deputy-owner's finished proposals: the figure in the 28 days before the proposal and in the 28 days from the day its card was Done.</p>
+{{table .Improvements}}
+<details class="adv"><summary>How this is counted</summary><ul class="small">
+<li>A run counts in the period it was created in. Time is cut at the edges of the period.</li>
+<li>Failed: ended failed, timed out, lost, stopped or cancelled. Repeated: a further attempt after a failed one.</li>
+<li>By step, each minute of a card at a step counts once: worked (a run of the step was working; runs side by side count once), else waited for an answer (Blocked, or a question, approval or decision was open), else waited for the rest. By agent, time worked is the sum of the run times, so the two can differ.</li>
+<li>Tokens and model calls are those the harness reported. A stopped or killed run reports none and is never added as zero. Claude's calls to shorten its own history are in its tokens, not in its model calls.</li>
+<li>Findings compare reasons without card keys, commit ids, numbers, case and spacing. A reviewer's, a tester's or CI's reason of one word is not counted; the owner's is. A send-back without a reason is not counted.</li>
+<li>A proposal's figure after is counted from the day its card was last Done, up to 28 days, and then kept. The two numbers stand beside each other; they are no proof the card caused the change.</li>
+<li>Send-backs include red CI and conflicts with main. A send-back by a condition from before this was recorded is not counted.</li>
+</ul></details></div>{{end}}
+{{define "report_list"}}<div class="doc wide" id="report-list">{{template "runs_nav" "report"}}
+<p class="m-0"><a href="{{.Back}}">Back to the report</a> · {{.Span}}</p>
+<h2 class="h5 m-0">{{.Heading}}</h2>
+<p class="m-0" id="report-total">{{.Total}}</p>
+{{table .Table}}</div>{{end}}

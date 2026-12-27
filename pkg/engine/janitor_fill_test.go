@@ -29,6 +29,7 @@ func (f fillInventory) Inventory(ctx context.Context) ([]contract.ContainerInfo,
 
 // A cache fill has no run row and works for minutes: the janitor must not take it for a lost run.
 func TestTheJanitorLeavesACacheFillAlone(t *testing.T) {
+	dbtest.Parallel(t)
 	ctx := context.Background()
 	argv := (&launcher.Walls{}).FillArgs(launcher.FillSpec{ID: 7, Instance: "prod", Image: "img", Command: "make", Folders: []string{"/state/other/cache"}, Timeout: 30 * time.Minute}, "none")
 	labels, name := map[string]string{}, ""

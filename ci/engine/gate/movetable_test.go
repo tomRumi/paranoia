@@ -5,10 +5,12 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"sync"
 	"testing"
 
 	"agent_orchestrator/ci/engine/rules"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // EG2: the full move table. Every cell is generated from the graph and its moves table: position x sender x command x target. The expected answer comes from
@@ -146,19 +148,34 @@ func columnOfView(g *rules.Graph, v View) string {
 	return v.Stage
 }
 
+// TestMoveTable runs one part per base position, beside each other: each makes its own worlds and counts for itself; the totals, the rule hits and the mismatches are put together
+// after the last part, so what is checked and printed is that of the whole table.
 func TestMoveTable(t *testing.T) {
+	dbtest.Parallel(t)
 	g, rs, err := LoadRules()
 	if err != nil {
 		t.Fatal(err)
 	}
 	full := os.Getenv("CI_FORM") == "full"
+	var mu sync.Mutex
 	var mismatches []string
 	total, permitted, refused, instances := 0, 0, 0, 0
 	hits := map[string]int{}
-	positions := 0
+	positions, finished := 0, 0
 	base := BasePositions(g)
-	for _, bp := range base {
-		bp := bp
+	part := func(t *testing.T, bp Pos) {
+		var bad []string
+		cells, allowed, denied, cards, built := 0, 0, 0, 0, 0
+		seen := map[string]int{}
+		defer func() { // also after a t.Fatal: what a part found is never lost
+			mu.Lock()
+			defer mu.Unlock()
+			mismatches = append(mismatches, bad...)
+			total, permitted, refused, instances, positions = total+cells, permitted+allowed, refused+denied, instances+cards, positions+built
+			for r, n := range seen {
+				hits[r] += n
+			}
+		}()
 		opts := Options{WipLimit: 50, MaxAgents: 50}
 		fresh := bp.Own != nil
 		if fresh {
@@ -184,7 +201,7 @@ func TestMoveTable(t *testing.T) {
 				pw = newFresh()
 			}
 			shared, sp := p.Build(pw)
-			positions++
+			built++
 			if p.Name != bp.Name {
 				// a derived card must really be where the rules say (the rules' column, not a column read back from the engine)
 				if got := columnOfView(g, pw.View(shared)); got != sp.Column {
@@ -195,9 +212,9 @@ func TestMoveTable(t *testing.T) {
 				cs := cs
 				exp := g.Expect(cs.Cell)
 				for _, r := range exp.Rules {
-					hits[r]++
+					seen[r]++
 				}
-				total++
+				cells++
 				card, cmdCard, cw := shared, cs.Cmd, pw
 				own := exp.Permit || p.Transient
 				if own { // a permitted command changes the card, and a transient position does not outlast a command: it gets a card of its own
@@ -210,12 +227,12 @@ func TestMoveTable(t *testing.T) {
 					if sp.Item != 0 && cmdCard.Item == sp.Item { // the question of the instance is the instance's own
 						cmdCard.Item = np.Item
 					}
-					instances++
+					cards++
 				}
 				if exp.Permit {
-					permitted++
+					allowed++
 				} else {
-					refused++
+					denied++
 				}
 				before := cw.View(card)
 				_, cerr := cw.Cmd(cs.Who(cw), cmdCard)
@@ -228,26 +245,26 @@ func TestMoveTable(t *testing.T) {
 				switch {
 				case got != exp.Permit:
 					if exp.Permit {
-						mismatches = append(mismatches, fmt.Sprintf("%s: the rules permit it (no rule refuses), the engine refused: %v", label, cerr))
+						bad = append(bad, fmt.Sprintf("%s: the rules permit it (no rule refuses), the engine refused: %v", label, cerr))
 					} else {
-						mismatches = append(mismatches, fmt.Sprintf("%s: rules %v refuse it, the engine ALLOWED it (card now %s)", label, exp.Rules, after))
+						bad = append(bad, fmt.Sprintf("%s: rules %v refuse it, the engine ALLOWED it (card now %s)", label, exp.Rules, after))
 					}
 				case !exp.Permit && exp.Stale && cs.Cell.Decider && len(exp.Rules) == 1: // alone, M8: design 4.9 says 409. With a missing reason too (M9) the order of the two checks is not stated.
 					if rf, ok := cerr.(contract.Refusal); !ok || rf.Code != 409 {
-						mismatches = append(mismatches, fmt.Sprintf("%s: a stale command must be refused with 409 (design 4.9), got %v", label, cerr))
+						bad = append(bad, fmt.Sprintf("%s: a stale command must be refused with 409 (design 4.9), got %v", label, cerr))
 					}
 				}
 				if !exp.Permit && got == false && fmt.Sprint(before) != fmt.Sprint(after) {
-					mismatches = append(mismatches, fmt.Sprintf("%s: M12 a refused command changed the card:\n   before %s\n   after  %s", label, before, after))
+					bad = append(bad, fmt.Sprintf("%s: M12 a refused command changed the card:\n   before %s\n   after  %s", label, before, after))
 				}
 				if exp.Permit && got && cs.Cell.Kind == "move" {
 					if col := columnOfView(g, after); col != cs.Cell.To && !(cs.Cell.To == g.Implicit["blocked"].Key && col == cs.Cell.To) {
-						mismatches = append(mismatches, fmt.Sprintf("%s: after a permitted move the card is in %q, not in %q (%s)", label, col, cs.Cell.To, after))
+						bad = append(bad, fmt.Sprintf("%s: after a permitted move the card is in %q, not in %q (%s)", label, col, cs.Cell.To, after))
 					}
 				}
 				if exp.Permit || got || full { // a refused command changed nothing (checked above); the full form checks every invariant after EVERY cell, the short form after each command that did something
 					if vs := cw.Check(); len(vs) > 0 {
-						mismatches = append(mismatches, fmt.Sprintf("%s: invariant broken: %s", label, vs[0]))
+						bad = append(bad, fmt.Sprintf("%s: invariant broken: %s", label, vs[0]))
 						cw.T.Logf("stopping the invariant check of %q after the first broken invariant", p.Name)
 					}
 				}
@@ -270,13 +287,24 @@ func TestMoveTable(t *testing.T) {
 		for _, x := range extra {
 			x.Close()
 		}
+		mu.Lock()
+		finished++
+		mu.Unlock()
 	}
+	t.Run("positions", func(t *testing.T) {
+		for _, bp := range base {
+			t.Run(bp.Name, func(t *testing.T) {
+				t.Parallel()
+				part(t, bp)
+			})
+		}
+	})
 	runTable(t, g, hits, &mismatches)
 	// every rule must have been exercised, or the table does not test it
 	var ids []string
 	for _, r := range rs {
 		ids = append(ids, r.ID)
-		if r.ID != "M12" && hits[r.ID] == 0 {
+		if finished == len(base) && r.ID != "M12" && hits[r.ID] == 0 { // a part that did not finish has said why
 			t.Errorf("rule %s was never the reason for a refusal in any cell: the table does not test it", r.ID)
 		}
 	}

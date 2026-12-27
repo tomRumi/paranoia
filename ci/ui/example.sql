@@ -56,7 +56,8 @@ select r.id,r.card_id,x.command,x.state,x.code,x.output,x.why,now()-interval '6 
  (3,'git diff origin/main --stat && testdb go test ./web/screens/form/...','done',0,E' form/contact.html | 24 ++++++\nok   form 0.412s',null)
 ) as x(n,command,state,code,output,why) where r.run_key='ui-run-901' order by x.n;
 insert into ao.inbox_items(idempotency_key,kind,card_id,run_id,gate_node_id,from_actor,title,body,status,options)
-select 'ui-'||c.no, x.kind, c.id, r.id, x.gate, (select id from ao.actors where kind='system' limit 1), x.title, x.body, 'open', x.options::jsonb
+-- a gate's request has the key the engine looks it up by (card.gateKey), else its Approve is refused
+select case when x.kind='approval' then format('gate:card:%s:p%s:%s:g0:v%s', c.uid, c.placement_seq, x.gate, c.gate_seq) else 'ui-'||c.no end, x.kind, c.id, r.id, x.gate, (select id from ao.actors where kind='system' limit 1), x.title, x.body, 'open', x.options::jsonb
 from ao.cards c join ao.projects p on p.id=c.project_id join ao.runs r on r.card_id=c.id join (values
  (901,'approval','n4','DEMO-901: Approve the work','A visitor can send the contact form and gets an answer page',$d${"what":"Put the new contact form on the live site, in place of the old one.","why":"The new form is built and tested. The old form has lost **three messages** since Monday, and nobody noticed.","options":[{"label":"Publish the new form today","consequence":"Paranoia replaces the old form in a few minutes. The tester then sends one message through it.","pros":"No more lost messages. The team sees each one at once.","cons":"The page that thanks the visitor is in English only.","cost_risk":"No cost. Low risk: only the contact page changes.","undo":"Yes: the engineer puts the old form back in one step.","leads_to":"go_on"},{"label":"Translate the thank-you page first","consequence":"The engineer adds the German text, then the card comes back to this gate.","pros":"Every visitor reads the answer in the right language.","cons":"The old form stays for one more day and may lose messages.","cost_risk":"About one hour of work by the engineer.","undo":"Not needed: nothing is live yet.","leads_to":"send_back"}],"recommended":"Publish the new form today","reason":"Lost messages cost more than one page in English, and the translation can follow tomorrow."}$d$),
  (902,'question',null,'Which calendar should the booking page use?','Both work. The first is free, the second sends reminders and costs 5 a month.','["The free one","The one with reminders"]'),
@@ -122,6 +123,10 @@ with c as (insert into ao.chats(agent_id,created_by,project_id) select a.id,u.id
 insert into ao.messages(chat_id,role,body,created_by) select c.id,'system','Access: allowed demo_tracker for this session.',c.created_by from c;
 -- a tool server whose last check failed: its row offers fix buttons, so it is not a link (PAR-109)
 update ao.mcp_servers set last_check_at=now(), last_check_ok=false, last_check_text='connection refused', last_check_class='unreachable', last_check_detail='dial tcp 127.0.0.1:8311: connect: connection refused' where name='deputy_tools';
+--- an SSH server held to a list of commands (PAR-222, t_sshlist.js)
+insert into ao.secret_refs(name,bao_path,bao_field,connector_only,kind,label) values ('logs-key/private_key','agent_orchestrator/logs-key','private_key',false,'broker','logs-key'),('logs-key/known_hosts','agent_orchestrator/logs-key','known_hosts',false,'broker','logs-key');
+insert into ao.mcp_servers(name,transport,url,ro_strategy,auth_scheme,rw_secret_ref_id,ssh_commands,note) select 'demo_logs','http','builtin://ssh-listed','no_writes','ssh_key',id,array['uptime','tail -n {number} {file under /var/log}','systemctl status {one of nginx, postgresql}'],'Look at the logs of the live host.' from ao.secret_refs where name='logs-key/private_key';
+insert into ao.mcp_tools(server_id,name,class) select id,'run','write' from ao.mcp_servers where name='demo_logs';
 -- an answered session with the engineer whose newest message is marked and longer than a line, for the Chat page (t_chatline.js).
 with c as (insert into ao.chats(agent_id,created_by) select a.id,u.id from ao.agents a, ao.actors u where a.name='engineer' and u.name='uitest' returning id,created_by),
      q as (insert into ao.messages(chat_id,role,body,created_by) select id,'user','What does a long talk cost?',created_by from c returning id,chat_id,created_by)
@@ -183,3 +188,88 @@ update ao.workflows w set current_version_id=v.id from v where w.id=v.workflow_i
 update ao.cards c set step_choice=jsonb_build_object('off',jsonb_build_array('n6'),'when',jsonb_build_object('n6','a visitor sees something new on a page'),
   'answers',jsonb_build_object('n6','The form looks as before; only where it sends changed.'),'reason','A small change behind the page: the check of the change is enough.','by',(select id from ao.actors where name='uitest'),'at','2026-01-02T09:00:00Z')
 from ao.projects p where p.id=c.project_id and p.slug='demo' and c.no=901;
+-- calls held for Do it in the newest deputy-owner session (PAR-186): one waiting, one that ci/ui/run.sh turns to running once the app is up (a start recovers running ones), and a workflow save
+with c as (select ch.id from ao.chats ch join ao.agents a on a.id=ch.agent_id join ao.actors u on u.id=ch.created_by where a.name='deputy-owner' and u.name='uitest' and ch.project_id is null order by ch.id limit 1),
+     r as (select id from ao.runs order by id limit 1),
+     w as (select w.slug, v.id base, v.graph from ao.projects p join ao.workflows w on w.id=p.workflow_id join ao.workflow_versions v on v.id=w.current_version_id where p.slug='demo')
+insert into ao.proposals(chat_id,run_id,source,name,tool,args)
+select c.id,r.id,x.source,x.name,x.tool,x.args from c, r, (
+ select 'toolserver' source,'demo_tracker' name,'close_ticket' tool,'{"ticket":"SHOP-12","comment":"Shipped on Tuesday; the customer was told by mail."}'::jsonb args
+ union all select 'toolserver','demo_shop','export_orders','{"since":"7d","only":"unshipped","format":"csv"}'::jsonb
+ union all select 'deputy','act','',jsonb_build_object('action','workflows_save','input',jsonb_build_object('slug',w.slug,'base',w.base,'graph',
+   jsonb_set(jsonb_set(w.graph,'{nodes}',(w.graph->'nodes')||'[{"id":"n90","type":"gate","x":40,"y":40,"cfg":{"name":"Look","approver":"owner"}}]'::jsonb),'{edges}',(w.graph->'edges')||'[{"from":"n6","to":"n90","kind":"next"}]'::jsonb))) from w) x;
+
+
+-- the report (PAR-58): DEMO-904 came to Done with a send-back by the gate, a red CI, a conflict with main and a wait while Blocked; some runs report their tokens, others not; two rows are from before the history named the step
+update ao.runs r set workflow_version_id=c.workflow_version_id from ao.cards c where c.id=r.card_id and r.run_key like 'ui-%';
+update ao.runs set model_calls=14, input_tokens=1284000, output_tokens=18300, cache_tokens=1190000 where run_key in ('ui-run-901','ui-run-902');
+insert into ao.runs(run_key,kind,agent_id,status,mode,agent_version_id,env_version_id,image_digest,harness_version_id,provider_id,model,effort,container_name,project_id,card_id,node_id,stage_key,workflow_version_id,attempt,model_calls,input_tokens,output_tokens,cache_tokens,created_at,started_at,ended_at,reason)
+select x.key,'step',r.agent_id,x.status,r.mode,r.agent_version_id,r.env_version_id,r.image_digest,r.harness_version_id,r.provider_id,r.model,r.effort,x.key,r.project_id,r.card_id,x.node,'build',r.workflow_version_id,x.attempt,
+  x.calls,x.calls*90000,x.calls*1300,x.calls*80000,now()-x.at,now()-x.at,now()-x.at+x.took,case when x.status<>'ok' then 'the run reached its time limit' end
+from ao.runs r, (values ('ui-rep:n3:a1','n3','timeout',1,0,interval '50 hours',interval '40 minutes'),('ui-rep:n3:a2','n3','ok',2,31,interval '49 hours',interval '55 minutes'),
+  ('ui-rep:n3:b:a1','n3','ok',1,12,interval '40 hours',interval '20 minutes'),('ui-rep:n3:c:a1','n3','ok',1,0,interval '30 hours',interval '15 minutes'),('ui-rep:n6:a1','n6','ok',1,9,interval '26 hours',interval '12 minutes')) as x(key,node,status,attempt,calls,at,took)
+where r.run_key='ui-run-904';
+insert into ao.history(at,actor_id,kind,action,project_id,card_id,summary,after)
+select now()-x.at,(select id from ao.actors where kind='system' limit 1),'card',x.action,c.project_id,c.id,x.summary,x.after::jsonb
+from ao.cards c join ao.projects p on p.id=c.project_id and p.slug='demo', (values
+  (interval '51 hours','card.placed','placed in Build','{"stage":"build","node":"n3"}'),
+  (interval '47 hours','card.enter','at the gate','{"stage":"build","node":"n4"}'),
+  (interval '41 hours','gate.sent_back','sent back from Approve the work: the answer page has no way back to the form','{"stage":"build","node":"n4","back":"gate"}'),
+  (interval '41 hours','card.enter','back to the work','{"stage":"build","node":"n3"}'),
+  (interval '39 hours','connector.sent_back','Publish: the CI of 0123456789ab failed: the form test','{"stage":"build","node":"n3","back":"ci"}'),
+  (interval '38 hours','card.blocked','the box image is not built','{"stage":"build","node":"n3","tag":"INFRA"}'),
+  (interval '31 hours','card.rerun','re-run at n3','{"stage":"build","node":"n3"}'),
+  (interval '29 hours','connector.sent_back','Publish: the card''s branch conflicts with main in: form/contact.html','{"stage":"build","node":"n3","back":"conflict"}'),
+  (interval '27 hours','card.enter','to the test','{"stage":"qa","node":"n6"}'),
+  (interval '24 hours','card.done','done','{"stage":"done","node":"n8"}')) as x(at,action,summary,after)
+where c.no=904 order by x.at desc;
+insert into ao.history(at,actor_id,kind,action,project_id,card_id,summary,after)
+select now()-x.at,(select id from ao.actors where kind='system' limit 1),'card',x.action,c.project_id,c.id,x.summary,x.after::jsonb
+from ao.cards c join ao.projects p on p.id=c.project_id and p.slug='demo', (values
+  (901,interval '3 hours','card.placed','placed in Build','{"stage":"build","node":"n3"}'),(901,interval '5 minutes','card.enter','at the gate','{"stage":"build","node":"n4"}'),
+  (902,interval '6 hours','card.placed','placed in Build','{"stage":"build"}'),(902,interval '5 hours','connector.sent_back','Publish: sent back','{"stage":"build"}'),
+  (902,interval '4 hours','card.enter','to the work','{"stage":"build","node":"n3"}'),
+  (903,interval '2 hours','card.placed','placed in Build','{"stage":"build","node":"n3"}'),(903,interval '5 minutes','card.blocked','the box image is not built','{"stage":"build","node":"n3","tag":"INFRA"}')) as x(no,at,action,summary,after)
+where c.no=x.no order by x.at desc;
+
+-- alerts and the deputy-owner's looks at them (PAR-198): one with a finding and a filed card, one looked at without success, one being looked at, one not yet looked at
+insert into ao.alerts(key,text,cause,opened_at,episode) values
+  ('engine.loop','The engine has not ticked for 75 s: the app runs, its workflow loop is stalled. Cards do not move.','engine',now()-interval '3 hours',1),
+  ('ci:demo','The last CI run of demo is red.','ci',now()-interval '2 hours',1),
+  ('backup','The nightly backup failed at step snapshot.','backup',now()-interval '5 minutes',1),
+  ('host.memory','Host memory is at 93 percent.','host_memory',now()-interval '10 seconds',1);
+with c as (insert into ao.chats(agent_id,title,created_by,looks_at_alerts) select a.id,x.title,u.id,true from ao.agents a, ao.actors u, (values ('Alerts: the engine has not ticked for 75 s'),('Alerts: the last CI run of demo is red'),('Alerts: the nightly backup failed')) x(title)
+    where a.name='deputy-owner' and u.name='deputy-owner' returning id,title),
+  l as (insert into ao.alert_looks(chat_id,started_at,ended_at,state,reason,read_only)
+    select id, now()-interval '1 hour', case when title like '%backup%' then null else now()-interval '50 minutes' end,
+      case when title like '%engine%' then 'ended' when title like '%CI%' then 'failed' else 'going' end,
+      case when title like '%CI%' then 'the turn ended without writing a finding on it' else '' end, false from c returning id,chat_id)
+insert into ao.alert_look_items(look_id,alert_id,found,did,card,found_at)
+  select l.id, a.id, case when a.key='engine.loop' then 'A workflow step waits on a lock that a run which ended long ago still holds.' else '' end,
+    case when a.key='engine.loop' then 'Nothing: the repair needs a change in the app, so a card was filed.' else '' end,
+    case when a.key='engine.loop' then 'DEMO-905' else '' end, case when a.key='engine.loop' then now()-interval '50 minutes' end
+  from l join c on c.id=l.chat_id join ao.alerts a on a.key=case when c.title like '%engine%' then 'engine.loop' when c.title like '%CI%' then 'ci:demo' else 'backup' end;
+insert into ao.messages(chat_id,role,body,created_by) select c.id,'agent','I looked at the alert and wrote what I found under it on Health.',c.created_by from ao.chats c where c.looks_at_alerts;
+
+-- the weekly review (PAR-203): a reviewer's reason that came back on two cards, and two finished proposals of the deputy-owner, one 9 days into its 28 and one whose 28 days are over
+insert into ao.history(at,actor_id,kind,action,project_id,card_id,summary,after)
+select now()-x.age,a.id,'card','gate.sent_back',c.project_id,c.id,x.what,'{"stage":"build","node":"n3","back":"gate"}'::jsonb from ao.actors a, ao.cards c join ao.projects p on p.id=c.project_id and p.slug='demo' join (values
+ (901,interval '30 hours','sent back from Implement: the check script of DEMO-901 was never run, only written'),
+ (902,interval '20 hours','sent back from Implement: the check script of DEMO-902 was never run, only written')) as x(no,age,what) on x.no=c.no where a.name='reviewer';
+with x(no,age,title) as (values (906,interval '9 days','Run the check script before handing a change in'),(907,interval '40 days','Say in the card which pages a change touches')),
+c as (insert into ao.cards(project_id,no,title,body_md,stage_key,backlog_list,workflow_version_id,state,state_detail,engine_node,created_by,created_at,done_at)
+  select p.id,x.no,x.title,'Proposed by the deputy-owner. Nothing is applied until the owner takes it.
+
+## Evidence cards
+
+DEMO-901, DEMO-902
+
+## The figure that should move
+
+send-backs per card, project demo, step Implement. Before: 1.50 (3 send-backs, 2 cards).','done','qualified',w.current_version_id,'done','Done','n8',a.id,now()-x.age-interval '2 days',now()-x.age
+  from x, ao.projects p join ao.workflows w on w.id=p.workflow_id, ao.actors a where p.slug='demo' and a.name='deputy-owner' returning id,no,project_id,done_at),
+h as (insert into ao.history(at,actor_id,kind,action,project_id,card_id,summary) select c.done_at,a.id,'card','card.done',c.project_id,c.id,'card reached Done' from c, ao.actors a where a.kind='system' and a.id=(select min(id) from ao.actors where kind='system'))
+insert into ao.card_proposals(card_id,evidence,figure,project,step,before_num,before_den,measured_at,after_from,after_num,after_den)
+select c.id, array(select e.id from ao.cards e where e.project_id=c.project_id and e.no in (901,902)),'send_backs_per_card','demo','Implement',3,2,c.done_at-interval '2 days',
+  case when c.no=907 then c.done_at end, case when c.no=907 then 1 end, case when c.no=907 then 4 end from c;
+update ao.projects set next_card_no=908 where slug='demo' and next_card_no<908;

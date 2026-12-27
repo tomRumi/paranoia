@@ -184,13 +184,13 @@ func TestSkillsSeedSetsTheListsOnlyWhereTheyAreEmpty(t *testing.T) {
 		pool.QueryRow(ctx, `SELECT array_to_string(av.skills, ',') FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.name=$1`, agent).Scan(&s)
 		return s
 	}
-	if got := list("reviewer"); got != "sw-dev,engine-hardening,agent-factory-practices" {
+	if got := list("reviewer"); got != "sw-dev,engine-hardening,agent-factory-practices,ci-pipeline" {
 		t.Errorf("reviewer: %q", got)
 	}
-	if got := list("engineer"); got != "sw-dev" {
+	if got := list("engineer"); got != "sw-dev,ci-pipeline" {
 		t.Errorf("engineer: %q", got)
 	}
-	if got := list("tester"); got != "owners-own" {
+	if got := list("tester"); got != "owners-own,ci-pipeline" { // the owner's stays, the skill new in this version is added
 		t.Errorf("a list the owner set was replaced: %q", got)
 	}
 	var vers int

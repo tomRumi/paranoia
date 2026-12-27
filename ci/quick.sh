@@ -8,7 +8,8 @@ SLOW=" merge-gates-selftest scratch-repo-env observed-step7 tracked-files versio
 O=$(mktemp -d); trap 'rm -rf "$O"' EXIT; export O
 away() { # GATE : why it cannot run here; nothing when it can
   case $1 in
-    cleanup|connector-source|item-comments|secrets) command -v podman >/dev/null || echo "needs podman, or the programs of the CI box" ;;
+    cleanup|connector-source|item-comments) command -v podman >/dev/null || echo "needs podman, or the programs of the CI box" ;;
+    secrets|secrets-selftest) [ -n "${GITLEAKS:-}" ] || [ -x /usr/local/lib/paranoia/gitleaks ] || echo "needs gitleaks (not at /usr/local/lib/paranoia/gitleaks, and GITLEAKS is not set)" ;;
     owner-words|install-one-url) command -v node >/dev/null || echo "needs node" ;;
     harness-proof-matches) [ -x bin/ao ] || echo "needs bin/ao (ci/checks.sh builds it before the gates)" ;;
     journeys-selftest) ( . ops/pins.txt; podman image exists "$PW_IMAGE_REF" ) >/dev/null 2>&1 || echo "needs podman with the pinned Playwright image" ;;
@@ -18,9 +19,10 @@ one() { # GATE : its output in $O/GATE, its verdict in $O/GATE.v
   local g=$1 rc=0 why; why=$(away "$g"); [ -z "$why" ] || { echo "NOT RUN  $g: $why" >"$O/$g.v"; return; }
   if [ "$g" = gofmt ]; then gofmt_all >"$O/$g" 2>&1 || rc=$?; else timeout 300 bash "ci/gates/$g.sh" >"$O/$g" 2>&1 || rc=$?; fi
   [ $rc != 124 ] || echo "not done in 300 s" >>"$O/$g"
-  if [ $rc = 0 ]; then echo ok >"$O/$g.v"; else { echo "RED      $g"; tail -n 6 "$O/$g" | sed 's/^/           /'; } >"$O/$g.v"; fi; }
+  if [ $rc = 0 ]; then echo ok >"$O/$g.v"; else { echo "RED      $g"; if [ "$g" = secrets ]; then head -n 8 "$O/$g"; else tail -n 6 "$O/$g"; fi | sed 's/^/           /'; } >"$O/$g.v"; fi; }
 export -f one away gofmt_all
 if [ $# -gt 0 ]; then printf '%s\n' "$@"; else echo gofmt; for f in ci/gates/*.sh; do g=$(basename "$f" .sh); case "$SLOW" in *" $g "*) ;; *) echo "$g" ;; esac; done; fi | xargs -P "${QUICK_JOBS:-3}" -I{} bash -c 'one {}'
 cat "$O"/*.v | grep -v '^ok$' || true
+grep -h '^secrets ok' "$O/secrets" 2>/dev/null || true   # the one gate whose pass is shown: a green log must show that the scan ran
 n=$(grep -lx ok "$O"/*.v | wc -l); r=$(grep -l '^RED' "$O"/*.v | wc -l); echo "quick gates: $n ok, $r red, $(grep -l '^NOT RUN' "$O"/*.v | wc -l) not run here; on the pull request to main:$SLOW"
 [ "$r" = 0 ]

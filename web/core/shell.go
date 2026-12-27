@@ -131,6 +131,10 @@ const InboxListSQL = `i.status='open' AND i.kind<>'notice'`
 // A question with no card (a run without one) cannot be answered in the app yet (no answer path), so it is open but waits on nobody here; the board strip names it without a link. The board pill, the strip, the card page, the tile link and the sidebar all read this.
 const OwnerOpenSQL = `i.status='open' AND (i.kind IN ('approval','decision') OR (i.kind='question' AND EXISTS (SELECT 1 FROM ao.cards qc WHERE qc.id=i.card_id AND qc.state='waiting_owner')))`
 
+// WaitingCallSQL is the one definition of "a held call waits for this owner's Do it" (PAR-186), after FROM: $1 is the user; a schedule's session and an alert look's are every owner's, as in chat.Owns. It is read only for a
+// user who may decide. The Inbox shows one line per session; the line goes when nothing in it is pending: decided, or dropped because the session ended or its project was archived.
+const WaitingCallSQL = `ao.proposals p JOIN ao.chats c ON c.id=p.chat_id WHERE p.status='pending' AND p.kind<>'note' AND (c.created_by=$1 OR c.schedule_id IS NOT NULL OR c.looks_at_alerts)`
+
 type navItem struct {
 	Group, Key, Label, Icon, Href string
 	Paths                         []string
@@ -168,6 +172,10 @@ func (s *Server) Render(w http.ResponseWriter, r *http.Request, u *User, status 
 	s.DB.QueryRow(r.Context(), `SELECT count(*), count(*) FILTER (WHERE `+OwnerOpenSQL+`) FROM ao.inbox_items i WHERE `+InboxListSQL).Scan(&inbox, &decide)
 	if !u.CanDecide() { // what waits on the owner is not a member's to see (nor to decide)
 		decide = 0
+	} else {
+		var calls int
+		s.DB.QueryRow(r.Context(), `SELECT count(DISTINCT p.chat_id) FROM `+WaitingCallSQL, u.ID).Scan(&calls)
+		inbox, decide = inbox+calls, decide+calls
 	}
 	if len(p.Crumbs) > 0 {
 		p.Crumbs[len(p.Crumbs)-1].Last = true

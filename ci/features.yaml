@@ -31,7 +31,7 @@ not_code: [docs/, README.md, DEPENDENCIES.md, LICENSE, SECURITY.md, CONTRIBUTING
 features:
   projects:
     title: Projects (owner step 1)
-    code: [web/screens/projects/, pkg/provision/, web/screens/setup/projects.go, web/screens/setup/projsettings.go, pkg/domain/projects/, pkg/service/projects/, pkg/store/projsettings.go, pkg/store/projsettings_test.go, pkg/wfbind/, cmd/ao/project.go, ci/fixtures/projects/]
+    code: [web/screens/projects/, pkg/provision/, web/screens/setup/projects.go, web/screens/setup/projsettings.go, pkg/domain/projects/, pkg/service/projects/, pkg/store/projsettings.go, pkg/store/projsettings_test.go, pkg/wfbind/, cmd/ao/project.go, ci/fixtures/projects/, migrations/0772_purge_git.sql]
     backend:
       go: [./web/screens/projects, ./pkg/provision, ./pkg/wfbind, ./pkg/domain/projects, ./pkg/service/projects/..., ./web/screens/setup]
       change:
@@ -101,11 +101,11 @@ features:
 
   runs:
     title: Runs, the harness, skills and workspaces
-    code: [pkg/cut/, pkg/launcher/, pkg/runlimit/, pkg/render/, pkg/runlog/, pkg/agentfs/, pkg/ready/, pkg/skills/, pkg/gitsync/, harness/, cmd/sockfwd/, web/screens/runs/, images/tools/, pkg/boximages/, cmd/ao/boximages.go, ops/harness-stage.sh, ops/git/, ops/skills/, cmd/ao/gitcmd.go, cmd/ao/harness.go, cmd/ao/harness_autoload_test.go, cmd/ao/gitremote.go, cmd/ao/appsource.go, cmd/ao/appsource_test.go, cmd/ao/harness_subagent_test.go, cmd/ao/harness_limit_test.go, cmd/ao/harness_stream_test.go, cmd/ao/harness_mcp_test.go, cmd/ao/harness_prompt_test.go, cmd/ao/janitor.go, cmd/ao/janitor_test.go, cmd/ao/cleanup.go, cmd/ao/cleanup_test.go, cmd/ao/ready.go, cmd/ao/runskills.go, cmd/ao/skills.go, cmd/ao/skills_test.go, cmd/ao/skills_added_test.go, cmd/ao/skillproblem_test.go, cmd/ao/skillsources.go, cmd/ao/skillsources_test.go, cmd/ao/unwalled_test.go, seed/embed.go, cmd/ao/releaseimage_test.go, pkg/chat/sourceline_test.go, pkg/basecache/, cmd/ao/basecache.go, cmd/ao/harness_answer_test.go, cmd/ao/harness_cut_test.go]
+    code: [pkg/cut/, pkg/launcher/, pkg/runlimit/, pkg/render/, pkg/runlog/, pkg/agentfs/, pkg/ready/, pkg/skills/, pkg/gitsync/, harness/, cmd/sockfwd/, web/screens/runs/, pkg/report/, images/tools/, pkg/boximages/, cmd/ao/boximages.go, ops/harness-stage.sh, ops/git/, ops/skills/, cmd/ao/gitcmd.go, cmd/ao/harness.go, cmd/ao/harness_autoload_test.go, cmd/ao/gitremote.go, cmd/ao/appsource.go, cmd/ao/appsource_test.go, cmd/ao/harness_subagent_test.go, cmd/ao/harness_limit_test.go, cmd/ao/harness_stream_test.go, cmd/ao/harness_mcp_test.go, cmd/ao/harness_prompt_test.go, cmd/ao/janitor.go, cmd/ao/janitor_test.go, cmd/ao/cleanup.go, cmd/ao/cleanup_test.go, cmd/ao/trash.go, cmd/ao/trash_test.go, cmd/ao/leftovers_test.go, cmd/ao/ready.go, cmd/ao/runskills.go, cmd/ao/skills.go, cmd/ao/skills_test.go, cmd/ao/skills_added_test.go, cmd/ao/skills_shipped_test.go, cmd/ao/skillproblem_test.go, cmd/ao/skillsources.go, cmd/ao/skillsources_test.go, cmd/ao/unwalled_test.go, seed/embed.go, cmd/ao/releaseimage_test.go, pkg/chat/sourceline_test.go, pkg/basecache/, cmd/ao/basecache.go, cmd/ao/harness_answer_test.go, cmd/ao/harness_cut_test.go, cmd/ao/harness_jobs_test.go]
     tests: [ci/harness-contract/, ci/harness-proof/P1-pi-fake.sh, ci/harness-proof/P2-claude-fake.sh, ci/harness-proof/P3-mcp-fake.sh, ci/harness-proof/P3b-memory.sh, ci/harness-proof/P3c-mcp-tls.sh, ci/harness-proof/P4-browser.sh, ci/harness-proof/P5-pi-real.sh, ci/harness-proof/P6-claude-max.sh, ci/harness-proof/P7-vision.sh, ci/harness-proof/stage.sh, ci/harness-proof/prove-release.sh, ci/harness-proof/mcp_tools.py, ci/harness-proof/mkseccomp.py, ci/harness-bench/, ci/prod/t_exit.sh, ci/prod/t_verdict.sh, ci/prod/t_rerun.sh, ci/prod/t_ready.sh, ci/prod/t_janitor.sh, ci/prod/t01.sh, ci/prod/t02.sh, ci/prod/t10.sh, ci/fake/fake_provider.py]
     ui_tests: [ci/pw/t_m32.js]
     backend:
-      go: [./pkg/basecache, ./pkg/cut, ./pkg/launcher, ./pkg/runlimit, ./pkg/render, ./pkg/runlog, ./pkg/agentfs, ./pkg/ready, ./pkg/skills, ./pkg/gitsync, ./cmd/sockfwd, ./web/screens/runs]
+      go: [./pkg/basecache, ./pkg/cut, ./pkg/launcher, ./pkg/runlimit, ./pkg/render, ./pkg/runlog, ./pkg/agentfs, ./pkg/ready, ./pkg/skills, ./pkg/gitsync, ./cmd/sockfwd, ./web/screens/runs, ./pkg/report]
       change:
         - ci/features/runs/harness-proofs.sh
         - ci/features/runs/harness-glue.sh
@@ -143,12 +143,13 @@ features:
 
   memory:
     title: Memory
-    code: [pkg/memory/, web/screens/memory/, pkg/broker/recall.go, pkg/broker/recall_test.go, pkg/broker/memory_test.go, ops/memory/, ops/hms-sync.sh, cmd/ao/memory.go, cmd/ao/memory_test.go, cmd/ao/memdefaults.go, cmd/ao/memdefaults_test.go]
+    code: [pkg/memory/, web/screens/memory/, pkg/deputy/curate/, pkg/deputy/tools/curate.go, pkg/deputy/tools/curate_test.go, pkg/broker/curate.go, pkg/broker/curate_test.go, ops/units/ao-hms-curate.socket, ops/units/ao-hms-curate@.service, migrations/0768_memory_curation.sql, pkg/broker/recall.go, pkg/broker/recall_test.go, pkg/broker/memory_test.go, ops/memory/, ops/hms-sync.sh, cmd/ao/memory.go, cmd/ao/memory_test.go, cmd/ao/memdefaults.go, cmd/ao/memdefaults_test.go]
     tests: [ci/recall/, ci/prod/m4lib.sh]
     backend:
       go: [./pkg/memory, ./web/screens/memory]
       change:
         - ci/features/memory/memory-hms.sh
+        - ci/features/memory/memory-curate.sh
       nightly:
         - ci/features/memory/recall-quality.sh
     ui:
@@ -156,10 +157,10 @@ features:
 
   deputy:
     title: Deputy, chat, alerts, health
-    code: [pkg/deputy/, pkg/chat/, pkg/schedule/, pkg/ops/, web/screens/chat/, web/screens/alerts/, web/screens/health/, ops/watchdog/, cmd/ao/chat.go, cmd/ao/chatkeep.go, cmd/ao/chatkeep_test.go, cmd/ao/memnotes_test.go, cmd/ao/ops.go, cmd/ao/cardstays_test.go, pkg/screen/, cmd/screen-eval/]
+    code: [pkg/deputy/, pkg/chat/, pkg/schedule/, pkg/review/, cmd/ao/review.go, pkg/ops/, web/screens/chat/, web/screens/alerts/, web/screens/health/, ops/watchdog/, cmd/ao/chat.go, cmd/ao/deputyimage.go, cmd/ao/deputyimage_test.go, cmd/ao/chatkeep.go, cmd/ao/chatkeep_test.go, cmd/ao/memnotes_test.go, cmd/ao/ops.go, cmd/ao/cardstays_test.go, pkg/screen/, cmd/screen-eval/]
     ui_tests: [ci/pw/t_sessions.js, ci/pw/t_pane.js, ci/pw/t_chatline.js, ci/pw/t_runs.js, ci/pw/t_three.js, ci/pw/t_chattext.js, ci/pw/t_notesfold.js]
     backend:
-      go: [./pkg/deputy, ./pkg/chat, ./pkg/schedule, ./pkg/ops, ./pkg/screen, ./web/screens/chat, ./web/screens/alerts, ./web/screens/health]
+      go: [./pkg/deputy, ./pkg/deputy/looks, ./pkg/chat, ./pkg/schedule, ./pkg/review, ./pkg/ops, ./pkg/screen, ./web/screens/chat, ./web/screens/alerts, ./web/screens/health]
     ui:
       change: []
 
@@ -194,7 +195,10 @@ features:
         - ci/features/ops/update-restore.sh
         - ci/features/ops/update-outcome.sh
         - ci/features/ops/update-switch.sh
+        - ci/features/ops/update-trust.sh
+        - ci/features/ops/update-github.sh
         - ci/features/ops/codehost-renew.sh
+        - ci/features/ops/box-restore.sh
       nightly:
         - ci/features/ops/clean-copy.sh
         - ci/features/ops/rig-proofs.sh

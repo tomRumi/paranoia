@@ -5,6 +5,7 @@ package screen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -36,11 +37,18 @@ const (
 	Off Outcome = "off"
 )
 
+// ErrUnscorable is matched by a Scorer's error that is about the text itself: asking again with the same text gives the same answer. Every other error may pass later.
+var ErrUnscorable = errors.New("the text cannot be scored")
+
+// OwnerActs is in the Reason of an answer that only the owner can end, by choosing a scoring provider with a key or switching the screen off.
+const OwnerActs = "the owner has to"
+
 // Result is a Score with its outcome. Reason is set only for Unscreened: why it was not scored, in words that never hold a key.
 type Result struct {
-	Outcome Outcome
-	Score   Score
-	Reason  string
+	Outcome    Outcome
+	Score      Score
+	Reason     string
+	Unscorable bool // the reason is the text itself (ErrUnscorable)
 }
 
 // Suspect says whether the text is shown as flagged: scored over the threshold, or not scored at all.
@@ -56,6 +64,8 @@ type Answer struct {
 	LatencyMS int64              `json:"latency_ms"`
 	Reason    string             `json:"reason,omitempty"`
 	Threshold float64            `json:"threshold"`
+	// Unscorable is set on an Unscreened answer whose text can never be scored; without it the screen could not be asked, and may answer later.
+	Unscorable bool `json:"unscorable,omitempty"`
 }
 
 // Suspect says how a caller must show the answer: true unless the text was scored under the threshold or the owner switched the screen off. Read this, never the score: an
@@ -77,7 +87,7 @@ func Evaluate(ctx context.Context, s Scorer, text string, threshold float64) Res
 	sc, err := s.Score(ctx, text)
 	if err != nil {
 		slog.Warn("screen: unscreened", "reason", err.Error())
-		return Result{Outcome: Unscreened, Reason: err.Error()}
+		return Result{Outcome: Unscreened, Reason: err.Error(), Unscorable: errors.Is(err, ErrUnscorable)}
 	}
 	if math.IsNaN(sc.Value) || sc.Value < 0 || sc.Value > 1 { // NaN compares false with the threshold and would pass as clean; Inf and any value out of range are no score either
 		reason := fmt.Sprintf("the scorer gave %v, not a score from 0 to 1", sc.Value)

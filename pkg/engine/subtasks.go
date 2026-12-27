@@ -56,7 +56,7 @@ func (e *eng) holdForChildren(tx Tx, c *card, g *graph.Graph, to string) bool {
 		kg := e.cardGraph(tx.ctx, tx, kid)
 		e.setPlacement(tx, kid.ID, c.WFV, ns.Node, ns.Key)
 		tx.X(`UPDATE ao.cards SET waiting_since=clock_timestamp() WHERE id=$1`, kid.ID) // the engine looks at cards by waiting_since: the subtasks take their turns, and the WIP slot, in their position order
-		kid.Stage = ns.Key
+		kid.Stage, kid.Node = ns.Key, ns.Node
 		kid.Placement++
 		e.supersedeFrom(tx, kid, kg, ns.Node)
 		e.hist(tx, 0, "card", "card.placed", kid, 0, "placed in "+ns.Name+" as a subtask of "+c.key())

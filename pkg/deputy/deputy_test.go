@@ -901,3 +901,31 @@ func TestACheckWaitsOutTheProvidersLimit(t *testing.T) {
 		t.Fatalf("after the hold: %d started, %v, %q %q", n, err, verdict, summary)
 	}
 }
+
+// While the factory is paused no check starts, neither the watcher's nor one the owner asked for: it stays queued and starts after the pause.
+func TestAQueuedCheckWaitsWhilePaused(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	key := f.key()
+	f.agent.onStart = func(sp contract.WakeSpec) {
+		f.read(t, sp, key)
+		f.submit(sp, "pass")
+	}
+	if _, err := f.pool.Exec(ctx, `INSERT INTO ao.settings(key, value) VALUES ('paused','true') ON CONFLICT (key) DO UPDATE SET value='true'`); err != nil {
+		t.Fatal(err)
+	}
+	if queued, err := f.checks.Queue(ctx, key, f.owner()); err != nil || !queued {
+		t.Fatal(queued, err)
+	}
+	n, err := f.checks.Tick(ctx)
+	f.checks.Wait()
+	if err != nil || n != 0 {
+		t.Fatalf("paused: started %d, %v", n, err)
+	}
+	f.pool.Exec(ctx, `UPDATE ao.settings SET value='false' WHERE key='paused'`)
+	n, err = f.checks.Tick(ctx)
+	f.checks.Wait()
+	if err != nil || n != 1 {
+		t.Errorf("after the pause: started %d, %v", n, err)
+	}
+}

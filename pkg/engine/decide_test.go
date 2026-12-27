@@ -72,6 +72,9 @@ func TestDecidingContinueResetsTheRoundsAndSendsTheWorkBack(t *testing.T) {
 	if n := r.count(`SELECT count(*) FROM ao.inbox_items WHERE id=$1 AND status='resolved' AND answer='continue'`, item); n != 1 {
 		t.Fatal("the item must be resolved with the answer")
 	}
+	if n := r.count(`SELECT count(*) FROM ao.history WHERE card_id=$1 AND action='card.unblocked' AND after->>'node'<>''`, card); n != 1 {
+		t.Fatalf("the way out of Blocked leaves its own history row with its step (the report ends the wait there): %d", n)
+	}
 	// the work goes back to the stage owner with the count at zero: the card reaches its gate again, and the next send-back is round 1 of the new count
 	r.waitState(card, "waiting_gate", 10*time.Second)
 	if v := r.view(card); !strings.Contains(v.Rounds, `"n4": 1`) {

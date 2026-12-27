@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -300,6 +301,7 @@ func (lr *liveRun) logDone(id int64, status string, isErr bool, millis int64, re
 	if result != nil {
 		sha = sha256hex(result)
 	}
+	why = cut.Text(why) // a zero byte would leave the row unsettled; dropped first, or a secret written with one between its letters comes back together
 	for _, x := range lr.b.knownSecrets(lr) {
 		why = strings.ReplaceAll(why, x, "[redacted]")
 	}
@@ -314,13 +316,38 @@ func (lr *liveRun) logDone(id int64, status string, isErr bool, millis int64, re
 // tooLargeToStore stands for arguments too large to keep (redactedJSON).
 const tooLargeToStore = `{"truncated":true}`
 
+// storedMax is the longest arguments the broker stores.
+const storedMax = 8000
+
 // redactedJSON removes every secret value this run's gateway has handed out from text that is about to be stored (design 7 "Redaction").
 func (lr *liveRun) redactedJSON(b json.RawMessage) []byte {
 	out, _ := scrubSecrets(b, lr.b.knownSecrets(lr))
-	if len(out) > 8000 {
+	if keptSize(out) > storedMax {
 		return []byte(tooLargeToStore)
 	}
 	return out
+}
+
+// keptSize bounds how long a compact JSON text is once the database keeps it: jsonb writes a number with an exponent out in full (1e100000 is 100,001 digits); nothing else grows.
+func keptSize(b []byte) int {
+	n := len(b)
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	for n <= storedMax {
+		t, err := d.Token()
+		if err != nil {
+			break
+		}
+		num, _ := t.(json.Number)
+		if i := strings.IndexAny(string(num), "eE"); i >= 0 {
+			e, err := strconv.Atoi(string(num[i+1:]))
+			if err != nil || e > storedMax || e < -storedMax {
+				return storedMax + 1
+			}
+			n += max(e, -e)
+		}
+	}
+	return n
 }
 
 // carriesSecret says whether a call's arguments hold one of the run's secret values (by value, as redaction finds them; design 7 "Redaction").

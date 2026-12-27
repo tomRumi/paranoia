@@ -67,8 +67,8 @@ func (r *Runs) propose(ctx context.Context, s State) error {
 
 // prepare waits for the turn of an open proposal, starts it, or files the Decision: without unattended runs there is no turn.
 func (r *Runs) prepare(ctx context.Context, s State, w wakeRow) error {
-	if _, busy := r.inflight.Load(w.ID); busy {
-		return nil
+	if _, busy := r.inflight.Load(w.ID); busy || store.Paused(ctx, r.DB) {
+		return nil // a pause is not "not allowed": nothing is put to the owner for it
 	}
 	allowed := false
 	if r.Fire != nil && r.Unattended != nil {

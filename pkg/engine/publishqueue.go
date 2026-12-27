@@ -54,15 +54,23 @@ func (e *eng) baseMoved(tx Tx, c *card, key, words string) {
 	e.recheck(tx, c, words)
 }
 
-// broughtUp keeps on the card's history which commit of main was brought into its branch, once.
-func (e *eng) broughtUp(tx Tx, c *card, head, base string) {
+// broughtUp starts the conflict count again after a clean update, and keeps on the card's history which commit of main was brought into its branch, once.
+func (e *eng) broughtUp(tx Tx, c *card, head, base string, clean bool) {
+	if clean {
+		e.restart(tx, c, conflictRounds)
+	}
 	if base == "" {
 		return
 	}
 	words := fmt.Sprintf("main at %.12s was brought into the card's branch, which is now at %.12s: the update adds only main's commits", base, head)
+	e.histOnce(tx, c, "connector.updated", words)
+}
+
+// histOnce puts a gate line on the card's history unless it holds those words already.
+func (e *eng) histOnce(tx Tx, c *card, action, words string) {
 	var had bool
-	tx.Q1(`SELECT EXISTS (SELECT 1 FROM ao.history WHERE card_id=$1 AND action='connector.updated' AND summary=$2)`, []any{c.ID, words}, &had)
+	tx.Q1(`SELECT EXISTS (SELECT 1 FROM ao.history WHERE card_id=$1 AND action=$2 AND summary=$3)`, []any{c.ID, action, words}, &had)
 	if !had {
-		e.hist(tx, 0, "gate", "connector.updated", c, 0, words)
+		e.hist(tx, 0, "gate", action, c, 0, words)
 	}
 }

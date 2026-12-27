@@ -16,20 +16,20 @@ func TestDeployRequestWritesTheFileAndTheHistoryRow(t *testing.T) {
 	pool := newDB(t, "")
 	d := Deploy{DB: pool}
 	ctx := context.Background()
-	if err := d.Request(ctx, 1, "owner"); err == nil || !strings.Contains(err.Error(), "not set up") {
+	if err := d.Request(ctx, 1, "owner", "", ""); err == nil || !strings.Contains(err.Error(), "not set up") {
 		t.Fatalf("no request directory: %v", err)
 	}
 	if _, err := os.Stat(DeployRequestPath()); err == nil {
 		t.Fatal("a request was written where updating is not set up")
 	}
 	os.MkdirAll(filepath.Dir(DeployRequestPath()), 0o755)
-	if err := d.Request(ctx, 1, "owner"); err == nil || !strings.Contains(err.Error(), "not set up") {
+	if err := d.Request(ctx, 1, "owner", "", ""); err == nil || !strings.Contains(err.Error(), "not set up") {
 		t.Fatalf("a request directory without the box's updates mark: %v", err)
 	}
 	os.WriteFile(filepath.Join(filepath.Dir(DeployRequestPath()), "updates"), nil, 0o644)
 	var actor int64
 	pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='deputy-owner'`).Scan(&actor)
-	if err := d.Request(ctx, actor, "deputy-owner"); err != nil {
+	if err := d.Request(ctx, actor, "deputy-owner", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(DeployRequestPath())

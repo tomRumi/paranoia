@@ -11,6 +11,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/engine/fakes"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // F1 (independent review, M5.3): the work of an rw run is taken back into the project's repository as part of the run's ending, before the card moves on. These go through the engine, not
@@ -189,6 +190,7 @@ func TestARerunWhileTheFaultStaysStartsNoAgent(t *testing.T) {
 
 // Work that cannot be taken as it is: the agent runs again, and the history (history.md and delta.md) says why.
 func TestAWorkThatCannotBeTakenRunsTheAgentAgainAndSaysWhy(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, cause := range map[string]error{"gone": unfitErr{"the agent's copy of the project is gone"}, "stray": agentLeft{}} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, engine.Config{})

@@ -6,8 +6,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // EG3: model-based random walks on the real six-stage graph. Every failure prints the seed and the command that replays it. Each episode is a fresh database and a fresh
@@ -81,7 +85,10 @@ func shrink(t *testing.T, seed int64, fail []Action) []Action {
 	return cur
 }
 
+// TestWalk runs its episodes beside each other. Only the first one that finds a difference shrinks it, and those not yet started then return. An episode that stops for lack of time
+// does not fail by itself: TestWalk says it once, so that ci/engine/judge.py, which drops that one FAIL line, does not read a slow run as a caught mutant.
 func TestWalk(t *testing.T) {
+	dbtest.Parallel(t)
 	steps := envInt("WALK_STEPS", 3000)
 	per := envInt("WALK_EPISODE_STEPS", 1000)
 	base := int64(envInt("WALK_SEED", 1))
@@ -96,31 +103,49 @@ func TestWalk(t *testing.T) {
 	}
 	cov := NewCoverage()
 	start := time.Now()
-	for ep := from; ep < from+episodes; ep++ {
+	var mu sync.Mutex
+	var failed, short atomic.Bool
+	episode := func(t *testing.T, ep int) {
+		if failed.Load() {
+			return
+		}
 		seed := episodeSeed(base, ep)
 		c := NewCoverage()
 		d, actions, log := runEpisode(t, seed, per, nil, c)
+		mu.Lock()
 		cov.Add(c)
-		if d != "" {
-			fmt.Fprintf(os.Stderr, "WALK FAILED in episode %d (seed %d, base %d):\n   %s\n   the last actions:\n      %s\n", ep, seed, base, d, strings.Join(log[max(0, len(log)-16):], "\n      ")) // at once: the shrinking below can take long
-			t.Errorf("WALK FAILED in episode %d (seed %d, base %d):\n   %s", ep, seed, base, d)
-			if os.Getenv("WALK_NOSHRINK") != "" {
-				break
+		mu.Unlock()
+		if d == "" {
+			if len(actions) < per {
+				short.Store(true)
 			}
-			small := shrink(t, seed, actions)
-			var b strings.Builder
-			for i, a := range small {
-				fmt.Fprintf(&b, "      %d. %s\n", i+1, a)
-			}
-			dd, _, _ := runEpisode(t, seed, len(small), small, NewCoverage())
-			t.Errorf("shrunk from %d to %d actions; the shortest failing list is:\n%s   which fails with: %s\nREPLAY: WALK_SEED=%d WALK_FROM=%d WALK_EPISODES=1 WALK_EPISODE_STEPS=%d ci/run.sh EG   (or ops/gt.sh ./ci/engine/gate -run TestWalk -v)",
-				len(actions), len(small), b.String(), dd, base, ep, per)
-			break
+			return
 		}
-		if len(actions) < per { // a slow or busy server: said as what it is, never as a fault of the engine
-			t.Errorf("TestWalk ran out of time after %d of %d steps, nothing wrong found up to here (a longer -timeout lets it finish)", cov.Steps, episodes*per)
-			break
+		first := failed.CompareAndSwap(false, true)
+		fmt.Fprintf(os.Stderr, "WALK FAILED in episode %d (seed %d, base %d):\n   %s\n   the last actions:\n      %s\n", ep, seed, base, d, strings.Join(log[max(0, len(log)-16):], "\n      ")) // at once: the shrinking below can take long
+		t.Errorf("WALK FAILED in episode %d (seed %d, base %d):\n   %s", ep, seed, base, d)
+		if !first || os.Getenv("WALK_NOSHRINK") != "" {
+			return
 		}
+		small := shrink(t, seed, actions)
+		var b strings.Builder
+		for i, a := range small {
+			fmt.Fprintf(&b, "      %d. %s\n", i+1, a)
+		}
+		dd, _, _ := runEpisode(t, seed, len(small), small, NewCoverage())
+		t.Errorf("shrunk from %d to %d actions; the shortest failing list is:\n%s   which fails with: %s\nREPLAY: WALK_SEED=%d WALK_FROM=%d WALK_EPISODES=1 WALK_EPISODE_STEPS=%d ci/run.sh EG   (or ops/gt.sh ./ci/engine/gate -run TestWalk -v)",
+			len(actions), len(small), b.String(), dd, base, ep, per)
+	}
+	t.Run("episodes", func(t *testing.T) {
+		for ep := from; ep < from+episodes; ep++ {
+			t.Run(strconv.Itoa(ep), func(t *testing.T) {
+				t.Parallel()
+				episode(t, ep)
+			})
+		}
+	})
+	if short.Load() && !failed.Load() { // a slow or busy server: said as what it is, never as a fault of the engine
+		t.Errorf("TestWalk ran out of time after %d of %d steps, nothing wrong found up to here (a longer -timeout lets it finish)", cov.Steps, episodes*per)
 	}
 	t.Logf("%s", cov.Report(g))
 	t.Logf("WALK: %d steps in %d episodes of up to %d, %s", cov.Steps, episodes, per, time.Since(start).Round(time.Second))

@@ -104,7 +104,40 @@ func (w *W) inboxTableRow(ir inboxRow) core.Row {
 	return core.Row{ID: itoa(int(ir.ID)), Class: cls, Go: ir.Href, Cells: []core.Cell{{HTML: w.render("inbox_item", ir), Sort: ir.Title}, {HTML: core.Avatar(ir.Who, "m", ""), Sort: ir.Who}, when}}
 }
 
-func (w *W) inboxData(r *http.Request, f string, selected string) (*inboxVM, error) {
+// waitingCalls are the sessions with a held call that waits for this owner's Do it, newest first: each row opens the session, where it is decided. They are not inbox items: nothing
+// archives or reads them, the next-item jump does not count them, and their row id is no number.
+func (w *W) waitingCalls(r *http.Request, u *core.User) ([]core.Row, error) {
+	if !u.CanDecide() {
+		return nil, nil
+	}
+	rows, err := w.DB.Query(r.Context(), `SELECT w.chat_id, a.name, ch.title, w.n, w.at FROM (SELECT p.chat_id, count(*) n, max(p.created_at) at FROM `+core.WaitingCallSQL+` GROUP BY p.chat_id) w
+		JOIN ao.chats ch ON ch.id=w.chat_id JOIN ao.agents a ON a.id=ch.agent_id ORDER BY w.at DESC, w.chat_id DESC`, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []core.Row
+	for rows.Next() {
+		var chat int64
+		var n int
+		var title string
+		var ir inboxRow
+		if err := rows.Scan(&chat, &ir.Who, &title, &n, &ir.At); err != nil {
+			return nil, err
+		}
+		ir.Title, ir.Sub = "A call waits for your Do it", title
+		if n > 1 {
+			ir.Title = itoa(n) + " calls wait for your Do it"
+		}
+		ir.Href, ir.Icon, ir.When = "/chat/"+ir.Who+"/"+strconv.FormatInt(chat, 10), "waiting", shortAgo(ir.At)
+		row := w.inboxTableRow(ir)
+		row.ID = "call-" + strconv.FormatInt(chat, 10)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (w *W) inboxData(r *http.Request, u *core.User, f string, selected string) (*inboxVM, error) {
 	vm := &inboxVM{Filter: kindOf(f)}
 	vm.Table = core.Table{Key: "inbox", RowKey: "item", Empty: "Nothing here.", Columns: []core.Column{{Key: "item", Label: "Item", Sortable: true}, {Key: "from", Label: "From", Sortable: true}, {Key: "when", Label: "When", Sortable: true, Class: "r"}}}
 	rows, err := w.DB.Query(r.Context(), `SELECT i.id, i.kind, i.title, i.sub, i.unread, i.created_at, a.name FROM ao.inbox_items i JOIN ao.actors a ON a.id=i.from_actor WHERE `+core.InboxListSQL+` ORDER BY i.id DESC`)
@@ -113,6 +146,14 @@ func (w *W) inboxData(r *http.Request, f string, selected string) (*inboxVM, err
 	}
 	defer rows.Close()
 	counts := map[string]int{}
+	calls, err := w.waitingCalls(r, u)
+	if err != nil {
+		return nil, err
+	}
+	counts["approval"], vm.AnyOpen = len(calls), len(calls) > 0
+	if vm.Filter == "" || vm.Filter == "approval" {
+		vm.Table.Rows = calls
+	}
 	for rows.Next() {
 		var ir inboxRow
 		var kind string
@@ -205,7 +246,7 @@ func (w *W) noticeFix(r *http.Request, cardID int64, body string) (href, label s
 
 func (w *W) inboxPage(wr http.ResponseWriter, r *http.Request, u *core.User) {
 	id := r.PathValue("id")
-	vm, err := w.inboxData(r, r.URL.Query().Get("f"), id)
+	vm, err := w.inboxData(r, u, r.URL.Query().Get("f"), id)
 	if err != nil {
 		http.Error(wr, err.Error(), 500)
 		return
@@ -252,7 +293,7 @@ func (w *W) inboxFail(wr http.ResponseWriter, r *http.Request, u *core.User, id 
 	if rf, ok := err.(contract.Refusal); ok {
 		code, text = rf.Code, rf.Text
 	}
-	vm, derr := w.inboxData(r, "", id)
+	vm, derr := w.inboxData(r, u, "", id)
 	it, ierr := w.inboxItemData(r, u, id)
 	if derr != nil || ierr != nil {
 		http.Error(wr, text, code)

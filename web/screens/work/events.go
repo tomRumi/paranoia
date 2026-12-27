@@ -174,16 +174,7 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 			return w.render("card_waits", cp), nil
 		})
 	case q.Get("inbox") != "":
-		step = changes(wr, func() (fp string, err error) {
-			err = w.DB.QueryRow(ctx, `SELECT md5(coalesce(string_agg(id||status||unread::text, ',' ORDER BY id),'')) FROM ao.inbox_items WHERE kind<>'notice'`).Scan(&fp)
-			return fp, err
-		}, func() (template.HTML, error) {
-			vm, err := w.inboxData(r, q.Get("f"), "")
-			if err != nil {
-				return "", err
-			}
-			return w.render("inbox_rows", vm), nil
-		})
+		step = w.inboxChanges(wr, r, u)
 	default:
 		http.Error(wr, "unknown channel", 400)
 		return
@@ -204,4 +195,24 @@ func (w *W) events(wr http.ResponseWriter, r *http.Request, u *core.User) {
 			}
 		}
 	}
+}
+
+// inboxChanges is the ?inbox=1 step: the rows again when an item, or a call that waits for this user's Do it, came, went or was read.
+func (w *W) inboxChanges(wr http.ResponseWriter, r *http.Request, u *core.User) func() bool {
+	f := r.URL.Query().Get("f")
+	return changes(wr, func() (fp string, err error) {
+		var who int64 // 0: a user who may not decide has no waiting calls
+		if u.CanDecide() {
+			who = u.ID
+		}
+		err = w.DB.QueryRow(r.Context(), `SELECT md5(coalesce(string_agg(id||status||unread::text, ',' ORDER BY id),'')
+			||'|'||(SELECT coalesce(string_agg(p.id::text, ',' ORDER BY p.id),'') FROM `+core.WaitingCallSQL+` AND $1<>0)) FROM ao.inbox_items WHERE kind<>'notice'`, who).Scan(&fp)
+		return fp, err
+	}, func() (template.HTML, error) {
+		vm, err := w.inboxData(r, u, f, "")
+		if err != nil {
+			return "", err
+		}
+		return w.render("inbox_rows", vm), nil
+	})
 }

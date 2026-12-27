@@ -15,7 +15,17 @@ run_limit() { [ "$1" = 12 ] && limit_json "$2" "$(rejected_event)"; return 0; }
 model_unknown() {
   jq -es '[.[]|select(.type=="assistant" and .parent_tool_use_id==null)]|last|.error=="model_not_found"' "$RAW" >/dev/null 2>&1
 }
-# the run's result.json. answered_model is the model the last answer of the main conversation names; the CLI's own "<synthetic>" messages name none.
-report_json() { # stop-reason summary model session-note turns
-  jq -s --arg stop "$1" --arg sum "$2" --arg model "$3" --arg note "$4" --argjson turns "$5" '. as $all | ([$all[]|select(.type=="assistant" and .parent_tool_use_id==null)|.message.model|select(. != null and . != "<synthetic>")]|last) as $answered | [.[]|select(.type=="result")]|last|{session_note:$note, session:.session_id, model:$model, turns:$turns, tool_calls:([$all[]|select(.type=="assistant")|.message.content[]?|select(.type=="tool_use")]|length), cost_usd:.total_cost_usd, input_tokens:((.usage.input_tokens // 0)+(.usage.cache_creation_input_tokens // 0)+(.usage.cache_read_input_tokens // 0)), output_tokens:(.usage.output_tokens // 0), cache_tokens:(.usage.cache_read_input_tokens // 0), stop_reason:$stop, exit:0, summary:$sum} + (if $answered then {answered_model:$answered} else {} end)' "$RAW"
+# PAR-58: what one run used. The CLI's `modelUsage` covers every model and subagent of the SESSION, so the run's share is the last result's minus what the session had before the run:
+# the last `cost-state` line the CLI wrote in its session file (it goes on from that line when it resumes).
+TOKENS='def tokens: if type=="object" and all(.[]; [.inputTokens,.outputTokens,.cacheReadInputTokens,.cacheCreationInputTokens]|all(type=="number")) then {in:([.[]|.inputTokens+.cacheReadInputTokens+.cacheCreationInputTokens]|add // 0), out:([.[]|.outputTokens]|add // 0), cache:([.[]|.cacheReadInputTokens]|add // 0)} else null end;'
+# cost_base SESSIONFILE : the session's totals before the run; zeros when the CLI saved none, null when the last saved line cannot be read
+cost_base() {
+  local line=; [ -f "$1" ] && line="$(grep '^{"type":"cost-state"' "$1" | tail -n 1)"
+  [ -n "$line" ] || { echo '{"in":0,"out":0,"cache":0}'; return; }
+  jq -c "$TOKENS"' .modelUsage|tokens' <<<"$line" 2>/dev/null || echo null
+}
+# the run's result.json. A run without a result event, or whose share cannot be told, has no counts at all: unknown, never zero. answered_model is the model the last answer of the main conversation names; the CLI's own "<synthetic>" messages name none.
+report_json() { # stop-reason summary model session-note turns base
+  jq -s --argjson base "${6:-null}" --arg stop "$1" --arg sum "$2" --arg model "$3" --arg note "$4" --argjson turns "$5" "$TOKENS"' . as $all | ([$all[]|select(.type=="assistant" and .parent_tool_use_id==null)|.message.model|select(. != null and . != "<synthetic>")]|last) as $answered | [.[]|select(.type=="result")]|last|{session_note:$note, session:.session_id, model:$model, turns:$turns, tool_calls:([$all[]|select(.type=="assistant")|.message.content[]?|select(.type=="tool_use")]|length), cost_usd:.total_cost_usd, stop_reason:$stop, exit:0, summary:$sum} + (if $answered then {answered_model:$answered} else {} end)
+    + ((.modelUsage|tokens) as $t | if $t == null or $base == null then {} else {input_tokens:($t.in-$base.in), output_tokens:($t.out-$base.out), cache_tokens:($t.cache-$base.cache)} | if any(.[]; . < 0) then {} else . + {model_calls:([$all[]|select(.type=="assistant" and .message.model != "<synthetic>")|.message.id|select(. != null)]|unique|length)} end end)' "$RAW"
 }

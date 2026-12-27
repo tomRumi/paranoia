@@ -39,11 +39,17 @@ type Loop struct {
 	Q      dom.Queue
 	F      Firer
 	Alerts ops.Alerts // nil: no alerts
-	Now    func() time.Time
-	Cap    int
+	// Duty runs a schedule the app carries out itself (Claimed.Duty), in place of a turn with its prompt; nil: such a schedule fails.
+	Duty func(ctx context.Context, c dom.Claimed) dom.Result
+	// Facts is what goes under the prompt of the weekly review (pkg/review Message); nil or failing: the review does not run.
+	Facts func(ctx context.Context, c dom.Claimed) (string, error)
+	Now   func() time.Time
+	Cap   int
 	// Unattended is the owner's rule for a run nobody watches (pkg/deputy Checks.Unattended: the switch allow_unattended_oauth, or a provider that is not an OAuth subscription). A scheduled
 	// run is unattended, so it fires only when this says yes; no rule wired is no.
 	Unattended func(context.Context) (bool, error)
+	// Paused is the owner's Pause switch: while it is on nothing is claimed, so a due task stays due and no failure is counted.
+	Paused func(context.Context) bool
 
 	busy atomic.Int64
 	wg   sync.WaitGroup
@@ -60,7 +66,7 @@ func (l *Loop) cap() int {
 // claimed: it stays due and the next tick takes it.
 func (l *Loop) Tick(ctx context.Context) (int, error) {
 	free := l.cap() - int(l.busy.Load())
-	if free < 1 {
+	if free < 1 || l.Paused != nil && l.Paused(ctx) {
 		return 0, nil
 	}
 	now := time.Now()
@@ -106,17 +112,15 @@ func (l *Loop) fire(ctx context.Context, c dom.Claimed) {
 	if c.Cannot == "" {
 		res.Note = l.refusal(ctx)
 	}
-	if c.Cannot == "" && res.Note == "" {
-		key := fmt.Sprintf("schedule:%d:%d", c.ID, c.Due.Unix())
-		r, err := l.F.Fire(ctx, c.ChatID, c.By, key, c.Prompt)
-		switch {
-		case errors.Is(err, chat.ErrFired):
-			res = dom.Result{Status: dom.Interrupted, Note: "this moment was started before; it is not started again"}
-		case err != nil:
-			res = dom.Result{Status: dom.Failed, Note: "could not start: " + err.Error()}
-		default:
-			res = dom.Result{Status: r.Status, Note: clip(richtext.Line(r.Note)), RunID: r.RunID}
-		}
+	switch {
+	case c.Cannot != "" || res.Note != "":
+	case c.Duty == dom.DutyMemory && l.Duty == nil:
+		res.Note = "not run: this app does not carry out this task"
+	case c.Duty == dom.DutyMemory:
+		res = l.Duty(ctx, c)
+		res.Note = clip(richtext.Line(res.Note))
+	default:
+		res = l.turn(ctx, c)
 	}
 	bg := context.WithoutCancel(ctx)
 	f, err := l.Q.Finish(bg, c.ID, res)
@@ -125,6 +129,30 @@ func (l *Loop) fire(ctx context.Context, c dom.Claimed) {
 		return
 	}
 	l.alert(bg, c.ID, f, res)
+}
+
+// turn fires the task as a turn of the deputy-owner in its chat.
+func (l *Loop) turn(ctx context.Context, c dom.Claimed) dom.Result {
+	text := c.Prompt
+	if c.Duty == dom.DutyReview {
+		if l.Facts == nil {
+			return dom.Result{Status: dom.Failed, Note: "not run: this app cannot measure the runs for the review"}
+		}
+		facts, err := l.Facts(ctx, c)
+		if err != nil {
+			return dom.Result{Status: dom.Failed, Note: "not run: what the runs show could not be read: " + err.Error()}
+		}
+		text += "\n\n" + facts
+	}
+	key := fmt.Sprintf("schedule:%d:%d", c.ID, c.Due.Unix())
+	r, err := l.F.Fire(ctx, c.ChatID, c.By, key, text)
+	switch {
+	case errors.Is(err, chat.ErrFired):
+		return dom.Result{Status: dom.Interrupted, Note: "this moment was started before; it is not started again"}
+	case err != nil:
+		return dom.Result{Status: dom.Failed, Note: "could not start: " + err.Error()}
+	}
+	return dom.Result{Status: r.Status, Note: clip(richtext.Line(r.Note)), RunID: r.RunID}
 }
 
 // refusal is why an unattended run may not start now, in words for the schedule's line; "" when it may. A rule that cannot be read refuses (fail closed, as a check does).

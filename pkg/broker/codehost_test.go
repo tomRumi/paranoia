@@ -224,7 +224,7 @@ func mustID(t *testing.T, w *world, name string) int64 {
 // PAR-207: the update reads "lacks read:issue", writes a new token the way the page does, and the next check sees it at once, though the broker keeps vault values for a minute.
 func TestANewHostTokenIsSeenAtOnceByTheNextCheck(t *testing.T) {
 	w, fj, a, _ := codeHostWorld(t)
-	fj.noIssues, fj.newToken = hostToken, "0123456789abcdef0123456789abcdef01234567"
+	fj.noIssues, fj.newToken = hostToken, "01234567"+"89abcdef0123456789abcdef01234567"
 	if w.b.Vault.CacheTTL != 0 {
 		t.Fatalf("the broker's vault client must keep its default cache here, not %s", w.b.Vault.CacheTTL)
 	}

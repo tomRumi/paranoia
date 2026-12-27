@@ -10,6 +10,7 @@ type Outcome struct {
 	Added, Left    []string
 	Rows, LeftRows int
 	ForSeed        []string // references to servers that are not in the files (the install's), left out
+	ListDiffers    []string // SSH servers that stay as they are although the file's list of allowed commands differs
 	Retired        []Newer  // workflows written as the files hold them although they break a rule newer than them (graph.SplitRetired)
 }
 
@@ -25,6 +26,9 @@ func (o Outcome) String() string {
 	out := fmt.Sprintf("added %d rows, left %d that exist", o.Rows, o.LeftRows)
 	if len(o.ForSeed) > 0 {
 		out += "; left out, as the files do not hold the server (an install's, which `ao seed` or `ao memory seed` makes on this box): " + strings.Join(o.ForSeed, ", ")
+	}
+	if len(o.ListDiffers) > 0 {
+		out += "; the list of allowed commands differs and was not changed (change it on the server's page): " + strings.Join(o.ListDiffers, ", ")
 	}
 	if len(o.Retired) > 0 {
 		out += "; written as the files hold them, although saving them now would be refused: " + o.Newer()

@@ -53,3 +53,47 @@ func TestACommandNeverWaitsForAnotherCardsRowWhileItHoldsItsOwn(t *testing.T) {
 		t.Fatalf("the slot was freed and the card that waited for it must have been woken now: %s", v)
 	}
 }
+
+// A command reads the card under its row lock: one that comes while another transaction changes the card waits, and is judged by what the card is after that commit, never by what it was.
+func TestACommandNeverActsOnWhatTheCardWasBeforeTheLock(t *testing.T) {
+	w := NewWorld(t, Options{})
+	card := w.NewCard("re-run by two at once")
+	w.WalkTo(card, "n3", "running")
+	if _, err := w.Cmd(w.AsOwner(), contract.Command{Kind: "cancel", Card: card, Round: -1}); err != nil {
+		t.Fatal(err)
+	}
+	w.Drain()
+	if v := w.View(card); v.State != "blocked" {
+		t.Fatalf("the cancelled card: %s", v)
+	}
+	first, err := w.Pool.Begin(w.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback(w.Ctx)
+	if _, err := first.Exec(w.Ctx, `UPDATE ao.cards SET state='ready' WHERE id=$1`, card); err != nil { // the other re-run, not committed yet
+		t.Fatal(err)
+	}
+	type answer struct {
+		res contract.Result
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		res, err := engine.Apply(w.Ctx, w.Eng, w.Pool, contract.Command{ID: "second-rerun", Kind: "rerun", Card: card, By: contract.ActorID(w.Owner), Role: "owner", Decider: true, Round: -1})
+		done <- answer{res, err}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for w.Int(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the second re-run does not wait for the card's row")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := first.Commit(w.Ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a := <-done; a.res.Applied || a.err == nil {
+		t.Fatalf("the second re-run was applied to a card that was not blocked any more: %+v", a.res)
+	}
+}

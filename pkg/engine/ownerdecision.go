@@ -92,7 +92,7 @@ func UndecidedGate(g *graph.Graph, n *graph.Node, title, owner string) decision.
 
 // engineParts are the parts of the engine's own answer words (askOwner keeps the words themselves in the options column).
 var engineParts = map[string]decision.Option{
-	"continue":      {Consequence: "The count of rounds starts again and the work goes back as it was about to.", Pros: "The card can still finish.", Cons: "It may go round again without getting better.", CostRisk: "More agent runs.", Undo: "Yes: {owner} can stop it later."},
+	"continue":      {Consequence: "The count that ran out (review rounds, or conflicts with the base branch) starts again, the other one stays, and the work goes back as it was about to.", Pros: "The card can still finish.", Cons: "It may go round again without getting better.", CostRisk: "More agent runs.", Undo: "Yes: {owner} can stop it later."},
 	"stop":          {Consequence: "The card stays in Blocked until someone moves it.", Pros: "Nothing more is spent on it.", Cons: "The work is not finished.", CostRisk: "No cost.", Undo: "Yes: {owner} can move the card again."},
 	"restore":       {Consequence: "The target is put back to the point taken before the publish.", Pros: "What was there before works again.", Cons: "The change is gone from the target, and so is anything written there since.", CostRisk: "Data written since the publish is lost.", Undo: "The change has to be published again."},
 	"keep":          {Consequence: "The change stays on the target as it is.", Pros: "Nothing is lost.", Cons: "What was found wrong stays live.", CostRisk: "The target may stay broken until it is fixed.", Undo: "The restore point stays."},

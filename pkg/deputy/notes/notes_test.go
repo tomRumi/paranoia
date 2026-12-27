@@ -8,10 +8,12 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/chat"
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/deputy/notes"
 	"agent_orchestrator/pkg/deputy/tools"
 	"agent_orchestrator/pkg/memory"
@@ -184,7 +186,7 @@ func TestClefComesFirst(t *testing.T) {
 		case strings.Contains(s, "bad"):
 			return screen.Answer{Outcome: screen.Flagged, Score: 0.9}
 		case strings.Contains(s, "noscore"):
-			return screen.Answer{Outcome: screen.Unscreened, Reason: "no provider"}
+			return screen.Answer{Outcome: screen.Unscreened, Reason: "the text is too large", Unscorable: true}
 		case strings.Contains(s, "offline"):
 			return screen.Answer{Outcome: screen.Off}
 		}
@@ -201,7 +203,7 @@ func TestClefComesFirst(t *testing.T) {
 	if got := strings.Join(r.sent, ","); strings.Contains(got, "bad") || strings.Contains(got, "noscore") {
 		t.Errorf("sent %s", got)
 	}
-	for _, want := range []string{"clef marked it suspect", "clef could not screen it (no provider); see Settings, Deputy-owner"} {
+	for _, want := range []string{"clef marked it suspect", "clef could not screen it (the text is too large); see Settings, Deputy-owner"} {
 		if !strings.Contains(r.thread(), want) {
 			t.Errorf("thread lacks %q:\n%s", want, r.thread())
 		}
@@ -315,7 +317,7 @@ func TestNothingIsLostOrSentTwiceAcrossARestart(t *testing.T) {
 
 func TestAWriteWithAnUnknownOutcomeIsNamedSo(t *testing.T) {
 	r := newRig(t)
-	r.sendErr = errors.New("the connection was lost: the outcome is UNKNOWN")
+	r.sendErr = contract.Unknown("the connection was lost: the outcome is UNKNOWN")
 	r.note("learn", `{"text":"x"}`)
 	r.pass(3)
 	if len(r.sent) != 1 || !strings.Contains(r.thread(), "may or may not have arrived") {
@@ -431,5 +433,128 @@ func TestADecidingRunThatCannotStartIsNoTryAndTheThreadSaysWhy(t *testing.T) {
 	r.pass(1)
 	if got := r.str(`SELECT status FROM ao.proposals WHERE id=$1`, id); got != "done" {
 		t.Errorf("once it starts: %q", got)
+	}
+}
+
+// A server's answer the database would refuse (a zero byte) is cleaned, so the note does not stay "sending".
+func TestANoteWithAZeroByteInTheAnswerIsSettled(t *testing.T) {
+	r := newRig(t)
+	r.sendErr = errors.New("no: a\x00b")
+	r.note("learn", `{"text":"x"}`)
+	r.pass(3)
+	if got := r.str(`SELECT status||' '||result FROM ao.proposals WHERE kind='note'`); got != "failed not written: no: ab" {
+		t.Errorf("%q", got)
+	}
+}
+
+// failingStarts stands for a machine on which no decision run can start: each attempt leaves a run row that failed before the model ran. The loop reads the returned clock.
+func (r *rig) failingStarts() (now *time.Time, at *[]int) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now, at = new(time.Time), new([]int)
+	*now = start
+	r.loop.Pause, r.loop.Now = 5*time.Minute, func() time.Time { return *now }
+	r.loop.Fire = func(ctx context.Context, chat, by int64, key, text string) error {
+		*at = append(*at, int(now.Sub(start)/time.Minute))
+		run, err := newRun(r.pool, chat, key, "running")
+		if err != nil {
+			return err
+		}
+		r.exec(`UPDATE ao.runs SET status='failed', reason=$2, ended_at=now() WHERE id=$1`, run, fmt.Sprintf("the run could not start: podman run: exit status 125: ao-run-chat-%d", chat))
+		return nil
+	}
+	return now, at
+}
+
+// attemptAfter expects the next attempt exactly d after the last one: a pass one second before it makes none.
+func (r *rig) attemptAfter(now *time.Time, at *[]int, d time.Duration) {
+	r.t.Helper()
+	n := len(*at)
+	*now = now.Add(d - time.Second)
+	r.pass(1)
+	if len(*at) != n {
+		r.t.Fatalf("an attempt less than %v after the last, at minutes %v", d, *at)
+	}
+	*now = now.Add(time.Second)
+	r.pass(1)
+	if len(*at) != n+1 {
+		r.t.Fatalf("no attempt %v after the last, at minutes %v", d, *at)
+	}
+}
+
+// PAR-246 A1, A2, A4, A5. Two notes in one batch: the pause doubles once for the batch, not once for each note.
+func TestThePauseGrowsWhileNoDecisionRunCanStart(t *testing.T) {
+	r := newRig(t)
+	now, at := r.failingStarts()
+	r.note("learn", `{"text":"keep me"}`)
+	r.note("learn", `{"text":"keep me too"}`)
+	r.pass(1)
+	day := now.Add(24 * time.Hour)
+	for _, m := range []int{5, 10, 20, 40, 60, 60} {
+		r.attemptAfter(now, at, time.Duration(m)*time.Minute)
+	}
+	for now.Add(time.Hour).Before(day) {
+		r.attemptAfter(now, at, time.Hour)
+	}
+	if got := fmt.Sprint((*at)[:7]); got != "[0 5 15 35 75 135 195]" || len(*at) != 27 {
+		t.Errorf("%d attempts at minutes %v", len(*at), *at)
+	}
+	rows := r.str(`SELECT (SELECT count(*) FROM ao.runs WHERE status='failed')||' '||(SELECT count(*) FROM ao.chats WHERE decides_notes)`)
+	if rows != "27 27" {
+		t.Errorf("failed runs and sessions: %s", rows)
+	}
+	notesNow := func() string {
+		return r.str(`SELECT string_agg(status||' '||decide_tries, ', ' ORDER BY id) FROM ao.proposals`)
+	}
+	if got := notesNow(); got != "queued 0, queued 0" {
+		t.Errorf("after a day: %s", got)
+	}
+	if got := r.thread(); strings.Count(got, "did not start") != 1 || strings.Contains(got, "\n") {
+		t.Errorf("thread:\n%s", got)
+	}
+	r.loop.Fire = r.fire
+	*now = now.Add(time.Hour)
+	r.pass(1)
+	if got := notesNow(); got != "done 0, done 0" {
+		t.Errorf("once a run can start: %s", got)
+	}
+}
+
+// PAR-246 A3.
+func TestARunWhoseModelRanSetsThePauseBack(t *testing.T) {
+	for name, exit := range map[string]int{"undecided": 0, "the model's limit": 12} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			now, at := r.failingStarts()
+			failing := r.loop.Fire
+			r.verdict, r.exit = func(string) (bool, bool) { return false, false }, exit
+			r.note("learn", `{"text":"x"}`)
+			r.pass(1)
+			r.attemptAfter(now, at, 5*time.Minute)
+			r.attemptAfter(now, at, 10*time.Minute)
+			r.loop.Fire = func(ctx context.Context, chat, by int64, key, text string) error {
+				*at = append(*at, -1)
+				return r.fire(ctx, chat, by, key, text)
+			}
+			r.attemptAfter(now, at, 20*time.Minute)
+			r.loop.Fire = failing
+			r.attemptAfter(now, at, 5*time.Minute)
+			r.attemptAfter(now, at, 5*time.Minute)
+			r.attemptAfter(now, at, 10*time.Minute)
+		})
+	}
+}
+
+func TestNoDecisionRunStartsWhilePaused(t *testing.T) {
+	r := newRig(t)
+	r.exec(`INSERT INTO ao.settings(key, value) VALUES ('paused','true') ON CONFLICT (key) DO UPDATE SET value='true'`)
+	r.note("learn", `{"text":"x"}`)
+	r.pass(3)
+	if len(r.asked) != 0 || !strings.Contains(r.thread(), "paused") {
+		t.Fatalf("%d runs, thread %s", len(r.asked), r.thread())
+	}
+	r.exec(`UPDATE ao.settings SET value='false' WHERE key='paused'`)
+	r.pass(1)
+	if len(r.sent) != 1 {
+		t.Errorf("sent %q", r.sent)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,4 +61,29 @@ func TestClaudeAndPiBuildTheirPromptWithWakePrompt(t *testing.T) {
 func jsonString(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 	return `"` + r.Replace(s) + `"`
+}
+
+// PAR-232: a memory merge message is longer than one argument of a program can be. The harness then gives it on stdin, whole, and removes its file; a short one stays an argument.
+func TestALongPromptReachesTheAgentProgramOnStdin(t *testing.T) {
+	common, _ := filepath.Abs("../../harness/lib/common.sh")
+	for _, c := range []struct {
+		n     int
+		stdin bool
+	}{{100, false}, {200_000, true}} {
+		dir := t.TempDir()
+		script := `. "$1"; export ASK_DIR="$2"; prompt="$(head -c "$3" /dev/zero | tr '\0' x)"
+ask_with "$prompt"; [ "${#ASK[@]}" = 0 ] && echo stdin || echo argument
+sh -c 'cat | wc -c; for a in "$@"; do echo ${#a}; done' sh ${ASK[@]+"${ASK[@]}"} < "${STDIN:-/dev/null}"`
+		out, err := exec.Command("bash", "-c", script, "bash", common, dir, fmt.Sprint(c.n)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%d bytes: %v: %s", c.n, err, out)
+		}
+		want := fmt.Sprintf("argument 0 %d", c.n)
+		if c.stdin {
+			want = fmt.Sprintf("stdin %d", c.n)
+		}
+		if got := strings.Join(strings.Fields(string(out)), " "); got != want {
+			t.Errorf("%d bytes: %q, want %q", c.n, got, want)
+		}
+	}
 }

@@ -1,0 +1,13 @@
+# The door to the memory service's own curation (ops/memory/ao-hms-curate, ops/memory/install.sh): the broker's user alone may connect.
+[Unit]
+Description=Paranoia: the memory service's curation, for the broker
+
+[Socket]
+ListenStream=/run/@U_HMS@-curate.sock
+SocketUser=@BRK_U@
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

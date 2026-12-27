@@ -2,23 +2,43 @@ package actions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"agent_orchestrator/pkg/contract"
 )
 
+type deployInput struct{ Release, Commit string }
+
 // updateActions are the owner's Update Paranoia button and the project Image page's Build. The deploy keeps its own backup, health check and restore (the box does them, not the app), and a
 // merge to a fence path stays the owner's: there is no merge here. The system project's image and the environment templates are the policy's exclusions, as for environments.
 func updateActions(s Services) []Action {
 	const c = "updates"
-	return []Action{
-		act(c+"_request_deploy", c, "deploy.Request", "Press Settings, Update Paranoia: ask the box to deploy the protected main. The box proves the release, takes a backup, deploys, checks health and restores by itself when the check fails; it is queued while any agent run is live (this run counts) and starts by itself when none is. Nothing is merged by this. The outcome is updates_deploy_status.", `{"type":"object","properties":{}}`,
-			func(struct{}) (Target, runFn) {
-				return Target{Kind: KindDeploy, Name: "update"}, func(ctx context.Context, by contract.ActorID) (Done, error) {
-					err := s.Deploy.Request(ctx, int64(by), DeputyAgent)
-					return Done{Summary: "asked the box to deploy the protected main; it is queued until no agent run is live (this run counts) and then starts by itself", Path: "/settings/deploy"}, err
+	deploy := act(c+"_request_deploy", c, "deploy.Request", "Press Settings, Update Paranoia: ask the box to update Paranoia. On an install from Forgejo it deploys the protected main and takes no input. On an install from GitHub it installs one release, and release and commit are both required, as updates_deploy_status gives them. The box takes a backup, deploys, checks health and restores by itself when the check fails; it is queued while any agent run is live (this run counts) and starts by itself when none is. Nothing is merged by this. The outcome is updates_deploy_status.", `{"type":"object","properties":{"release":{"type":"string"},"commit":{"type":"string"}}}`,
+		func(in deployInput) (Target, runFn) {
+			return Target{Kind: KindDeploy, Name: "update"}, func(ctx context.Context, by contract.ActorID) (Done, error) {
+				what := "deploy the protected main"
+				if in.Release != "" {
+					what = "install release " + in.Release
 				}
-			}),
+				err := s.Deploy.Request(ctx, int64(by), DeputyAgent, in.Release, in.Commit)
+				return Done{Summary: "asked the box to " + what + "; it is queued until no agent run is live (this run counts) and then starts by itself", Path: "/settings/deploy"}, err
+			}
+		})
+	// what the owner who confirms the call is told: the release it installs and from where
+	deploy.Changes = func(_ context.Context, raw json.RawMessage) ([]string, error) {
+		var in deployInput
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
+		repo := s.Deploy.Source()
+		if repo == "" {
+			return nil, nil
+		}
+		return []string{fmt.Sprintf("Installs release %s (commit %.7s) from github.com/%s, whose code gets full rights on this server.", in.Release, in.Commit, repo)}, nil
+	}
+	return []Action{
+		deploy,
 		read(c+"_deploy_status", c, "deploy.StatusWords", "Read the last update's outcome (deployed, nothing, waiting, running, failed or stuck) and whether a request is still waiting for the box.", `{"type":"object","properties":{}}`,
 			func(struct{}) (Target, runFn) {
 				return Target{Kind: KindDeploy, Name: "update"}, func(ctx context.Context, _ contract.ActorID) (Done, error) {

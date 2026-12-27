@@ -94,7 +94,8 @@ func (m *M) cmdDecide(c *mc, option string) {
 		return
 	}
 	node := c.decisionNode
-	c.rounds[node] = 0
+	c.rounds["@past"] += c.rounds[node]
+	delete(c.rounds, node)
 	c.state, c.tag, c.blockedIn = "ready", "", ""
 	n, _ := m.g.N(node)
 	if n.Type == "gate" {

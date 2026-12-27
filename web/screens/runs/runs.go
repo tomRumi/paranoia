@@ -61,8 +61,10 @@ func Register(d Deps) *R {
 	m, a := d.Core.Mux, d.Core.Auth
 	d.Core.Live("runs", "/runs")
 	m.HandleFunc("GET /runs", a(true, r.list))
+	m.HandleFunc("GET /runs/report", a(true, r.report))
 	m.HandleFunc("GET /runs/{id}", a(true, r.page))
 	m.HandleFunc("GET /runs/{id}/log/stream", a(false, r.stream))
+	m.HandleFunc("GET /runs/{id}/waiting", a(false, r.waiting))
 	m.HandleFunc("GET /runs/{id}/transcript", a(false, r.transcript))
 	return r
 }
@@ -185,6 +187,7 @@ type runPage struct {
 	Grant                                                         []string
 	Sources                                                       []sourceRow   // what the agent had in its context, in load order (context.go)
 	Sections                                                      template.HTML // other screens' sections (core.SlotRun)
+	Waiting                                                       waitView      // waiting.go
 }
 
 type kv struct{ K, V string }
@@ -222,6 +225,7 @@ func (r *R) page(w http.ResponseWriter, q *http.Request, u *core.User) {
 		r.loadLines(q, x, 0)
 		x.HasTranscript = hasTranscript(filepath.Join(r.RunDir, container, "outbox"))
 	}
+	x.Waiting = r.waitOf(ctx, id, x.Live)
 	x.Sections = r.Core.Sections(ctx, core.SlotRun, u, strconv.FormatInt(id, 10))
 	body := r.render("run_page", x)
 	r.Core.Render(w, q, u, 200, core.Page{Title: fmt.Sprintf("R-%d", id), Crumbs: []core.Crumb{{Label: "Runs", Href: "/runs"}, {Label: fmt.Sprintf("R-%d", id)}}, Body: body})

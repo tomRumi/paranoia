@@ -251,3 +251,39 @@ func TestAClaimWithoutTheDeputyOwnerSaysSo(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+// The row of a duty is made once ever, a claim names the duty, an edit keeps its text, and a removed one is not made again.
+func TestADutyIsStoredOnceAndKeepsItsText(t *testing.T) {
+	s := scheduleSite(t)
+	add := func() {
+		t.Helper()
+		if err := s.q.AddDuty(s.ctx, dom.DutyMemory, "Memory curation", "What it does.", "daily at 04:17", time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add()
+	add()
+	l, err := s.svc.List(s.ctx)
+	if err != nil || len(l) != 1 || l[0].Duty != dom.DutyMemory || !l[0].Enabled || l[0].Spec != "daily at 04:17" {
+		t.Fatalf("%+v %v", l, err)
+	}
+	by := contract.ActorID(s.owner)
+	if err := s.svc.Update(s.ctx, by, l[0].ID, dom.Input{Name: "Curation", Prompt: "Do something else.", Spec: "daily at 05:00", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.due(t, l[0].ID, time.Hour)
+	got, err := s.q.Claim(s.ctx, time.Now().UTC(), 10)
+	if err != nil || len(got) != 1 || got[0].Duty != dom.DutyMemory || got[0].Prompt != "What it does." {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := s.q.Finish(s.ctx, l[0].ID, dom.Result{Status: dom.OK}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.svc.Remove(s.ctx, by, l[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	add()
+	if l, _ := s.svc.List(s.ctx); len(l) != 0 {
+		t.Errorf("a removed duty came back: %+v", l)
+	}
+}

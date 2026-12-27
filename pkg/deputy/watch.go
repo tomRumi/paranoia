@@ -88,7 +88,8 @@ func (c *Checks) Queue(ctx context.Context, key string, by int64) (bool, error) 
 }
 
 // Tick is one pass of the watcher: when unattended checks are allowed it queues the cards done since the checks were installed; then it starts queued checks, oldest first, while
-// fewer than Cap are in flight (a check the system queued only while unattended checks are allowed; one the owner asked for always). It returns how many runs it started.
+// fewer than Cap are in flight (a check the system queued only while unattended checks are allowed; one the owner asked for always). While the factory is paused it starts none.
+// It returns how many runs it started.
 func (c *Checks) Tick(ctx context.Context) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -112,6 +113,9 @@ func (c *Checks) Tick(ctx context.Context) (int, error) {
 				log.Printf("deputy: queue %s: %v", k, err)
 			}
 		}
+	}
+	if store.Paused(ctx, c.DB) {
+		return 0, nil
 	}
 	limit := c.Cap
 	if limit <= 0 {

@@ -141,12 +141,22 @@ func slotServer(ctx context.Context, r integrations.Repos, project, name string,
 // the server's scope (a tool credential, global or of the server's own project; one it holds already only to the project rule), and no project but the server's own using it
 // when it is one project's. The write and its history row are one unit of work.
 func (s *ToolServers) Save(ctx context.Context, by int64, ts integrations.ToolServer, isNew bool) error {
+	return s.save(ctx, by, ts, isNew, false)
+}
+
+// SaveWithCommands is Save where ts.Commands is the choice of allowed commands (none = any command). It is the owner's alone: the SSH server's page, and the copy of a listed server
+// when its sign-in is kept for a project. The deputy-owner's tools hold ToolServersAPI, which does not have it.
+func (s *ToolServers) SaveWithCommands(ctx context.Context, by int64, ts integrations.ToolServer, isNew bool) error {
+	return s.save(ctx, by, ts, isNew, true)
+}
+
+func (s *ToolServers) save(ctx context.Context, by int64, ts integrations.ToolServer, isNew, setCommands bool) error {
 	ts, err := s.prepare(ctx, ts)
 	if err != nil {
 		return err
 	}
 	return s.UoW.Do(ctx, func(ctx context.Context, r integrations.Repos) error {
-		_, err := s.write(ctx, r, by, ts, isNew)
+		_, err := s.write(ctx, r, by, ts, isNew, setCommands)
 		return err
 	})
 }
@@ -174,7 +184,7 @@ func (s *ToolServers) prepare(ctx context.Context, ts integrations.ToolServer) (
 
 // write is Save's unit of work: the server's rules that need the rows, the row, and the history row, in the caller's unit. It returns the server's id. A target's Add and Save write the
 // server and the target in one unit through it.
-func (s *ToolServers) write(ctx context.Context, r integrations.Repos, by int64, ts integrations.ToolServer, isNew bool) (int64, error) {
+func (s *ToolServers) write(ctx context.Context, r integrations.Repos, by int64, ts integrations.ToolServer, isNew, setCommands bool) (int64, error) {
 	have, err := r.ToolServers().Get(ctx, ts.Name)
 	exists := err == nil
 	if err != nil && Code(err) != 404 {
@@ -198,6 +208,16 @@ func (s *ToolServers) write(ctx context.Context, r integrations.Repos, by int64,
 		}
 		ts.Auth = have.Auth
 	}
+	if !setCommands { // the list is changed on the server's page alone (SaveWithCommands); a caller may hand back the one it read
+		if ts.Commands != nil && !slices.Equal(ts.Commands, have.Commands) {
+			return 0, contract.Refuse(403, "Only the owner changes a list of allowed commands, on the server's page (%s).", ToolServerHref(ts.Name))
+		}
+		if ts.Builtin() {
+			ts.Commands = have.Commands
+		} else {
+			ts.Commands = nil
+		}
+	}
 	if err := s.holdCredentials(ctx, r, ts, have, exists); err != nil {
 		return 0, err
 	}
@@ -208,7 +228,7 @@ func (s *ToolServers) write(ctx context.Context, r integrations.Repos, by int64,
 			}
 		}
 	}
-	id, _, err := r.ToolServers().Save(ctx, integrations.ToolServerSave{Server: ts, By: by, Person: true})
+	id, _, err := r.ToolServers().Save(ctx, integrations.ToolServerSave{Server: ts, By: by, Person: true, SetCommands: setCommands})
 	if err != nil {
 		return 0, err
 	}
@@ -217,11 +237,11 @@ func (s *ToolServers) write(ctx context.Context, r integrations.Repos, by int64,
 		action, verb = "toolserver.added", "added"
 	}
 	after, _ := json.Marshal(map[string]any{"name": ts.Name, "transport": ts.Transport, "address": ts.Address(), "scope": ts.ScopeWords(), "sign_in": ts.SignInWords(), "tools": ts.Tools,
-		"all_runs": ts.AllRuns, "keeps": ts.Keeps, "note": ts.Note})
+		"all_runs": ts.AllRuns, "keeps": ts.Keeps, "note": ts.Note, "commands": commandWords(ts)})
 	var before json.RawMessage
 	if exists {
 		before, _ = json.Marshal(map[string]any{"name": have.Name, "transport": have.Transport, "address": have.Address(), "scope": have.ScopeWords(), "sign_in": have.SignInWords(),
-			"tools": have.Tools, "all_runs": have.AllRuns, "keeps": have.Keeps, "note": have.Note})
+			"tools": have.Tools, "all_runs": have.AllRuns, "keeps": have.Keeps, "note": have.Note, "commands": commandWords(have)})
 	}
 	return id, r.History().Record(ctx, integrations.HistoryEntry{Actor: by, Kind: "config", Action: action, ProjectID: projectID(ts.Scope), Link: ToolServerHref(ts.Name), Before: before, After: after,
 		Summary: fmt.Sprintf("tool server %s %s: %s, %s, %s, sign-in %s", ts.Name, verb, strings.ToLower(ts.KindWords()), ts.Address(), strings.ToLower(ts.ScopeWords()), ts.SignInWords())})
@@ -399,8 +419,19 @@ func (s *ToolServers) RemoveWith(ctx context.Context, by int64, name string, rep
 		if err := r.ToolServers().Drop(ctx, ts.ID); err != nil {
 			return err
 		}
-		before, _ := json.Marshal(map[string]any{"name": ts.Name, "transport": ts.Transport, "address": ts.Address(), "scope": ts.ScopeWords(), "sign_in": ts.SignInWords()})
+		before, _ := json.Marshal(map[string]any{"name": ts.Name, "transport": ts.Transport, "address": ts.Address(), "scope": ts.ScopeWords(), "sign_in": ts.SignInWords(), "commands": commandWords(ts)})
 		return r.History().Record(ctx, integrations.HistoryEntry{Actor: by, Kind: "config", Action: "toolserver.removed", ProjectID: projectID(ts.Scope), Link: "/integrations/tools", Before: before,
 			Summary: fmt.Sprintf("tool server %s removed (%s, %s; %s)", ts.Name, ts.Address(), strings.ToLower(ts.ScopeWords()), releasedWords(rem))})
 	})
+}
+
+// commandWords is the list as a history entry holds it.
+func commandWords(ts integrations.ToolServer) any {
+	switch {
+	case !ts.Builtin():
+		return nil
+	case len(ts.Commands) == 0:
+		return "any command"
+	}
+	return ts.Commands
 }

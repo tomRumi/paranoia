@@ -418,7 +418,7 @@ func TestAChatRunRecordsWhatTheHarnessReceived(t *testing.T) {
 func TestAChatRunRecordsItsTurnsAndTokens(t *testing.T) {
 	ctx := context.Background()
 	pool := site(t)
-	f := &fake{runDir: t.TempDir(), rd: &render.Renderer{Pool: pool}, answer: "ok", report: `{"turns":4,"input_tokens":201810,"output_tokens":967,"cache_tokens":"many","stop_reason":"end_turn"}`}
+	f := &fake{runDir: t.TempDir(), rd: &render.Renderer{Pool: pool}, answer: "ok", report: `{"turns":4,"input_tokens":201810,"output_tokens":967,"cache_tokens":"many","model_calls":6,"stop_reason":"end_turn"}`}
 	cs := &chat.Chats{R: &chat.Runner{DB: pool, L: f, RunDir: f.runDir, Instance: "t-chat", Poll: 10 * time.Millisecond}}
 	var owner int64
 	pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='system'`).Scan(&owner)
@@ -431,8 +431,8 @@ func TestAChatRunRecordsItsTurnsAndTokens(t *testing.T) {
 	}
 	cs.Wait()
 	var got string
-	pool.QueryRow(ctx, `SELECT turns||':'||input_tokens||':'||output_tokens||':'||cache_tokens||':'||coalesce(stop_reason,'') FROM ao.runs WHERE chat_id=$1`, id).Scan(&got)
-	if got != "4:201810:967:0:end_turn" {
+	pool.QueryRow(ctx, `SELECT turns||':'||input_tokens||':'||output_tokens||':'||cache_tokens||':'||coalesce(stop_reason,'')||':'||model_calls FROM ao.runs WHERE chat_id=$1`, id).Scan(&got)
+	if got != "4:201810:967:0:end_turn:6" {
 		t.Fatalf("what the chat run recorded: %q", got)
 	}
 }

@@ -6,10 +6,12 @@ package broker
 // A research-marked run (slice 10C: the turn has received a research answer) is held the same way for a server that carries a credential, unless the owner allowed that after research.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -19,7 +21,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/domain/config"
+	"agent_orchestrator/pkg/domain/integrations"
 	"agent_orchestrator/pkg/store"
 )
 
@@ -103,7 +108,7 @@ func (b *Broker) ownerRead(ctx context.Context, server, tool string) bool {
 
 // holdAttended stores the call as a proposal when the run's hold rule (holdRule: open egress, or a research-marked turn) holds it. held is true when the call must not go on; res is then what the agent is told.
 // The held call has its own row in tool_calls (refused, with the reason), so the run page shows it, and so has a call that could not be held.
-func (g *gateway) holdAttended(ctx context.Context, tool string, args any) (res *mcp.CallToolResult, held bool) {
+func (g *gateway) holdAttended(ctx context.Context, tool string, args json.RawMessage) (res *mcp.CallToolResult, held bool) {
 	if g.sg.Name == deputyToolsServer {
 		return nil, false
 	}
@@ -118,20 +123,18 @@ func (g *gateway) holdAttended(ctx context.Context, tool string, args any) (res 
 	if why == "" {
 		return nil, false
 	}
-	raw, _ := json.Marshal(args)
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = []byte("{}")
+	// compacted, never marshalled again: the size is the one the agent sent (Marshal turns <, > and & into six bytes each)
+	var sent bytes.Buffer
+	raw := []byte("{}")
+	if json.Compact(&sent, args) == nil && sent.String() != "null" {
+		raw = sent.Bytes()
 	}
 	note := g.sg.memoryNote(tool)
 	if note && json.Unmarshal(raw, new(map[string]any)) != nil { // whoever decides it could neither read it nor write it
 		return refuse("the call was not made: its arguments are no JSON object")
 	}
-	if no := g.keepsRefusal(raw); no != "" {
+	if no := g.holdRefusal(raw); no != "" {
 		return refuse(no)
-	}
-	stored := g.lr.redactedJSON(raw)
-	if g.sg.Keeps && string(stored) == tooLargeToStore { // what nobody can read in full is not decided on, and what is sent is what was stored
-		return refuse(fmt.Sprintf("the call was not made: it is too large to be read in full by whoever decides it, and %s keeps what it is given. Write it shorter.", g.sg.Name))
 	}
 	kind, status := "", "pending"
 	said := "proposed; waiting for the owner. Nothing was done. The owner sees it in the thread with Do it and Drop; the result will be in the thread when they decide."
@@ -140,7 +143,7 @@ func (g *gateway) holdAttended(ctx context.Context, tool string, args any) (res 
 		said = "set aside; not in memory. This run has read the open web or research, so the note waits: clef screens it, then a separate run of the deputy-owner keeps or drops it. Nobody has to click. Do not send it again; recall does not find it until it is kept."
 	}
 	tag, err := g.lr.b.Pool.Exec(ctx, `INSERT INTO ao.proposals(chat_id, run_id, source, name, tool, args, kind, status) SELECT r.chat_id, r.id, 'toolserver', $2, $3, $4::jsonb, $5, $6 FROM ao.runs r WHERE r.id=$1 AND r.chat_id IS NOT NULL`,
-		g.lr.grant.RunID, g.sg.Name, tool, string(stored), kind, status)
+		g.lr.grant.RunID, g.sg.Name, tool, string(raw), kind, status)
 	if err == nil && tag.RowsAffected() != 1 { // a held run with no chat has nowhere to show the proposal: refuse, never say "proposed" for nothing
 		err = errors.New("the run has no chat to show it in")
 	}
@@ -162,6 +165,27 @@ func (g *gateway) keepsRefusal(args json.RawMessage) string {
 	}
 	if g.lr.carriesSecret(args) {
 		return fmt.Sprintf("the call was not made: it carries one of this run's secret values, and %s keeps what it is given for later runs to read. Write the fact without the value (say where the secret lives instead).", g.sg.Name)
+	}
+	return ""
+}
+
+// holdRefusal is why a call cannot be held, "" when it can. Do it sends what is stored and the owner reads the same, so a call that cannot be stored whole and as it is, is refused and never
+// changed: one carrying a secret of the run (or one that cannot be checked for it) and one too long to be read in full. The words never quote the arguments.
+func (g *gateway) holdRefusal(args []byte) string {
+	if no := g.keepsRefusal(args); no != "" {
+		return no
+	}
+	if !g.lr.secretsReadable() {
+		return "the call was not made: a secret of this run could not be read just now, so it could not be checked that the call is free of it, and a held call is stored for the owner to read. Try again in a moment."
+	}
+	if g.lr.carriesSecret(args) {
+		return "the call was not made: it carries one of this run's secret values, and a held call is stored for the owner to read, so it could not be sent as it is. Send it without the value (let the far side read the secret from where it lives)."
+	}
+	if len(args) > storedMax {
+		return fmt.Sprintf("the call was not made: it is too large: its arguments are %d bytes, and a call held for confirmation is %d bytes at most, so that it can be read whole. Nothing was stored. Send it shorter, or in parts.", len(args), storedMax)
+	}
+	if keptSize(args) > storedMax {
+		return fmt.Sprintf("the call was not made: it is too large: a call held for confirmation is kept with its numbers written out in full (1e6 as 1000000), and that makes its arguments more than %d bytes. Nothing was stored. Send those numbers as strings, or smaller.", storedMax)
 	}
 	return ""
 }
@@ -207,6 +231,9 @@ func (b *Broker) RunProposal(ctx context.Context, id int64) (string, error) {
 	if sg == nil {
 		return "", fmt.Errorf("the run has no server %s now (the owner may have removed it), so the call was not made", server)
 	}
+	if truncatedRow(args) { // held before an over-long call was refused
+		return "", fmt.Errorf("the call was too long to be stored when it was held, so what it was is gone and it was not made; ask for it again, shorter than %d bytes", storedMax)
+	}
 	if err := accessHolds(ctx, b.Pool, g, *sg, tool, args); err != nil {
 		return "", err
 	}
@@ -225,26 +252,46 @@ func (b *Broker) RunProposal(ctx context.Context, id int64) (string, error) {
 	if sg.Keeps && lr.carriesSecret(args) {
 		return "", fmt.Errorf("the call carries one of the run's secret values and %s keeps what it is given; the call was not made", server)
 	}
+	limit := 2 * time.Minute // a memory note keeps its own short limit
+	if kind != "note" {
+		if limit, err = b.callLimit(ctx); err != nil {
+			return "", errors.New("the tool call time limit (Limits page) could not be read; the call was not made")
+		}
+	}
 	rowID, err := lr.logSent(ctx, b.Pool, server, tool, class, args)
 	if err != nil {
 		return "", fmt.Errorf("the broker could not record this call, so it was not made: %s", shorten(err))
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	// from here the call runs to its end or its limit: whoever asked for it going away does not cut it
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
+	late := func() bool { return errors.Is(cctx.Err(), context.DeadlineExceeded) }
 	t0 := time.Now()
 	var refused atomic.Int32
-	cs, err := b.dialServer(ctx, *sg, run, &refused)
+	cs, err := b.dialServer(cctx, *sg, run, &refused)
 	if err != nil {
 		lr.logDone(rowID, "error", true, 0, nil, "the server could not be reached")
+		if late() {
+			return "", fmt.Errorf("%s gave no answer within %s while connecting (the tool call time limit, set by the Limits page); the call was not made", server, limit)
+		}
 		return "", fmt.Errorf("%s could not be reached; the call was not made: %s", server, shorten(err))
 	}
-	defer cs.Close()
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: json.RawMessage(args)})
+	defer func() { go cs.Close() }() // closing waits for a call still in flight, which would hold back the answer
+	res, err := cs.CallTool(cctx, &mcp.CallToolParams{Name: tool, Arguments: json.RawMessage(args)})
 	ms := time.Since(t0).Milliseconds()
 	if err != nil {
+		if late() {
+			lr.logDone(rowID, "unknown", true, ms, nil, "no answer within the tool call time limit")
+			return "", contract.Unknown(fmt.Sprintf("the tool %s of %s gave no answer within %s (the tool call time limit, set by the Limits page): the outcome is UNKNOWN", tool, server, limit))
+		}
 		lr.logDone(rowID, "unknown", true, ms, nil, "the connection was lost during the call")
-		return "", fmt.Errorf("the connection to %s was lost while %s was running: the outcome is UNKNOWN (%s)", server, tool, shorten(err))
+		return "", contract.Unknown(fmt.Sprintf("the connection to %s was lost while %s was running: the outcome is UNKNOWN (%s)", server, tool, shorten(err)))
 	}
+	return lr.answered(*sg, rowID, ms, res)
+}
+
+// answered settles a confirmed call that the server answered: the row, and the text or the error the app is told.
+func (lr *liveRun) answered(sg ServerGrant, rowID, ms int64, res *mcp.CallToolResult) (string, error) {
 	raw, _ := json.Marshal(res)
 	var text []string
 	for _, c := range res.Content {
@@ -252,16 +299,36 @@ func (b *Broker) RunProposal(ctx context.Context, id int64) (string, error) {
 			text = append(text, t.Text)
 		}
 	}
-	out := strings.Join(text, "\n")
-	for _, x := range b.knownSecrets(lr) {
+	out := cut.Text(strings.Join(text, "\n")) // before the secrets are taken out, as in logDone
+	for _, x := range lr.b.knownSecrets(lr) {
 		out = strings.ReplaceAll(out, x, "[redacted]")
 	}
-	if res.IsError {
+	mark := ""
+	if integrations.IsBuiltinSSH(sg.URL) { // only the broker's own server is believed about what became of a command
+		mark, _ = res.Meta[sshOutcome].(string)
+	}
+	switch {
+	case mark == sshRefused:
+		lr.logDone(rowID, "refused", true, ms, raw, out)
+		return "", errors.New(out)
+	case mark == sshUnknown:
+		lr.logDone(rowID, "unknown", true, ms, raw, out)
+		return "", contract.Unknown(fmt.Sprintf("the outcome is UNKNOWN: %s", out))
+	case res.IsError:
 		lr.logDone(rowID, "error", true, ms, raw, out)
-		return "", fmt.Errorf("%s answered with an error: %s", server, out)
+		if mark == sshNotStarted {
+			return "", errors.New(out)
+		}
+		return "", contract.Answered(fmt.Sprintf("%s answered with an error: %s", sg.Name, out))
 	}
 	lr.logDone(rowID, "ok", false, ms, raw, "")
 	return out, nil
+}
+
+// truncatedRow says whether the stored arguments are the mark that stood for arguments too long to store.
+func truncatedRow(args []byte) bool {
+	var v map[string]any
+	return json.Unmarshal(args, &v) == nil && len(v) == 1 && v["truncated"] == true
 }
 
 func (a *Admin) runProposal(w http.ResponseWriter, r *http.Request) {
@@ -271,22 +338,45 @@ func (a *Admin) runProposal(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&in)
 	out, err := a.B.RunProposal(r.Context(), in.ID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		status := http.StatusUnprocessableEntity // it did not happen
+		switch {
+		case errors.Is(err, contract.ErrOutcomeUnknown):
+			status = http.StatusGatewayTimeout
+		case errors.Is(err, contract.ErrServerAnswered):
+			status = http.StatusBadGateway
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	json.NewEncoder(w).Encode(map[string]string{"text": out})
 }
 
-// RunProposal asks the broker to run the confirmed tool-server proposal (POST /proposal/run); the error is its words.
+// RunProposal asks the broker to run the confirmed tool-server proposal (POST /proposal/run) and waits as long as ctx allows: the call's limit is the broker's. The error is the broker's
+// words, typed: contract.ErrOutcomeUnknown (also when the answer was lost on the way here), contract.ErrServerAnswered, or neither, which is "it did not happen".
 func (c AdminClient) RunProposal(ctx context.Context, id int64) (string, error) {
-	b, err := c.postFor(ctx, "/proposal/run", map[string]int64{"id": id}, 3*time.Minute)
+	b, err := c.postFor(ctx, "/proposal/run", map[string]int64{"id": id}, 0)
 	if err != nil {
 		var ae *AdminError
-		if errors.As(err, &ae) {
+		var op *net.OpError
+		switch {
+		case errors.As(err, &ae):
+			// a broker an update left running says every failure with 422, so only there are the words read: a server's own error may hold the same words
+			old := ae.Status == http.StatusUnprocessableEntity
+			if ae.Status == http.StatusGatewayTimeout || old && strings.Contains(ae.Body, "UNKNOWN") {
+				return "", contract.Unknown(ae.Body)
+			}
+			if ae.Status == http.StatusBadGateway || old && strings.Contains(ae.Body, " answered with an error: ") {
+				return "", contract.Answered(ae.Body)
+			}
 			return "", errors.New(ae.Body)
+		case errors.As(err, &op) && op.Op == "dial": // nothing left
+			return "", err
 		}
-		return "", err
+		return "", contract.Unknown(fmt.Sprintf("the connection to the broker was lost after the call was sent: the outcome is UNKNOWN (%s)", err))
 	}
 	var out struct{ Text string }
-	return out.Text, json.Unmarshal(b, &out)
+	if err := json.Unmarshal(b, &out); err != nil {
+		return "", contract.Unknown("the broker's answer could not be read: the outcome is UNKNOWN")
+	}
+	return out.Text, nil
 }

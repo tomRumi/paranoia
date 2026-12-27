@@ -9,6 +9,7 @@
 #   --port <base>        an instance's port block (app, +1 deputy tools, +2 OpenBao, +3 its cluster port, +4 hms, +5 ntfy, +6 Postgres, +7 the broker's webhook listener: ops/instance.sh PORT_OFFSETS); default the first free block of 8440..8490
 #   --restore <owner-config dir> <bao snapshot> <static seal key file>   a fresh install that then holds the saved config, vault and (with --wiki) memory: ao config import, raft snapshot restore
 #   --bao-admin <dir>    with --restore: admin-role-id and admin-secret-id of the vault the snapshot is of (the snapshot brings its own logins; this is root's one into it)
+#   --restore-data <unpacked snapshot> <keys>   ops/restore.sh's: the vault is restored from the snapshot, and its data is loaded before the app's first start
 #   --seal-key-id <id>   the id the snapshot's vault knows its seal key by (default ao-static-1)
 #   --config <dir>       a owner-config directory to import without a restore
 #   --wiki <dir>         a checkout of the memory repository (hms memory/) to start a new memory home from
@@ -37,13 +38,14 @@
 set -euo pipefail
 # the pins are exported: every child script (Forgejo, its runner, squid, OpenBao, memory, deploy) reads them from the environment or sources them itself, so they reach each one
 R=$(cd "$(dirname "$0")/.." && pwd); set -a; . "$R/ops/pins.txt"; set +a
-TESTMODS_SET="" PROFILE_SET="" OLLAMA_SET="" FORGEJO_SET="" MEMORY_SET="" N="" CI_KEY="" PORT="" RCFG="" RSNAP="" RKEY="" RADM="" CFG="" WIKI="" NEVER_SRC="" TS_KEY="" FORGEJO_URL_SET="" SERVE_SET="" UNINSTALL="" ACCESS_SET="" BOX=""
+TESTMODS_SET="" PROFILE_SET="" OLLAMA_SET="" FORGEJO_SET="" MEMORY_SET="" N="" CI_KEY="" PORT="" RCFG="" RSNAP="" RKEY="" RADM="" CFG="" WIKI="" NEVER_SRC="" TS_KEY="" FORGEJO_URL_SET="" SERVE_SET="" UNINSTALL="" ACCESS_SET="" BOX="" RDATA="" RKEYS=""
 while [ $# -gt 0 ]; do
   case $1 in
     --instance) N=${2:?--instance needs a name}; shift 2;;
     --uninstall-instance) UNINSTALL=${2:?--uninstall-instance needs a name}; shift 2;;
     --port) PORT=${2:?}; shift 2;;
     --restore) RCFG=${2:?}; RSNAP=${3:?}; RKEY=${4:?--restore <owner-config dir> <bao snapshot> <static seal key file>}; shift 4;;
+    --restore-data) RDATA=${2:?}; RKEYS=${3:?--restore-data <unpacked snapshot> <keys>}; shift 3;;
     --bao-admin) RADM=${2:?}; shift 2;;
     --seal-key-id) export SEAL_KEY_ID=${2:?}; shift 2;;
     --config) CFG=${2:?}; shift 2;;
@@ -74,12 +76,17 @@ if [ -n "$UNINSTALL" ]; then
   pg_lsclusters -h | awk -v c="$PG_CLUSTER" '$2==c' | grep -q . && pg_dropcluster --stop "$POSTGRES_MAJOR" "$PG_CLUSTER" && echo "uninstall: Postgres cluster $PG_CLUSTER removed"
   for p in "$CRED" /srv/ao_$N /etc/ao_$N /root/ao_$N; do case $p in *ao_$N*) rm -rf "$p";; *) echo "uninstall: $p is not an instance path; left";; esac; done
   case $LIVE in */paranoia-live/$N) rm -rf "$LIVE";; esac   # its versions (ops/versions.sh)
+  rm -f "$STATE/deployed.$APP_U" "$STATE/deployed.$APP_U.new"   # root's record: a later instance of this name is a first deploy
   systemctl daemon-reload; echo "RESULT uninstalled=$N"; exit 0
 fi
 
 # ---------- which install: its names, the release it takes, a new instance's ports ----------
 [ -z "$N" ] || export AO_INST=$N
 . "$R/ops/instance.sh"   # validates an instance's name; reads its marker when there is one
+if [ -n "$RDATA" ]; then
+  [ -z "$N$RCFG" ] || { echo "install: --restore-data is ops/restore.sh's, for the production install"; exit 2; }
+  . "$R/ops/backup-parts.sh"; RSNAP=$RDATA$STAGE_DIR/vault.snap RKEY=$RKEYS/seal.key RADM=$RKEYS; SEAL_KEY_ID=$(cat "$RKEYS/seal.id"); export SEAL_KEY_ID
+fi
 [ -z "$MAIN_ONLY" ] || { . "$R/ops/main-only.sh"; main_release_or_refuse "$R" install || { echo "install: use --instance <name> for a test install (any release)."; exit 1; }; }
 # the profile (production only, ops/instance.sh PROFILE): product, or devbox, which adds the CI user (its key is the argument). product -> devbox adds the dev-box layer; devbox -> product
 # is refused, since no script removes that layer.
@@ -97,6 +104,7 @@ else [ -z "$CI_KEY" ] || { echo "install: only the devbox profile has a CI user 
 # the memory service this run will have connected (the recorded or given choice; --wiki brings it): the release must carry it, asked before anything is recorded or changed
 mem=${MEMORY_SET:-$MEMORY}; [ -z "$WIKI" ] || [ -n "$MEMORY_SET" ] || mem=yes; [ -z "$N" ] || mem=yes
 memory_release_or_refuse "$R" "$mem" install || exit 3
+record_or_refuse install || exit 3
 # what the owner reads (journey 1.1): the whole output goes to a log, and the console gets it through ops/install-console.sh: one URL, the first-run link (access_url), not the
 # address of every service the steps start. The log keeps every line as it was said, except the vault keys' block (ops/install-keys.sh), which goes to the terminal only.
 LOG=/var/log/paranoia-install${N:+-$N}.log; { : >> "$LOG" && chmod 0600 "$LOG"; } 2>/dev/null || LOG=/dev/null
@@ -141,7 +149,7 @@ if [ -z "$N" ]; then
   [ -z "$WIKI" ] || [ -n "$MEMORY_SET" ] || MEMORY=yes   # a restore that brings memory notes (--wiki) attaches the memory service
   [ -z "$WIKI" ] || [ "$MEMORY" = yes ] || { echo "install: --wiki restores memory notes, and --memory no keeps the memory service out: give one of them"; exit 2; }
   # an upgrade that attaches the memory service tries it: ops/deploy.sh records it once the new version is healthy
-  [ "$MEMORY" != yes ] || [ "$(rec_of AO_MEMORY)" = yes ] || [ "$PROFILE" != product ] || ! deployed || [ "$(head -c 40 $APP_HOME/REVISION)" = "$(cat "$R/REVISION")" ] || export PARANOIA_MEMORY=yes
+  [ "$MEMORY" != yes ] || [ "$(rec_of AO_MEMORY)" = yes ] || [ "$PROFILE" != product ] || ! deployed || [ "$(deployed_rev)" = "$(cat "$R/REVISION")" ] || export PARANOIA_MEMORY=yes
   for kv in AO_OLLAMA=$OLLAMA AO_FORGEJO=$FORGEJO ${PARANOIA_MEMORY:-AO_MEMORY=$MEMORY}; do [[ $kv == *=* ]] || continue; o=$(rec_of ${kv%%=*}); [ "$o" = "${kv#*=}" ] || { [ -z "$o" ] || BOX=yes; record ${kv%%=*} ${kv#*=}; echo "install: ${kv} recorded in $MARKER"; }; done
   . "$R/ops/instance.sh"; [ -z "$SERVE_PORT" ] || SERVE_PORT=${SERVE_SET:-$SERVE_PORT}
   echo "RESULT profile=$PROFILE ollama=$OLLAMA forgejo=$FORGEJO memory=$MEMORY"
@@ -157,7 +165,7 @@ fi
 
 # ---------- an upgrade by hand replaces parts of the release before ops/deploy.sh runs: its ending is told like a deploy's (ops/outcome.sh) ----------
 UPG= APPDONE= dout=
-prev=$(head -c 40 $STATE/deployed.$APP_U 2>/dev/null || head -c 40 $APP_HOME/REVISION 2>/dev/null || true)
+prev=$(deployed_rev)
 step() { [ -z "$UPG" ] || { STEP=$1; [ "${2:-}" = check ] || CHANGED=1; }; }   # what is being done; "check": it changes nothing
 part() { [ -z "$UPG" ] || { step "updating the $1"; REPLACED="${REPLACED:+$REPLACED, }$1"; }; }   # said before the step: one that stops half way has changed it
 on_exit() {
@@ -202,13 +210,13 @@ mkuser $APP_U $APP_HOME $SUBUID_APP; mkuser $BRK_U $BRK_HOME $SUBUID_BRK
 id -nG $APP_U | tr ' ' '\n' | grep -qx systemd-journal || usermod -aG systemd-journal $APP_U   # read-only journals for the deputy-owner's read_journal: the group reads every system unit's journal, and the tool reads only the units pkg/deputy/tools UnitsFor names, by code (decisions D6, D9)
 
 # ---------- directories ($ETC is made with the access record above) ----------
-install -d -o $APP_U -g $APP_U $APP_HOME/{bin,harness,envs,residents,chats,git,skills,artifacts,run,backups,trash,squid,seccomp}
+# (below the app's home everything is made by the app's account: a link planted there leads only where it can write by itself)
+app_dirs 0755 $APP_HOME/{bin,harness,envs,residents,chats,git,skills,artifacts,run,backups,trash,squid,seccomp,run/admin}
 install -d -o root -g $BRK_U -m 0750 $BRK_HOME/bin $BRK_HOME/connectors   # the app's user cannot write here
 install -d -o $BRK_U -g $BRK_U -m 0700 $BRK_HOME/connector-work   # the connectors' working directories (design 4.6)
-install -d -o $APP_U -g $APP_U -m 0755 $APP_HOME/run/admin
-setfacl -m u:$BRK_U:rwx $APP_HOME/run/admin   # after the chmod: install -d sets the ACL mask to the group bits, which would hide this entry; the broker creates its admin socket here
-setfacl -m u:$BRK_U:x $APP_HOME; setfacl -m u:$BRK_U:rwx $APP_HOME/run
-setfacl -d -m u:$BRK_U:rwx $APP_HOME/run
+as_app setfacl -m u:$BRK_U:rwx $APP_HOME/run/admin   # after the chmod: install -d sets the ACL mask to the group bits, which would hide this entry; the broker creates its admin socket here
+as_app setfacl -m u:$BRK_U:x $APP_HOME; as_app setfacl -m u:$BRK_U:rwx $APP_HOME/run
+as_app setfacl -d -m u:$BRK_U:rwx $APP_HOME/run
 if [ -n "$CI_USER" ]; then
   # the CI user's home is its own: root touches /srv/ao_ci only as that user (R15)
   # (ao_app no longer reads /srv/ao_ci/data: the CI of record is the code host, see pkg/ops ci.go)
@@ -296,7 +304,7 @@ nt() { sudo -u $NTFY_U env NTFY_AUTH_FILE=$NTFY_DIR/auth.db "$ROOTBIN/ntfy" "$@"
 # except by a restore, whose new ntfy is not the one the restored token was made for.
 has_tok=$(BAO_TOKEN=$(bao_admin) BAO_ADDR=$BAO_ADDR bao kv get -mount=agent_orchestrator -field=token services/ntfy >/dev/null 2>&1 && echo yes || echo no)
 pub() { case $(nt user list 2>&1 || true) in *"user ao-broker "*) return 0;; esac; return 1; }   # the publisher exists (read whole: grep -q under pipefail can fail its writer)
-if ! pub && { [ $has_tok = no ] || [ -n "$RCFG" ]; }; then
+if ! pub && { [ $has_tok = no ] || [ -n "$RCFG$RDATA" ]; }; then
   NTFY_PASSWORD=$(head -c 24 /dev/urandom | base64 | tr -d '/+=') sudo --preserve-env=NTFY_PASSWORD -u $NTFY_U env NTFY_AUTH_FILE=$NTFY_DIR/auth.db "$ROOTBIN/ntfy" user add --role=user ao-broker >/dev/null
   nt access ao-broker '*' write-only >/dev/null
   tok=$(nt token add ao-broker 2>&1 | grep -o 'tk_[A-Za-z0-9]*' | head -n 1)
@@ -304,7 +312,7 @@ if ! pub && { [ $has_tok = no ] || [ -n "$RCFG" ]; }; then
   printf '%s' "$tok" | BAO_TOKEN=$(bao_admin) BAO_ADDR=$BAO_ADDR bao kv put -mount=agent_orchestrator services/ntfy token=- >/dev/null; unset tok
   echo "install: ntfy publisher ao-broker made; its token is in the vault (agent_orchestrator/services/ntfy, field token)"
 fi
-[ $has_tok = no ] || [ -n "$RCFG" ] || pub || echo "install: the vault already holds an ntfy publish token: this ntfy gets no publisher (the alerts go to the server that token is for)"
+[ $has_tok = no ] || [ -n "$RCFG$RDATA" ] || pub || echo "install: the vault already holds an ntfy publish token: this ntfy gets no publisher (the alerts go to the server that token is for)"
 echo "RESULT ntfy=$(systemctl is-active $U_NTFY.service) port=$NTFY_PORT"
 
 # ---------- settings written ONCE into AO (R9): the import writes a setting only where no one has set it, so the owner's GUI value, or a restored one, stands ----------
@@ -319,11 +327,13 @@ put_new $ETC/bootstrap/settings.json 0644 || true
 # this release, when it is not the deployed one, is the upgrade: the same deploy, whose first step is the backup (ops/backup.sh) and whose failed health check rolls back by
 # itself (ops/deploy.sh). The rollback after a healthy upgrade is stated in its RESULT line (docs/install.md). ----------
 phase app
+# a restore (ops/restore.sh): the database, Forgejo and the files are put back before the app has ever started, so its first start migrates and serves the restored data, paused
+[ -z "$RDATA" ] || { step "putting the backup's data back"; bash "$R/ops/restore.sh" load "$RDATA" "$RKEYS"; }
 imp=${RCFG:-}; [ -z "$CFG" ] || imp=${imp:+$imp:}$CFG
 if [ -n "$imp" ] && [ -f $ETC/imported ]; then echo "install: config was imported at $(cat $ETC/imported); not again (import is for a fresh install)"; imp=""; fi
-upgrade=""; ! deployed || [ "$PROFILE" != product ] || [ "$(head -c 40 $APP_HOME/REVISION)" = "$(cat "$R/REVISION")" ] || upgrade=$(head -c 40 $APP_HOME/REVISION)
+upgrade=""; ! deployed || [ "$PROFILE" != product ] || [ "$(deployed_rev)" = "$(cat "$R/REVISION")" ] || upgrade=$(deployed_rev)
 if deployed && [ -z "$imp" ] && [ $acc_changed = no ] && [ -z "$upgrade" ]; then
-  echo "RESULT deploy=skipped (deployed at $(cat $APP_HOME/REVISION): ops/deploy.sh deploys a release; the settings above are for a fresh install only)"
+  echo "RESULT deploy=skipped (deployed at $(deployed_rev): ops/deploy.sh deploys a release; the settings above are for a fresh install only)"
 else
   [ -z "$upgrade" ] || echo "install: upgrade from $upgrade to $(cat "$R/REVISION"): ops/deploy.sh backs up first"
   dout=$(mktemp); step "starting the deploy"
@@ -348,12 +358,13 @@ echo "RESULT ao_unit=$(systemctl is-enabled $U_APP.service 2>&1)"
 # ---------- the export's read-only role (R29 c), on every run once the schema is there (ops/deploy.sh runs it after its migrate as well; it is idempotent) ----------
 if [ "$(pgsu "select 1 from pg_namespace where nspname='ao'" -d $DB)" = 1 ]; then bash "$R/ops/config-export-role.sh"; else echo "install: no schema yet (no deploy ran): the export role waits for ops/deploy.sh"; fi
 
-# ---------- the deploy of Forgejo's protected main (ops/autodeploy.sh): production only. The units are installed; ops/deploy.sh enables the owner's update button
-# (paranoia-deploy-now.path) once the read credential is stored (ops/autodeploy-cred.sh). The timer stays off (owner's order 2026-11-14): nothing deploys by itself. ----------
+# ---------- the update from the page (ops/autodeploy.sh): production only, from Forgejo's protected main or, without a read credential, from the release's GitHub repository. The units are
+# installed; ops/deploy.sh enables the owner's update button (paranoia-deploy-now.path) once there is a source: the read credential (ops/autodeploy-cred.sh) or UPDATE_FROM. The timer stays off (owner's order 2026-11-14): nothing deploys by itself. ----------
 if [ -n "$MAIN_ONLY" ]; then
   ch=no; for u in paranoia-autodeploy.service paranoia-autodeploy.timer paranoia-deploy-now.service paranoia-deploy-now.path; do if put_unit "$R/ops/units/$u" $u; then ch=yes; fi; done
   [ $ch = no ] || systemctl daemon-reload
   if [ -s /etc/credstore.encrypted/paranoia-forgejo-read.cred ]; then echo "RESULT autodeploy=installed (timer $(systemctl is-enabled paranoia-autodeploy.timer 2>&1); button: ops/deploy.sh)"
+  elif [ -s "$R/UPDATE_FROM" ]; then echo "RESULT autodeploy=installed (from $(head -n 1 "$R/UPDATE_FROM"); button: ops/deploy.sh)"
   else echo "RESULT autodeploy=waiting: no read credential yet (store it once: ops/autodeploy-cred.sh < token)"; fi
 fi
 

@@ -71,7 +71,7 @@ func (k chatKeeper) Keep(ctx context.Context, by, serverID int64, project string
 	if err != nil {
 		return 0, err
 	}
-	if err := k.Tools.Save(ctx, by, ts, true); err != nil {
+	if err := k.Tools.SaveWithCommands(ctx, by, ts, true); err != nil { // the project's own copy runs only what the shared server runs
 		return 0, err
 	}
 	var id int64

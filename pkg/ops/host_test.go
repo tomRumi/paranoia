@@ -31,7 +31,7 @@ func backupCause(file *string, now *time.Time, started time.Time) Cause {
 func TestBackupCause(t *testing.T) {
 	now, file := t0, backupFile(t0.Add(-3*time.Hour), true, "", "")
 	c := backupCause(&file, &now, t0.Add(-100*time.Hour))
-	if m := sig(t, c); m["backup.failed"].Firing || m["backup.late"].Firing || len(m) != 2 {
+	if m := sig(t, c); m["backup.failed"].Firing || m["backup.late"].Firing || m["backup.held"].Firing || len(m) != 3 {
 		t.Fatalf("a good backup fires: %+v", m)
 	}
 	file = backupFile(t0.Add(-3*time.Hour), false, "dump", "disk full")
@@ -46,6 +46,22 @@ func TestBackupCause(t *testing.T) {
 	now = t0.Add(22*time.Hour + 59*time.Minute) // 25 h 59 min
 	if m := sig(t, c); m["backup.late"].Firing {
 		t.Errorf("a backup just under 26 h old is late: %+v", m)
+	}
+}
+
+// A restored install that is not accepted says so with the command, and is no failed backup; a failed run names the missing part within the text the alert keeps.
+func TestBackupCauseHeldAndMissingPart(t *testing.T) {
+	now := t0
+	file := `{"at":"` + t0.Format(time.RFC3339) + `","ok":true,"step":"done","held":true,"accept":"sudo /rel/ops/restore.sh accept"}`
+	c := backupCause(&file, &now, t0)
+	m := sig(t, c)
+	if m["backup.failed"].Firing || !m["backup.held"].Firing || !strings.Contains(m["backup.held"].Text, "waits for your acceptance") || !strings.HasSuffix(m["backup.held"].Text, "sudo /rel/ops/restore.sh accept") {
+		t.Errorf("held: %+v", m)
+	}
+	file = backupFile(t0, false, "parts", "missing from this backup: own connectors (mine). "+strings.Repeat("x", 400))
+	m = sig(t, c)
+	if !strings.Contains(m["backup.failed"].Text, "own connectors (mine)") || m["backup.held"].Firing {
+		t.Errorf("missing part: %+v", m)
 	}
 }
 
@@ -165,7 +181,7 @@ func TestEveryCauseHasAPhoneSwitch(t *testing.T) {
 		known[c.Name] = true
 	}
 	for _, c := range []Cause{EngineCause(nil), ReadinessCause(Probes{}), CICause(nil, nil, nil, 0), Watchdog{}.Cause(), CardSlowCause(nil, nil),
-		Backup{}.Cause(), HostMemory{}.Cause(), FailedUnits{}.Cause(), BoxCheck{}.Cause(), {Name: CauseDeputyRuns}, {Name: ProviderLimitName}} {
+		Backup{}.Cause(), HostMemory{}.Cause(), FailedUnits{}.Cause(), BoxCheck{}.Cause(), {Name: CauseDeputyRuns}, {Name: ProviderLimitName}, {Name: ScreenWaitName}, {Name: ImageProgramName}, {Name: ImageBuildName}} {
 		if !known[c.Name] {
 			t.Errorf("cause %q has no phone switch", c.Name)
 		}

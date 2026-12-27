@@ -12,6 +12,7 @@ import (
 
 	"agent_orchestrator/pkg/connector"
 	"agent_orchestrator/pkg/gitsync"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // liveCode is the engine's connector as production has it for a code project: the Forgejo connector run by pkg/connector's Runner with the project's config and token.
@@ -32,6 +33,7 @@ func (l liveCode) Call(ctx context.Context, project, verb string, in any) ([]byt
 // /git route serves); after the publish gate the engine opens the merge request, waits for its CI, records it as ci_run and merges fast-forward. A card that changes a fence path:
 // green CI, then one owner notice with the link, nothing merged.
 func TestLiveCodeProject(t *testing.T) {
+	dbtest.Parallel(t)
 	url, repo, tok, img := os.Getenv("AO_TEST_FORGEJO_URL"), os.Getenv("AO_TEST_FORGEJO_REPO"), os.Getenv("FORGEJO_TOKEN"), os.Getenv("AO_TEST_GIT_IMAGE")
 	if url == "" || repo == "" || tok == "" || img == "" {
 		t.Skip("no live Forgejo (AO_TEST_FORGEJO_URL, AO_TEST_FORGEJO_REPO, FORGEJO_TOKEN, AO_TEST_GIT_IMAGE)")

@@ -457,7 +457,7 @@ func TestADeletedProjectsBaseGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.exec(`DELETE FROM ao.runs`)
-	if _, err := provision.Delete(r.ctx, r.pool, noPurge{}, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(r.ctx, r.pool, noPurge{}, nil, "demo", "demo", by); err != nil {
 		t.Fatal(err)
 	}
 	r.tick()

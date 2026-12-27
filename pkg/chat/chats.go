@@ -32,9 +32,7 @@ type Chats struct {
 	locks         sync.Map // chat id -> *sync.Mutex
 	// ending keeps one caller at a time on the end functions of a session.
 	ending sync.Map
-	// pictures keeps a picture's move to the trash from crossing a message that stores the same bytes.
-	pictures sync.RWMutex
-	wg       sync.WaitGroup
+	wg     sync.WaitGroup
 }
 
 // Message is one line of a thread.
@@ -84,11 +82,11 @@ func (c *Chats) Agents(ctx context.Context) ([]string, error) {
 // OwnerRole is the role that reads and writes the chats of the schedules (the value of web/core User.MoveRole for the owner).
 const OwnerRole = "owner"
 
-// Owns is nil when the chat is the user's chat with this agent, ErrNotYours when it is not. role is the login's move role (web/core User.MoveRole): the chat of a schedule belongs to the
-// owner role, whoever made it, and to no other.
+// Owns is nil when the chat is the user's chat with this agent, ErrNotYours when it is not. role is the login's move role (web/core User.MoveRole): the chat of a schedule and of a look
+// at alerts belongs to the owner role, whoever made it, and to no other.
 func (c *Chats) Owns(ctx context.Context, chatID int64, agent string, by int64, role string) error {
 	var ok bool
-	err := c.R.DB.QueryRow(ctx, `SELECT true FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE ch.id=$1 AND a.name=$2 AND (ch.created_by=$3 OR (ch.schedule_id IS NOT NULL AND $4))`, chatID, agent, by, role == OwnerRole).Scan(&ok)
+	err := c.R.DB.QueryRow(ctx, `SELECT true FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id WHERE ch.id=$1 AND a.name=$2 AND (ch.created_by=$3 OR ((ch.schedule_id IS NOT NULL OR ch.looks_at_alerts) AND $4))`, chatID, agent, by, role == OwnerRole).Scan(&ok)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotYours
 	}
@@ -103,8 +101,9 @@ func (c *Chats) Send(ctx context.Context, chatID, by int64, key, text string, up
 
 // SendFrom is Send for a message written beside a page of the app (nil: no page).
 func (c *Chats) SendFrom(ctx context.Context, chatID, by int64, key, text string, page *PageRef, ups ...Upload) (id int64, dup bool, err error) {
-	c.pictures.RLock()
-	defer c.pictures.RUnlock()
+	if err := c.takesMessages(ctx, chatID); err != nil {
+		return 0, false, err
+	}
 	id, text, dup, err = c.store(ctx, chatID, by, key, text, page, ups)
 	if err != nil || dup {
 		return id, dup, err

@@ -1,1 +1,1 @@
-{"architect": [], "engineer": ["sw-dev"], "reviewer": ["sw-dev", "engine-hardening", "agent-factory-practices"], "tester": ["engine-hardening"], "deputy-owner": ["paranoia-admin", "project-setup"]}
+{"architect": [], "engineer": ["sw-dev","ci-pipeline"], "reviewer": ["sw-dev", "engine-hardening", "agent-factory-practices","ci-pipeline"], "tester": ["engine-hardening","ci-pipeline"], "deputy-owner": ["paranoia-admin", "project-setup","ci-pipeline"]}

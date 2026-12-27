@@ -81,6 +81,7 @@ var queries = []string{
 		'ro_strategy',m.ro_strategy,'require_tools',to_jsonb(m.require_tools),'auth_scheme',m.auth_scheme,'probe',to_jsonb(m.probe),'tools',to_jsonb(m.tools),'cred_path',m.cred_path,
 		'cred_field',m.cred_field,'oauth_auth_url',m.oauth_auth_url,'oauth_scopes',m.oauth_scopes,'all_runs',m.all_runs,'keeps',m.keeps,'note',m.note,'agent',ag.name,'project',(SELECT slug FROM ao.projects WHERE id=m.project_id),'seed',(m.written_by IS NULL OR ` + bySeed("m.written_by", "") + `),
 		'tool_classes',coalesce((SELECT jsonb_object_agg(t.name, jsonb_build_object('class',t.class,'description',t.description,'owner_class',t.owner_class)) FROM ao.mcp_tools t WHERE t.server_id=m.id), '{}'))
+		|| CASE WHEN m.ssh_commands IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('ssh_commands', to_jsonb(m.ssh_commands)) END
 		FROM ao.mcp_servers m LEFT JOIN ao.secret_refs rw ON rw.id=m.rw_secret_ref_id LEFT JOIN ao.secret_refs ro ON ro.id=m.ro_secret_ref_id
 		LEFT JOIN ao.secret_refs us ON us.id=m.user_secret_ref_id LEFT JOIN ao.agents ag ON ag.id=m.agent_id WHERE m.removed_at IS NULL AND m.name <> ALL(` + textArray(Install) + `)`,
 	// envs and their current version: servers, slot answers (a server's name, or "none") and secret files by name
@@ -232,7 +233,7 @@ func decode(doc []byte) (any, error) {
 
 // KnownSettings are the keys of ao.settings that are configuration (base.json, the migrations, the Settings screens, the limits the code reads with a default, the values the
 // installer writes once: ops/install.sh, R9). A setting holds any value, so a key the export does not know stops it: it may hold a token. Runtime keys are left out, not refused.
-var KnownSettings = []string{"allow_unattended_oauth", "backoff_minutes", "backup_keep_daily", "backup_keep_weekly", "backup_max_age_hours", "card_slow_factor", "ci_stale_hours", "deputy_after_research_agents",
+var KnownSettings = []string{"alert_look_hours", "allow_unattended_oauth", "backoff_minutes", "backup_keep_daily", "backup_keep_weekly", "backup_max_age_hours", "card_slow_factor", "ci_stale_hours", "deputy_after_research_agents",
 	"deputy_after_research_environments", "deputy_after_research_integrations", "deputy_after_research_limits", "deputy_after_research_never_alone", "deputy_after_research_projects",
 	"deputy_after_research_resume", "deputy_after_research_schedules", "deputy_after_research_setup", "deputy_after_research_toolservers", "deputy_after_research_updates",
 	"deputy_after_research_workflows", "deputy_may_agents", "deputy_may_cards",

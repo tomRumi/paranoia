@@ -243,6 +243,20 @@ func (s *Service) SetUnattendedOAuth(ctx context.Context, by contract.ActorID, o
 	})
 }
 
+// SetAlertLookHours sets how often the same open problem may wake the deputy-owner (setting alert_look_hours).
+func (s *Service) SetAlertLookHours(ctx context.Context, by contract.ActorID, hours int) error {
+	if err := needActor(by); err != nil {
+		return err
+	}
+	if hours < config.AlertLookHoursMin || hours > config.AlertLookHoursMax {
+		return contract.Refuse(422, "The hours between looks at one problem are %d to %d.", config.AlertLookHoursMin, config.AlertLookHoursMax)
+	}
+	k := config.AlertLookHours.Name
+	return s.UoW.Do(ctx, func(ctx context.Context, r settings.Repos) error {
+		return put(ctx, r, by, k, hours, "setting.saved", fmt.Sprintf("%s set to %d", k, hours))
+	})
+}
+
 // DeputyMay says whether the owner has delegated a class of actions to the deputy-owner (setting deputy_may_<class>). It is read at every call: no cache. A class that does not exist is
 // an error; a missing row is off.
 func (s *Service) DeputyMay(ctx context.Context, class string) (bool, error) {

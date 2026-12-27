@@ -46,7 +46,8 @@ func (x *Research) WatchCards(ctx context.Context, pause time.Duration) {
 	}
 }
 
-// Cards ends the research of every card that is Done, then starts every question not started yet, each in its own goroutine (Wait waits for them).
+// Cards ends the research of every card that is Done, then starts every question not started yet, each in its own goroutine (Wait waits for them). While the factory is paused a
+// question stays asked.
 func (x *Research) Cards(ctx context.Context) error {
 	done, err := x.ids(ctx, `SELECT c.id FROM ao.cards c WHERE c.state='done' AND (EXISTS (SELECT 1 FROM ao.card_scratch s WHERE s.card_id=c.id AND s.ended_at IS NULL)
 		OR EXISTS (SELECT 1 FROM ao.card_research q WHERE q.card_id=c.id AND q.state IN ('asked','running')))`)
@@ -56,6 +57,9 @@ func (x *Research) Cards(ctx context.Context) error {
 	var errs []error
 	for _, card := range done {
 		errs = append(errs, x.EndCard(ctx, card, "the card was finished"))
+	}
+	if store.Paused(ctx, x.R.DB) {
+		return errors.Join(errs...)
 	}
 	asked, err := x.ids(ctx, `UPDATE ao.card_research SET state='running' WHERE state='asked' RETURNING id`)
 	if err != nil {

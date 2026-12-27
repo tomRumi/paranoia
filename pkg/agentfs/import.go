@@ -90,7 +90,8 @@ func (im *Importer) Pending(ctx context.Context) (int, error) {
 }
 
 func (im *Importer) one(ctx context.Context, p pending) error {
-	sum, name, mime, size, ferr := im.store(p)
+	tmp, sum, name, mime, size, ferr := im.stage(p)
+	defer os.Remove(tmp)          // "" or a file already moved into place: nothing to remove
 	if errors.Is(ferr, errHost) { // the artifact store is not usable now (a full or missing disk): the file is fine, the row keeps its path, and the next round tries again
 		return ferr
 	}
@@ -103,8 +104,14 @@ func (im *Importer) one(ctx context.Context, p pending) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.ShareFiles(ctx, tx); err != nil {
+		return err
+	}
+	if err := store.PlaceFile(tmp, im.Files, sum); err != nil {
+		return fmt.Errorf("%w: %v", errHost, err)
+	}
 	var art int64
-	if err := tx.QueryRow(ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES ($1,$2,$3,$4) ON CONFLICT (sha256) DO UPDATE SET sha256=EXCLUDED.sha256 RETURNING id`, sum, name, mime, size).Scan(&art); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES ($1,$2,$3,$4) ON CONFLICT (sha256) DO UPDATE SET created_at=now() RETURNING id`, sum, name, mime, size).Scan(&art); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ao.evidence SET artifact_id=$2 WHERE id=$1`, p.id, art); err != nil {
@@ -113,50 +120,44 @@ func (im *Importer) one(ctx context.Context, p pending) error {
 	return tx.Commit(ctx)
 }
 
-// store reads the file through agentfs into a temporary file, names it by its hash, and moves it into place. Nothing of the path the agent gave is used on the host except as an
+// stage reads the file through agentfs into a temporary file of the store and names it by its hash; a file it returns is the caller's to place or remove. Nothing of the path the agent gave is used on the host except as an
 // argument of os.Root.
-func (im *Importer) store(p pending) (sum, name, mime string, size int64, err error) {
+func (im *Importer) stage(p pending) (staged, sum, name, mime string, size int64, err error) {
 	tree, err := Open(filepath.Join(im.RunDir, p.container, "outbox"))
 	if err != nil {
-		return "", "", "", 0, err
+		return "", "", "", "", 0, err
 	}
 	defer tree.Close()
 	if err := os.MkdirAll(im.Files, 0o755); err != nil {
-		return "", "", "", 0, fmt.Errorf("%w: %v", errHost, err)
+		return "", "", "", "", 0, fmt.Errorf("%w: %v", errHost, err)
 	}
 	tmp, err := os.CreateTemp(im.Files, "imp-*")
 	if err != nil {
-		return "", "", "", 0, fmt.Errorf("%w: %v", errHost, err)
+		return "", "", "", "", 0, fmt.Errorf("%w: %v", errHost, err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() {
+		if err != nil {
+			os.Remove(tmp.Name())
+		}
+	}()
 	h := sha256.New()
 	head := &headBuf{}
 	size, err = tree.Copy(multi{tmp, h, head}, p.rel, im.max())
 	tmp.Close()
 	if err != nil {
-		return "", "", "", 0, err
+		return "", "", "", "", 0, err
 	}
 	if size == 0 {
-		return "", "", "", 0, fmt.Errorf("the file is empty")
+		return "", "", "", "", 0, fmt.Errorf("the file is empty")
 	}
 	sum = hex.EncodeToString(h.Sum(nil))
 	// the type is what the bytes say, never the name or the kind the agent claimed; a kind that has a type (evidence.Typed) takes only a file of it, and a file of another type is refused before it is stored
 	mime = strings.SplitN(http.DetectContentType(head.b), ";", 2)[0]
 	if t, typed := evidence.Typed[p.kind]; typed && !slices.Contains(t.Mimes, mime) {
-		return "", "", "", 0, &wrongType{fmt.Sprintf("%s is %s, not %s", p.rel, mime, t.What)}
-	}
-	dst := filepath.Join(im.Files, sum[:2], sum)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", "", "", 0, fmt.Errorf("%w: %v", errHost, err)
-	}
-	if _, err := os.Stat(dst); err != nil {
-		if err := os.Rename(tmp.Name(), dst); err != nil {
-			return "", "", "", 0, fmt.Errorf("%w: %v", errHost, err)
-		}
-		os.Chmod(dst, 0o644)
+		return "", "", "", "", 0, &wrongType{fmt.Sprintf("%s is %s, not %s", p.rel, mime, t.What)}
 	}
 	// whether the file may be shown inline is decided when it is served (store.Sniff: anything that could run in a browser is a download)
-	return sum, filepath.Base(p.rel), mime, size, nil
+	return tmp.Name(), sum, filepath.Base(p.rel), mime, size, nil
 }
 
 // errHost marks a failure of the host's own artifact store, as opposed to a refusal of the file: only a refusal ends an evidence row's import.

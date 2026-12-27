@@ -29,6 +29,7 @@ import (
 //	AO_BAO_ADDR       OpenBao address (default http://127.0.0.1:8200); empty AO_BAO_DIR = no vault
 //	AO_MEMORY_URL     the memory service's address (hms, http://127.0.0.1:8766; its MCP endpoint is <address>/mcp): it switches the memory calls on. AO_MEMORY_TOKENS_DIR is hms's token
 //	                  directory, which this process writes (default /srv/ao_broker/hms-tokens, ops/memory/install.sh; a CI instance gives its own)
+//	AO_HMS_CURATE_SOCK the socket of the memory service's curation (ops/memory/install.sh); empty = the daily curation fails with words
 //	AO_CONNECTOR_DIR  where the projects' connectors are installed (<dir>/<connector name>/connector, root-owned: ops/install-connectors.sh); empty = connector calls are refused. AO_CONNECTOR_WORK is
 //	                  their working directory root (default <dir>/../connector-work), AO_CONNECTOR_UID the owner the connectors must have (default 0, root; a CI instance runs as its own user),
 //	                  (how long one call may take is the project's own `timeout_seconds` in its connector_config, pkg/connlimit; no setting here)
@@ -56,6 +57,7 @@ func run(ctx context.Context) int {
 	if sock := os.Getenv("AO_ADMIN_SOCK"); sock != "" {
 		adm := &broker.Admin{B: b, Writer: writer, WebhookAddr: os.Getenv("AO_WEBHOOK_ADDR"), Mount: start.EnvOr("AO_BAO_MOUNT", "agent_orchestrator")}
 		// phone alerts (POST /notify): the ntfy server is the owner's setting (ao.settings ntfy_url), the token is in the vault (AO_BAO_MOUNT, services/ntfy, field token)
+		adm.CurateSock = os.Getenv("AO_HMS_CURATE_SOCK")
 		adm.Ntfy = &broker.Ntfy{DB: pool, Mount: start.EnvOr("AO_BAO_MOUNT", "agent_orchestrator")}
 		go adm.Ntfy.Keep(ctx) // warm before the first push, so a database down later does not stop it
 		b.Health = adm.HealthWords

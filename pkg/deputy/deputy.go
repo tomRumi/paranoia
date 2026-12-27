@@ -95,6 +95,10 @@ type Caller struct {
 	// ChatID is the run's chat (0: none). Decides: it decides memory notes (chats.decides_notes), and does nothing else.
 	ChatID  int64
 	Decides bool
+	// Look: the run was started for open alerts (chats.looks_at_alerts, pkg/deputy/looks).
+	Look bool
+	// Curates: the step of a memory curation run, "decide" or "merge" (chats.curates_step); it has that step's one tool and nothing else.
+	Curates string
 }
 
 // CallerOf is the ONE rule for who may use the deputy-owner's tools: a live run of the deputy-owner with no card. Any other run (a card run, another agent's, an ended one) is refused.
@@ -106,10 +110,11 @@ func CallerOf(ctx context.Context, db interface {
 	var attended, marked, typed bool
 	var bound, chatID int64
 	var slug string
-	var decides bool
-	err := db.QueryRow(ctx, `SELECT a.name, r.kind, r.status, r.card_id, r.open_egress OR r.writes_held, r.research_marked, r.attended, coalesce(ch.runs_project_id,0), coalesce(p.slug,''), coalesce(ch.id,0), coalesce(ch.decides_notes,false)
+	var decides, look bool
+	var curates string
+	err := db.QueryRow(ctx, `SELECT a.name, r.kind, r.status, r.card_id, r.open_egress OR r.writes_held, r.research_marked, r.attended, coalesce(ch.runs_project_id,0), coalesce(p.slug,''), coalesce(ch.id,0), coalesce(ch.decides_notes,false), coalesce(ch.curates_step,''), coalesce(ch.looks_at_alerts,false)
 		FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id LEFT JOIN ao.chats ch ON ch.id=r.chat_id LEFT JOIN ao.projects p ON p.id=ch.runs_project_id WHERE r.id=$1`, runID).
-		Scan(&agent, &kind, &status, &card, &attended, &marked, &typed, &bound, &slug, &chatID, &decides)
+		Scan(&agent, &kind, &status, &card, &attended, &marked, &typed, &bound, &slug, &chatID, &decides, &curates, &look)
 	if errors.Is(err, pgx.ErrNoRows) || runID == 0 {
 		return Caller{}, fmt.Errorf("refused: the call names no run of this app")
 	} else if err != nil {
@@ -121,7 +126,7 @@ func CallerOf(ctx context.Context, db interface {
 	if status != "starting" && status != "running" {
 		return Caller{}, fmt.Errorf("refused: run R-%d has ended (%s)", runID, status)
 	}
-	return Caller{RunID: runID, Kind: kind, OpenEgress: attended, ResearchMarked: marked, Asked: typed, Project: bound, Slug: slug, ChatID: chatID, Decides: decides}, nil
+	return Caller{RunID: runID, Kind: kind, OpenEgress: attended, ResearchMarked: marked, Asked: typed, Project: bound, Slug: slug, ChatID: chatID, Decides: decides, Curates: curates, Look: look}, nil
 }
 
 type card struct {

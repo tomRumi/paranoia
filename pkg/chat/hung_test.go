@@ -103,3 +103,56 @@ func TestAResearchMarkThatCannotBeWrittenLeavesNoRun(t *testing.T) {
 		t.Fatalf("%d run rows are left that nobody runs", n)
 	}
 }
+
+// leftOpen is a container that stays until it is stopped, and then ends as podman ends a stopped one.
+type leftOpen struct {
+	*fake
+	stopped atomic.Bool
+}
+
+func (h *leftOpen) Inspect(ctx context.Context, name string) (contract.ContainerState, error) {
+	if !h.stopped.Load() {
+		return contract.ContainerState{Exists: true, Status: "running"}, nil
+	}
+	return contract.ContainerState{Exists: true, Status: "exited", ExitCode: 143}, nil
+}
+
+func (h *leftOpen) Stop(context.Context, string, time.Duration) error {
+	h.stopped.Store(true)
+	return nil
+}
+
+// PAR-248: a chat's run that handed in its result and left a background job open is ended after the quiet time, and its answer is taken.
+func TestARunWithItsResultInIsNotHeldByAJobItLeftOpen(t *testing.T) {
+	ctx := context.Background()
+	pool := site(t)
+	h := &leftOpen{fake: &fake{runDir: t.TempDir(), rd: &render.Renderer{Pool: pool}, answer: "done, the server stays up"}}
+	cs := &chat.Chats{R: &chat.Runner{DB: pool, L: h, RunDir: h.runDir, Instance: "t-chat", Poll: 10 * time.Millisecond, Unit: 10 * time.Millisecond}}
+	var owner int64
+	pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='system'`).Scan(&owner)
+	id, err := cs.Open(ctx, "deputy-owner", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// what the run has said by the time it starts to be followed: its result, the job it left, its turn's end
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION ao.t_handed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+			UPDATE ao.runs SET result='{"verdict":"done"}' WHERE id=NEW.id;
+			INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES (NEW.id,1000,'wait','background jobs: 1 open: server'), (NEW.id,1001,'step_end','success');
+			RETURN NULL; END $$;
+		CREATE TRIGGER t_handed AFTER UPDATE OF status ON ao.runs FOR EACH ROW WHEN (NEW.status='running' AND OLD.status<>'running') EXECUTE FUNCTION ao.t_handed()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cs.Send(ctx, id, owner, "k1", "one"); err != nil {
+		t.Fatal(err)
+	}
+	waited(t, cs)
+	var status, reason string
+	pool.QueryRow(ctx, `SELECT status, coalesce(reason,'') FROM ao.runs WHERE chat_id=$1`, id).Scan(&status, &reason)
+	if status != "ok" || !h.stopped.Load() {
+		t.Fatalf("the run ended %q (%q), stopped %v", status, reason, h.stopped.Load())
+	}
+	ms, _ := cs.Messages(ctx, id)
+	if last := ms[len(ms)-1]; last.Role != "agent" || last.Body != "done, the server stays up" {
+		t.Fatalf("the answer was not taken: %+v", ms)
+	}
+}

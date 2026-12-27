@@ -36,9 +36,10 @@ const sorted=(a,dir)=>{const s=[...a].sort((x,y)=>x.localeCompare(y,undefined,{n
   await p.reload();L.ok('the column order is kept after a reload',JSON.stringify(await heads(p))===JSON.stringify(after)&&JSON.stringify(await firstRow(p))===JSON.stringify(after));
   // the Inbox: the same table; a click on a row opens the item
   await p.goto(B+'/inbox');await p.screenshot({path:`${L.OUT}/tables-inbox-1440.png`});
-  const items=await p.locator('#inbox-list tr.ili[data-item]').count();
+  const items=await p.locator('#inbox-list tr.ili[data-item]:not([data-item^="call-"])').count();
   L.ok('1440: the Inbox is a table with a header row and the items',(await p.locator('#inbox-list table[data-table="inbox"] thead th').count())===3&&items>=3,`${items} items`);
-  await p.click('#inbox-list tr.ili >> nth=0 >> td[data-col="when"]');await p.waitForURL('**/inbox/*');
+  await p.click('#inbox-list tr.ili:not([data-item^="call-"]) >> nth=0 >> td[data-col="when"]') // a waiting call's line leads to its session, not to an item
+  await p.waitForURL('**/inbox/*');
   L.ok('a click anywhere on a row opens the item',/\/inbox\/\d+/.test(p.url()),p.url());
   await p.screenshot({path:`${L.OUT}/tables-inbox-item-1440.png`});
   await ctx.close()}

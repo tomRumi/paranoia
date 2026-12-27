@@ -89,3 +89,19 @@ func TestThePolicyNamesTheDeputysAgent(t *testing.T) {
 		t.Errorf("actions.DeputyAgent %q, deputy.Agent %q", actions.DeputyAgent, deputy.Agent)
 	}
 }
+
+// The image recipe actions are act calls like every other: a check run, which browses sites nobody vetted, is refused before the gateway is asked.
+func TestACheckRunCannotSaveAnImageRecipe(t *testing.T) {
+	asked := false
+	g := &actions.Gateway{Actions: actions.Registry(actions.Services{}), On: func(context.Context, string) (bool, error) { asked = true; return true, nil }}
+	s := New(Deps{Who: checkRun, Actions: g, ActorID: func(context.Context) (contract.ActorID, error) { return 42, nil }}, "tok")
+	for _, a := range []string{"environments_get_image", "environments_build_image"} {
+		if _, ok := g.ClassOf(a); !ok {
+			t.Fatalf("no action %s", a)
+		}
+		_, err := s.Call(context.Background(), 2, "act", `{"action":"`+a+`","input":{"project":"shop","recipe":{"Base":0}}}`)
+		if err == nil || !strings.Contains(err.Error(), "a check run does not act") || asked {
+			t.Errorf("%s from a check run: %v, gateway asked %v", a, err, asked)
+		}
+	}
+}

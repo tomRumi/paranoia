@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/domain/config"
 	"agent_orchestrator/pkg/domain/integrations"
 )
@@ -80,49 +81,73 @@ func (p poolSettings) Lookup(ctx context.Context, name string) ([]byte, bool, er
 	return raw, err == nil, err
 }
 
+// What the built-in server says of a failed call, in the result's _meta (RunProposal reads it): a command that never started, or one of which nobody knows how it ended.
+const (
+	sshOutcome    = "paranoia/outcome"
+	sshNotStarted = "not-started"
+	sshUnknown    = "unknown"
+	sshRefused    = "refused" // the server's list of allowed commands does not allow it
+)
+
+func sshNotRun(why string) *mcp.CallToolResult {
+	res := toolError(why)
+	res.Meta = mcp.Meta{sshOutcome: sshNotStarted}
+	return res
+}
+
 func (b *Broker) sshCall(ctx context.Context, sg ServerGrant, run int64, args json.RawMessage) *mcp.CallToolResult {
 	var in struct{ Host, User, Command string }
 	if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.Host) == "" || strings.TrimSpace(in.Command) == "" || strings.ContainsRune(in.Command, 0) {
-		return toolError("run needs a host, a user and a command")
+		return sshNotRun("run needs a host, a user and a command")
 	}
 	if !sshUserRe.MatchString(in.User) {
-		return toolError("the user name is not a plain user name")
+		return sshNotRun("the user name is not a plain user name")
 	}
 	if strings.ContainsAny(in.Host, " \t\n/@") {
-		return toolError("the host is not a host name or address")
+		return sshNotRun("the host is not a host name or address")
+	}
+	command, err := b.allowedCommand(ctx, sg.Name, in.Command) // before the vault, DNS and the connection; this covers a call the owner confirmed (RunProposal)
+	if err != nil {
+		res := toolError(err.Error())
+		res.Meta = mcp.Meta{sshOutcome: sshRefused}
+		return res
 	}
 	if b.Pool != nil {
 		if err := refuseNeverHost(ctx, b.Pool, sg.Name, "ssh://"+in.Host); err != nil {
-			return toolError(err.Error())
+			return sshNotRun(err.Error())
 		}
 	}
 	dial, err := b.sshTarget(ctx, in.Host)
 	if err != nil {
-		return toolError(err.Error())
+		return sshNotRun(err.Error())
 	}
 	lim, err := b.sshSettings(ctx)
 	if err != nil {
-		return toolError(err.Error())
+		return sshNotRun(err.Error())
 	}
 	if sg.Access {
 		if sg, err = b.sshLogin(ctx, sg, in.User, SSHHost(in.Host)); err != nil {
-			return toolError(err.Error())
+			return sshNotRun(err.Error())
 		}
 	}
 	if sg.Cred == nil || sg.Scheme != integrations.SignInSSHKey || sg.credentialFitsScheme() != nil {
-		return toolError(fmt.Sprintf("%s has no SSH key", sg.Name))
+		return sshNotRun(fmt.Sprintf("%s has no SSH key", sg.Name))
 	}
 	key, kerr := b.Vault.Read(ctx, sg.Cred.Mount, sg.Cred.Path, sg.Cred.Field)
 	kh, herr := b.Vault.Read(ctx, sg.Cred.Mount, sg.Cred.Path, sshKnownHostsFd)
 	if kerr != nil || herr != nil || key == "" || kh == "" {
-		return toolError(fmt.Sprintf("the credential of %s has no usable %s and %s in the vault", sg.Name, integrations.SSHKeyField, sshKnownHostsFd))
+		return sshNotRun(fmt.Sprintf("the credential of %s has no usable %s and %s in the vault", sg.Name, integrations.SSHKeyField, sshKnownHostsFd))
 	}
 	if err := b.noteUse(ctx, sg.Cred, run, "ssh as "+in.User+" to "+in.Host); err != nil { // audited before the key is used: no record, no call
-		return toolError(err.Error())
+		return sshNotRun(err.Error())
 	}
-	res, err := sshRun(ctx, []byte(key), []byte(kh), in.Host, dial, in.User, in.Command, lim)
-	if err != nil {
-		return toolError(err.Error())
+	res, err := sshRun(ctx, []byte(key), []byte(kh), in.Host, dial, in.User, command, lim)
+	if errors.Is(err, contract.ErrOutcomeUnknown) {
+		lost := toolError(err.Error())
+		lost.Meta = mcp.Meta{sshOutcome: sshUnknown}
+		return lost
+	} else if err != nil {
+		return sshNotRun(err.Error())
 	}
 	return sshResultOf(res, lim)
 }
@@ -138,5 +163,9 @@ func sshResultOf(r sshResult, lim sshLimits) *mcp.CallToolResult {
 		fmt.Fprintf(&sb, "the command wrote more than %d bytes and was ended; this is the first %d (Limits page: SSH output kept)\n", lim.MaxOutput, lim.MaxOutput)
 	}
 	fmt.Fprintf(&sb, "--- stdout ---\n%s\n--- stderr ---\n%s\n", r.Stdout, r.Stderr)
-	return &mcp.CallToolResult{IsError: r.ExitCode != 0 || r.TimedOut, Content: []mcp.Content{&mcp.TextContent{Text: sb.String()}}}
+	res := &mcp.CallToolResult{IsError: r.ExitCode != 0 || r.TimedOut, Content: []mcp.Content{&mcp.TextContent{Text: sb.String()}}}
+	if r.TimedOut || r.Truncated { // ended by us halfway
+		res.Meta = mcp.Meta{sshOutcome: sshUnknown}
+	}
+	return res
 }

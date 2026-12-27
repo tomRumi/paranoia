@@ -64,6 +64,9 @@
     "ro_strategy": "gateway_allowlist",
     "tools": {
      "decide_notes": "read",
+     "record_look": "read",
+     "curate_note": "read",
+     "submit_memory_pages": "read",
      "list_cards": "read",
      "get_card": "read",
      "get_change": "read",

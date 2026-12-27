@@ -28,8 +28,8 @@ const (
 // BackupStatusPath is where the nightly backup (ops/nightly-backup.sh, root) writes its outcome, unless AO_BACKUP_STATUS says otherwise.
 const BackupStatusPath = "/var/lib/paranoia/backup/ao.json"
 
-// Backup is how the app sees the nightly backup: its status file ({at: RFC3339 UTC, ok, step, error, snapshot, offsite}), and when this process started (a file that is missing
-// counts against the backup only once this process has run for BackupLate itself).
+// Backup is how the app sees the nightly backup: its status file ({at: RFC3339 UTC, ok, step, error, snapshot, offsite, held, accept}), and when this process started (a file that
+// is missing counts against the backup only once this process has run for BackupLate itself).
 type Backup struct {
 	Path    string
 	Started time.Time
@@ -37,7 +37,7 @@ type Backup struct {
 	Read    func(path string) ([]byte, error) // default os.ReadFile
 }
 
-// Cause raises backup.failed while the last run reports ok false, and backup.late while the last run is older than BackupLate (or there is no file and this process is that old).
+// Cause raises backup.failed while the last run reports ok false, backup.held while a restored install waits for the owner's acceptance (ops/restore.sh), and backup.late while the last run is older than BackupLate (or there is no file and this process is that old).
 // A file that does not parse, or has no time, is a check error: the Watch raises ops.check:backup by itself after FailRounds.
 func (b Backup) Cause() Cause {
 	return Cause{Name: "backup", Check: func(context.Context) ([]Signal, error) {
@@ -54,16 +54,18 @@ func (b Backup) Cause() Cause {
 			if late.Firing {
 				late.Text = "No nightly backup has finished in 26 h: the status file " + b.Path + " does not exist."
 			}
-			return []Signal{{Key: "backup.failed"}, late}, nil
+			return []Signal{{Key: "backup.failed"}, {Key: "backup.held"}, late}, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		var st struct {
-			At    string `json:"at"`
-			OK    bool   `json:"ok"`
-			Step  string `json:"step"`
-			Error string `json:"error"`
+			At     string `json:"at"`
+			OK     bool   `json:"ok"`
+			Step   string `json:"step"`
+			Error  string `json:"error"`
+			Held   bool   `json:"held"`
+			Accept string `json:"accept"`
 		}
 		if err := json.Unmarshal(raw, &st); err != nil {
 			return nil, fmt.Errorf("the backup status %s does not parse: %w", b.Path, err)
@@ -76,11 +78,15 @@ func (b Backup) Cause() Cause {
 		if failed.Firing {
 			failed.Text = fmt.Sprintf("The nightly backup failed at step %s: %s", clip(st.Step, 80), clip(st.Error, 300))
 		}
+		held := Signal{Key: "backup.held", Firing: st.Held}
+		if held.Firing {
+			held.Text = "This install was restored from a backup and waits for your acceptance: until then nothing is saved off this server. Accept with: " + clip(st.Accept, 200)
+		}
 		late := Signal{Key: "backup.late", Firing: now().Sub(at) > BackupLate}
 		if late.Firing {
 			late.Text = "No nightly backup has finished in 26 h: the last one ran " + dur(now().Sub(at).Seconds()) + " ago."
 		}
-		return []Signal{failed, late}, nil
+		return []Signal{failed, held, late}, nil
 	}}
 }
 

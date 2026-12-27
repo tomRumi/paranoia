@@ -3,7 +3,6 @@
 package chat
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,8 +24,8 @@ import (
 	"agent_orchestrator/pkg/blockfix"
 	"agent_orchestrator/pkg/boximages"
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/hold"
-	"agent_orchestrator/pkg/progress"
 	"agent_orchestrator/pkg/store"
 )
 
@@ -140,8 +139,8 @@ func (r *Runner) Insert(ctx context.Context, t Turn, link ...func(pgx.Tx, int64)
 		VALUES ($1,$2,$3,$4,'work','starting',$5,$6,(SELECT id FROM ao.instruction_versions WHERE project_id IS NULL ORDER BY version DESC LIMIT 1),$7,$8,$9,$10,$11,$12,$13,'chat',NULLIF($14::bigint,0),
 			(SELECT g.id FROM ao.goals_versions g JOIN ao.projects p ON p.id=g.project_id WHERE p.id=coalesce(NULLIF($14::bigint,0),(SELECT id FROM ao.projects WHERE kind='system'))
 				AND btrim(p.goals)<>'' ORDER BY g.version DESC LIMIT 1),
-			-- attended: a chat turn a person typed (its chat has no schedule, is not the deputy-owner's own for a project and does not decide memory notes): the one fact that opens its egress and holds its writes (migration 0744)
-			$2::text='chat' AND $3::bigint IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=$3::bigint AND (ch.schedule_id IS NOT NULL OR ch.runs_project_id IS NOT NULL OR ch.decides_notes)),
+			-- attended: a chat turn a person typed (its chat has no schedule, is not the deputy-owner's own for a project and does not decide or curate memory notes and looks at no alerts): the one fact that opens its egress and holds its writes (migration 0744)
+			$2::text='chat' AND $3::bigint IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ao.chats ch WHERE ch.id=$3::bigint AND (ch.schedule_id IS NOT NULL OR ch.runs_project_id IS NOT NULL OR ch.decides_notes OR ch.curates_step<>'' OR ch.looks_at_alerts)),
 			-- a session about a project works by that project's instructions too
 			CASE WHEN $2::text='chat' THEN (SELECT id FROM ao.instruction_versions WHERE project_id=NULLIF($14::bigint,0) ORDER BY version DESC LIMIT 1) END)
 		ON CONFLICT (run_key) DO NOTHING`, t.RunKey, t.Kind, chat, agentID, t.Mode, avID, evID, digest, hvID, provID, model, effort, ContainerName(t.RunKey), t.Project)
@@ -316,12 +315,16 @@ func (r *Runner) Run(ctx context.Context, runID int64, t Turn) Outcome {
 	if poll <= 0 {
 		poll = 2 * time.Second
 	}
+	resultTaken := false // the run was stopped because its result is in (progress Done)
 	for {
 		ictx, done := context.WithTimeout(ctx, inspectBound)
 		st, err := r.L.Inspect(ictx, name)
 		done()
 		switch {
 		case err == nil && st.Exists && st.Status == "exited":
+			if resultTaken { // stopped by this runner, its result in: the turn ended well
+				st.ExitCode, st.OOMKilled = 0, false
+			}
 			status, reason := r.exitWords(ctx, runID, st)
 			o := r.end(ctx, runID, name, status, reason, &st)
 			return o
@@ -331,14 +334,8 @@ func (r *Runner) Run(ctx context.Context, runID int64, t Turn) Outcome {
 			if r.stoppedFor(ctx, runID, removeBound) { // the graceful stop did not take: the container is removed
 				return r.end(ctx, runID, name, "cancelled", "", nil)
 			}
-			clean := func(line string) (string, error) { return r.cleanQuote(ctx, runID, line) }
-			if v, perr := progress.Check(ctx, r.DB, cmp.Or(r.Unit, time.Minute), runID, clean); perr == nil && v.Hung { // the one hung-run rule; an error means it could not tell, and the run goes on
-				why := v.Words
-				if err != nil {
-					said, _ := Cut(Text(err.Error()), 160)
-					why = "podman does not answer (" + said + "); " + why
-				}
-				return r.end(ctx, runID, name, "timeout", why, nil)
+			if o, over := r.holdToLimits(ctx, runID, name, err, &resultTaken); over {
+				return o
 			}
 		}
 		select {
@@ -521,11 +518,8 @@ func (r *Runner) reply(name string, st *contract.ContainerState) string {
 	return ""
 }
 
-// Text is what an agent wrote as the database takes it: bytes that are not UTF-8 (a read cut inside a character, a binary page) become U+FFFD and NUL bytes are taken out. A line Postgres
-// refuses is a line lost, so every agent text that becomes a line goes through this.
-func Text(s string) string {
-	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
-}
+// Text is what an agent wrote as the database takes it (cut.Text): every agent text that becomes a line goes through this.
+func Text(s string) string { return cut.Text(s) }
 
 // Cut is s cut to at most n bytes on a character boundary, and whether it was cut.
 func Cut(s string, n int) (string, bool) {

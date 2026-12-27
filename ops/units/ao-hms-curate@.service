@@ -1,0 +1,19 @@
+# One curation request (ops/units/ao-hms-curate.socket): as the memory service's user, in its environment, with write access to its home only.
+[Unit]
+Description=Paranoia: one curation request to the memory service
+CollectMode=inactive-or-failed
+
+[Service]
+User=@HMS_U@
+Group=@HMS_U@
+Environment=HMS_HOME=@HMS_DIR@ HMS_TOKENS_DIR=@BRK_HOME@/hms-tokens
+ExecStart=@ROOTBIN@/ao-hms-curate @ROOTBIN@/hms
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=15min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@HMS_DIR@

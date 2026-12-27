@@ -9,3 +9,5 @@ path "agent_orchestrator/metadata/memory/ao-p-*" { capabilities = ["list", "read
 path "agent_orchestrator/metadata/credentials/*" { capabilities = ["list", "read", "delete"] }
 path "agent_orchestrator/metadata/codehosts/*"   { capabilities = ["list", "read", "delete"] }
 path "agent_orchestrator/metadata/providers/*"   { capabilities = ["list", "read", "delete"] }
+# the backup password alone rebuilds the install, vault and seal key included: root's backup role only (backup.hcl), never the broker.
+path "agent_orchestrator/data/services/backup" { capabilities = ["deny"] }

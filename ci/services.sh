@@ -62,6 +62,7 @@ may_recreate() { local o; [ "${STACK_OWNER:-}" = 1 ] || { stale "$1"; return 1; 
   o=$(others_attached "$1"); [ -z "$o" ] && return 0
   echo "REFUSED: stack part $1 has to be recreated (its inputs changed) but item(s) with pid$o are attached to it; a shared container is never recreated under a running item. Run ci/stack up when nothing is attached." >&2; return 1; }
 
+# The release's Go tests run here, many at once and each with its own connections; a connection is a process, so processes and memory go with max_connections (as ci/offbox/test.sh).
 H_pg() { inputs "$IMG_PG" "$(declare -f up_pg)"; }
 up_pg() {
   local h; h=$(H_pg)
@@ -71,10 +72,10 @@ up_pg() {
     rmc 2 aoci-pg
     mkdir -p "$PGSOCK" "$PGDATA"; chmod 700 "$PGSOCK" "$PGDATA"
     podman run -d --name aoci-pg --label ao.instance=ci --label ao.inputs=$h --userns keep-id:uid=$(id -u),gid=$(id -g) --user $(id -u):$(id -g) \
-      --network none --memory 512m --pids-limit 200 \
+      --network none --memory 1g --pids-limit 400 \
       -e POSTGRES_USER=ao_ci -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_INITDB_ARGS="--auth-local=trust" -e PGDATA=/pgdata \
       -v "$PGDATA":/pgdata:rw -v "$PGSOCK":/var/run/postgresql:rw "$IMG_PG" \
-      postgres -c listen_addresses= -c unix_socket_directories=/var/run/postgresql -c archive_mode=on -c archive_command=/bin/true -c fsync=off >/dev/null
+      postgres -c listen_addresses= -c unix_socket_directories=/var/run/postgresql -c archive_mode=on -c archive_command=/bin/true -c fsync=off -c max_connections=300 >/dev/null
   fi
   for i in $(seq 1 90); do
     l=$(podman logs aoci-pg 2>&1 || true)   # the image's first start runs a temporary server; wait for the real one

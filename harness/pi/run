@@ -59,7 +59,8 @@ start|deliver)
   # skills, Pi's own way (Pi 1.5.0 docs/cli.md:200-203; in its binary `this.noSkills ? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)`): --no-skills drops every
   # discovered skill (its agent directory, ~/.agents/skills, a repository's own), and each --skill loads one folder the launcher mounted at /skills/<name>
   sk=(--no-skills); while IFS= read -r d; do sk+=(--skill "$d"); done < <(skill_dirs)
-  run_streamed "$RAW" "$FILTER" "$PI" --mode json --provider p --model "$model" "${think[@]}" "${sys[@]}" "${sk[@]}" --session-id "$sid" "$prompt"
+  ask_with "$prompt"
+  run_streamed "$RAW" "$FILTER" "$PI" --mode json --provider p --model "$model" "${think[@]}" "${sys[@]}" "${sk[@]}" --session-id "$sid" ${ASK[@]+"${ASK[@]}"}
   supervise turns; rc=$RC; capped="$CAP"; note_session
   # what it received: as passed (Pi reports no list of what it loaded; --no-skills keeps exactly the --skill paths, and its system prompt lists them)
   received_write "pi: as passed (pi does not report what it loaded)" "$(skill_dirs | xargs -r -n1 basename | jq -Rsc 'split("\n")|map(select(length>0))')" "$(jq -c '[.mcp[]? | select(.url or .command) | .name]' $ROLE 2>/dev/null)"
@@ -73,7 +74,7 @@ start|deliver)
   # the answer is everything the agent wrote, not only the last message; a run that failed or was capped keeps its last words. A message that failed and was retried is left out.
   whole=; [ -z "$capped" ] && [ "$cls" = 0 ] && [ "$rc" -eq 0 ] && whole="$(jq -s '[.[]|select(.type=="message_end" and .message.role=="assistant" and .message.stopReason!="error")|.message.content[]?|if .type=="text" then {t:"text",text} elif .type=="toolCall" then {t:"tool"} else empty end]' "$RAW" 2>/dev/null | answer_text)"
   printf '%s\n' "${whole:-$last}" > "/outbox/turn-$(date +%s).txt"
-  jq -s --arg sid "$sid" --arg model "$model" --arg stop "${capped:-$ended}" --arg sum "${last:0:500}" --arg note "$SESSION_NOTE" --argjson turns "${turns_work:-0}" '[.[]|select(.type=="message_end" and .message.role=="assistant")] as $a | {session_note:$note, session:$sid, model:$model, turns:$turns, input_tokens:([$a[].message.usage|(.input+.cacheRead+.cacheWrite)]|add // 0), output_tokens:([$a[].message.usage.output]|add // 0), cache_tokens:([$a[].message.usage.cacheRead]|add // 0), tool_calls:([.[]|select(.type=="tool_execution_start")]|length), stop_reason:$stop, exit:0, summary:$sum}' "$RAW" > /outbox/result.json 2>/dev/null
+  jq -s --arg sid "$sid" --arg model "$model" --arg stop "${capped:-$ended}" --arg sum "${last:0:500}" --arg note "$SESSION_NOTE" --argjson turns "${turns_work:-0}" '[.[]|select(.type=="message_end" and .message.role=="assistant")] as $a | {session_note:$note, session:$sid, model:$model, turns:$turns, tool_calls:([.[]|select(.type=="tool_execution_start")]|length), stop_reason:$stop, exit:0, summary:$sum} + ([$a[].message.usage|select(.input+.output+.cacheRead+.cacheWrite > 0)] as $u | if ($u|length)==0 then {} else {model_calls:($u|length), input_tokens:([$u[]|.input+.cacheRead+.cacheWrite]|add), output_tokens:([$u[].output]|add), cache_tokens:([$u[].cacheRead]|add)} end)' "$RAW" > /outbox/result.json 2>/dev/null
   report_limit "$lim"
   [ -n "$capped" ] && echo "{\"stop_reason\":\"$capped\"}" > /outbox/capped.json
   do_export /outbox/export

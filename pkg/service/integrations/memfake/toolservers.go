@@ -175,6 +175,14 @@ func (t toolServers) Save(ctx context.Context, w integrations.ToolServerSave) (i
 	if err := w.Validate(); err != nil {
 		return 0, false, err
 	}
+	if w.SetCommands && len(s.Commands) > 0 {
+		if !s.Builtin() {
+			return 0, false, contract.Refuse(422, "A list of allowed commands is for an SSH server alone.")
+		}
+		if err := integrations.CheckCommandList(s.Commands); err != nil {
+			return 0, false, err
+		}
+	}
 	if !st.actors[w.By] {
 		return 0, false, fmt.Errorf("actor %d does not exist", w.By)
 	}
@@ -196,6 +204,12 @@ func (t toolServers) Save(ctx context.Context, w integrations.ToolServerSave) (i
 			return 0, false, contract.Refuse(409, "The server %q is started inside the run (stdio); it has no address. A server's kind does not change: add the HTTP server under another name.", s.Name)
 		}
 		return 0, false, contract.Refuse(409, "The server %q is an HTTP server; a server's kind does not change: add the one started inside the run under another name.", s.Name)
+	}
+	if have != nil && have.Commands != nil && !w.SetCommands && s.Transport == integrations.TransportHTTP && !s.Builtin() {
+		if !w.Person {
+			return 0, false, nil
+		}
+		return 0, false, contract.Refuse(409, "The server %q is an SSH server that runs only a list of allowed commands; it does not become another kind of server by this save. Choose \"Any command\" on its page under Tool servers first.", s.Name)
 	}
 	row := st.merged(w, have, credProject)
 	classTools(&row, w)
@@ -226,6 +240,12 @@ func (st *state) merged(w integrations.ToolServerSave, have *server, credProject
 	row := server{ToolServer: s, writtenBy: w.By}
 	row.UsedBy, row.Seeded, row.By, row.LastCheck = nil, false, fmt.Sprint(w.By), integrations.Check{}
 	row.Tools, row.Command = slices.Clone(s.Tools), slices.Clone(s.Command)
+	row.Commands = nil
+	if w.SetCommands && len(s.Commands) > 0 {
+		row.Commands = slices.Clone(s.Commands)
+	} else if !w.SetCommands && have != nil {
+		row.Commands = slices.Clone(have.Commands)
+	}
 	if s.Transport == integrations.TransportStdio {
 		row.Auth, row.AllRuns = integrations.ToolAuth{Kind: integrations.SignInNone}, false
 	}

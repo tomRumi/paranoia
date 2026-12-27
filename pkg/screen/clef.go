@@ -86,6 +86,15 @@ func (errOverContext) Error() string {
 // overlap is how far each half reaches past the cut (bytes, about a thousand tokens): a phrase across the cut is whole in one half.
 const overlap = 4096
 
+// cannotScore is a refusal of the text itself (ErrUnscorable).
+type cannotScore string
+
+func (c cannotScore) Error() string      { return string(c) }
+func (cannotScore) Is(target error) bool { return target == ErrUnscorable }
+func (errOverContext) Is(target error) bool {
+	return target == ErrUnscorable
+}
+
 // Score asks clef. The score is max(P(a), noul). A text the API refuses as over its context (422) is split in two near the middle, the halves overlapping by `overlap` on
 // each side of the cut, and each half scored, again on a 422; the highest score of the parts is the text's, so an injection in one part leads. Every other way the answer can be
 // unusable is an error: a non-200, a 422 on a text under splitMin, a missing, null or refused answer, a probability outside [0,1], or truncated:true.
@@ -156,6 +165,8 @@ func (c Clef) scoreOnce(ctx context.Context, text string) (Score, error) {
 	switch {
 	case resp.StatusCode == http.StatusUnprocessableEntity:
 		return Score{}, errOverContext{}
+	case resp.StatusCode == http.StatusRequestEntityTooLarge:
+		return Score{}, cannotScore("the scorer answered HTTP 413: the text is too large")
 	case resp.StatusCode != http.StatusOK:
 		return Score{}, fmt.Errorf("the scorer answered HTTP %d", resp.StatusCode)
 	}
@@ -173,7 +184,7 @@ func (c Clef) scoreOnce(ctx context.Context, text string) (Score, error) {
 // clefValue is the one reading of an answer: max(P(a), noul), or why there is none.
 func clefValue(r clefResponse) (float64, map[string]float64, error) {
 	if r.Truncated {
-		return 0, nil, errors.New("the scorer read only a prefix of the text (truncated)")
+		return 0, nil, cannotScore("the scorer read only a prefix of the text (truncated)")
 	}
 	ch, ok := r.Answers[qChoice]
 	if !ok || ch.Type != "choice" {

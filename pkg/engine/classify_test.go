@@ -11,10 +11,12 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/ready"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // The exit table (design 4.5) and the look at a running container, walked with no database: what one look decides, and nothing else.
 func TestClassifyIsTheExitTable(t *testing.T) {
+	dbtest.Parallel(t)
 	now := time.Now()
 	started := now.Add(-time.Minute)
 	live := &liveRun{Name: "ao-x", Provider: "p", StartedAt: &started}
@@ -76,6 +78,7 @@ func TestClassifyIsTheExitTable(t *testing.T) {
 // A question the run left open parks it, but only when the turn ended well: a crash or a cap with a question open is still a crash or a cap, and a question changes nothing about a run
 // that is still going.
 func TestAnOpenQuestionParksOnlyARunThatExitedZero(t *testing.T) {
+	dbtest.Parallel(t)
 	r := &liveRun{Name: "c", Provider: "p"}
 	for _, c := range []struct {
 		name   string
@@ -102,6 +105,7 @@ func TestAnOpenQuestionParksOnlyARunThatExitedZero(t *testing.T) {
 
 // E7 (design 8.4): a run that stopped at a cap says which cap and what it last said, on the card; the owner reads the card, not the run page. Without a report the sentence is the generic one.
 func TestAStoppedRunSaysWhichCapAndWhatItLastSaid(t *testing.T) {
+	dbtest.Parallel(t)
 	now := time.Now()
 	started := now.Add(-time.Minute)
 	run := &liveRun{Name: "ao-x", Provider: "p", StartedAt: &started}
@@ -131,6 +135,7 @@ func TestAStoppedRunSaysWhichCapAndWhatItLastSaid(t *testing.T) {
 
 // A container that exited whose work could not be taken back is Blocked INFRA whatever its exit said (a pass, a question, a failure): the work belongs to the card and the next agent needs it.
 func TestClassifyBlocksARunWhoseWorkWasNotTakenBack(t *testing.T) {
+	dbtest.Parallel(t)
 	now := time.Now()
 	started := now.Add(-time.Minute)
 	live := &liveRun{Name: "ao-x", Provider: "p", StartedAt: &started}
@@ -153,6 +158,7 @@ func TestClassifyBlocksARunWhoseWorkWasNotTakenBack(t *testing.T) {
 
 // could_not_finish carries a cause and needs (the broker requires both): the cause is the Blocked tag, the tile says who waits for what, and the run itself ends failed INFRA or AGENT (runs have no OWNER tag).
 func TestCouldNotFinishCauseIsTheTag(t *testing.T) {
+	dbtest.Parallel(t)
 	now := time.Now()
 	started := now.Add(-time.Minute)
 	live := &liveRun{Name: "ao-x", Provider: "p", StartedAt: &started}
@@ -172,6 +178,7 @@ func TestCouldNotFinishCauseIsTheTag(t *testing.T) {
 // A could_not_finish whose cause is infra and that names the programs the run's environment lacks is an environment problem the image fixes, for any program of any stack: the card blocks
 // as INFRA with the words naming them, and the block records the Image page's recipe section as its fix. A report that names none, or whose cause is not infra, stays the agent's word.
 func TestAMissingProgramInTheEnvironmentIsAnImageProblemWithItsFix(t *testing.T) {
+	dbtest.Parallel(t)
 	now := time.Now()
 	started := now.Add(-time.Minute)
 	live := &liveRun{Name: "ao-x", Provider: "p", StartedAt: &started}
@@ -203,6 +210,7 @@ func TestAMissingProgramInTheEnvironmentIsAnImageProblemWithItsFix(t *testing.T)
 // Run e, 4.3: a harness that exits 13 after the broker refused its pass for a reason of the project's configuration is a configuration stop, not a crash: no retry, the refusal's own
 // sentence, and the page that fixes it. Exit 13 with no such refusal stays the retried crash.
 func TestExit13AfterAConfigurationRefusalIsAStopWithItsFixNotARetry(t *testing.T) {
+	dbtest.Parallel(t)
 	now := time.Now()
 	started := now.Add(-time.Minute)
 	run := &liveRun{Name: "ao-x", Provider: "p", StartedAt: &started}
@@ -232,6 +240,7 @@ func (agentLeft) AgentFault() bool { return true }
 // Real run 3 (problem 10): the engineer left README.md uncommitted and the card was Blocked INFRA "setup problem", though no setup is wrong and the owner can fix nothing. Work that the agent left
 // outside the card's branch is the AGENT's; a take-back that failed for the box (a bundle, a timeout) stays INFRA.
 func TestClassifyCallsWorkTheAgentLeftUncommittedTheAgentsAndNotTheSetups(t *testing.T) {
+	dbtest.Parallel(t)
 	now := time.Now()
 	started := now.Add(-time.Minute)
 	live := &liveRun{Name: "ao-x", Provider: "p", StartedAt: &started}

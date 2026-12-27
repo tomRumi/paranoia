@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"agent_orchestrator/pkg/progress"
 )
 
 // The Limits rows of a session's end: after how many hours without a message an open session ends, and how many days after its end it is deleted. 0: never.
@@ -241,4 +244,29 @@ func (c *Chats) setting(ctx context.Context, key string, def int64) int64 {
 // Limit reads a whole-number row of the Limits page for a screen that says what it does; def when it is not set.
 func (c *Chats) Limit(ctx context.Context, key string, def int64) int64 {
 	return c.setting(ctx, key, def)
+}
+
+// holdToLimits asks the one hung-run rule about a run that has not ended; over says it was ended here. A run whose result is in and that only waits (progress Done) is stopped and marked
+// in taken, so that the exit the caller reads next counts as the turn's good end.
+func (r *Runner) holdToLimits(ctx context.Context, runID int64, name string, inspected error, taken *bool) (o Outcome, over bool) {
+	clean := func(line string) (string, error) { return r.cleanQuote(ctx, runID, line) }
+	v, perr := progress.Check(ctx, r.DB, cmp.Or(r.Unit, time.Minute), runID, clean)
+	switch {
+	case perr != nil: // it could not tell, and the run goes on
+	case v.Done && (*taken || inspected != nil): // the stop did not take, or podman does not say: the end removes the container
+		return r.end(ctx, runID, name, "ok", "", nil), true
+	case v.Done:
+		*taken = true
+		sctx, cancel := context.WithTimeout(ctx, stopGrace+removeBound)
+		defer cancel()
+		r.L.Stop(sctx, name, stopGrace)
+	case v.Hung:
+		why := v.Words
+		if inspected != nil {
+			said, _ := Cut(Text(inspected.Error()), 160)
+			why = "podman does not answer (" + said + "); " + why
+		}
+		return r.end(ctx, runID, name, "timeout", why, nil), true
+	}
+	return Outcome{}, false
 }

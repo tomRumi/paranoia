@@ -3,17 +3,45 @@ package launcher
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-// TrashKeep is how long a finished card's workspaces stay in trash/ before they are wiped (design 9.4: "go to trash/ after export of transcripts, wiped at 14 days").
+// TrashKeep is how long a finished card's workspaces stay in trash/ before they are wiped (design 9.4: "go to trash/ after export of transcripts, wiped at 14 days"); sooner on a nearly full disk (cmd/ao/trash.go).
 const TrashKeep = 14 * 24 * time.Hour
 
+// trashFloor is how far back a day's date must be before its folder may go ahead of TrashKeep (cmd/ao trashEarly, a disk nearly full): today's and yesterday's stay, so everything has at least 24 hours.
+const trashFloor = 48 * time.Hour
+
+// TrashDays names the days in trash, oldest first: those past TrashKeep, and those old enough to go early. What is not a folder named as a date is neither.
+func TrashDays(runDir string, now time.Time) (overdue, early []string, err error) {
+	ents, err := os.ReadDir(filepath.Join(runDir, "trash")) // sorted by name, so by date
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	for _, e := range ents {
+		t, perr := time.Parse("2006-01-02", e.Name())
+		if perr != nil || !e.IsDir() {
+			continue
+		}
+		switch age := now.Sub(t); {
+		case age >= TrashKeep:
+			overdue = append(overdue, e.Name())
+		case age >= trashFloor:
+			early = append(early, e.Name())
+		}
+	}
+	return overdue, early, err
+}
+
+// WipeTrashDay deletes the trash of one day that TrashDays named.
+func WipeTrashDay(runDir, day string) error { return wipe(filepath.Join(runDir, "trash"), day) }
+
 // SweepWorkspaces moves the workspaces (<runDir>/ws-<card uid>-<agent>, one per agent per card) of the cards whose environments are over (Done; a subtask also needs its parent Done: cmd/ao endedCards) to <runDir>/trash/<date>/, and wipes what has been in trash longer than
-// TrashKeep. The caches of a Done card's workspaces (cachePaths) are deleted at once, before the move, also in a workspace that stays and in one already in trash. The workspaces of a card stay where they are until it is Done: a send-back round, an answer and a Re-run all continue in them. A run's own directory (config, outbox: the transcript)
+// TrashKeep (on a disk nearly full the oldest days go sooner: TrashDays). The caches of a Done card's workspaces (cachePaths) are deleted at once, before the move, also in a workspace that stays and in one already in trash. The workspaces of a card stay where they are until it is Done: a send-back round, an answer and a Re-run all continue in them. A run's own directory (config, outbox: the transcript)
 // is not a workspace and is not touched. untaken names the workspaces (by directory name) whose last rw run has no record that its work was taken back into the project's repository: such a
 // workspace may hold the only copy of a commit, so it stays and is reported. One workspace that cannot be moved is reported and the sweep goes on; the error returned joins them. dry only
 // reports. It returns one line per action.

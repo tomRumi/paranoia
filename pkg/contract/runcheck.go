@@ -8,6 +8,12 @@ const RunCheckTool = "run_check"
 // DecideNotesTool is the one tool of a run that decides memory notes (pkg/deputy/notes; the server is deputy_tools).
 const DecideNotesTool = "decide_notes"
 
+// CurateNoteTool and SubmitPagesTool: the one tool of a memory curation run that decides new notes, and of one that merges verified notes (pkg/deputy/curate).
+const (
+	CurateNoteTool  = "curate_note"
+	SubmitPagesTool = "submit_memory_pages"
+)
+
 // RunCheckNotify is the channel the broker notifies when it wrote a command for the app to start.
 const RunCheckNotify = "ao_run_check"
 

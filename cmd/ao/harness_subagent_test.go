@@ -47,7 +47,7 @@ func TestClaudeRunSetsTheSubagentModelBeforeTheCLIStarts(t *testing.T) {
 	}
 	s := string(b)
 	set := strings.Index(s, `subagent_model_env CLAUDE_CODE_SUBAGENT_MODEL "$model"`)
-	start := strings.Index(s, `run_streamed "$RAW" "$FILTER" "$CC" -p "$prompt"`)
+	start := strings.Index(s, `run_streamed "$RAW" "$FILTER" "$CC" -p`)
 	model := strings.Index(s, `model="$(rj .model)"`)
 	if model < 0 || set < model || start < set {
 		t.Fatalf("order in harness/claude/run: model %d, subagent env %d, CLI start %d", model, set, start)

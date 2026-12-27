@@ -15,7 +15,7 @@ tools=$(awk -F'\t' '$1=="tool"{print $2}' "$f")
 rc=0
 for s in ${skills[@]+"${skills[@]}"}; do
   # a read counts when the line that follows it (the harness writes "result ok" or "result failed" after each call) is not a failure
-  if echo "$tools" | awk -v p="/skills/$s/SKILL.md" 'index($0,p){m=1; next} m&&/^result failed/{m=0} m&&/^result ok/{ok=1} END{exit !(ok||m)}'; then echo "ok   ($role): read /skills/$s/SKILL.md"; else echo "FAIL ($role): no read of /skills/$s/SKILL.md"; rc=1; fi
+  if echo "$tools" | awk -v p="/skills/$s/SKILL.md" 'index($0,p){m=1; next} m&&/^(helper: )?result failed/{m=0} m&&/^(helper: )?result ok/{ok=1} END{exit !(ok||m)}'; then echo "ok   ($role): read /skills/$s/SKILL.md"; else echo "FAIL ($role): no read of /skills/$s/SKILL.md"; rc=1; fi
 done
 if [ $recall = 1 ]; then
   if grep -qE '^mcp__(project|agent|shared)_memory__recall( |$)' < <(echo "$tools"); then echo "ok   ($role): a recall call: $(echo "$tools" | grep -E '^mcp__(project|agent|shared)_memory__recall' | head -n 1 | cut -c1-90)"; else echo "FAIL ($role): no recall call"; rc=1; fi

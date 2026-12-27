@@ -40,10 +40,15 @@ func Get[T any](ctx context.Context, s Source, k Key[T]) (T, error) {
 	return v, nil
 }
 
+// The hours alert_look_hours may hold.
+const AlertLookHoursMin, AlertLookHoursMax = 1, 168
+
 // The settings M3 reads through Get (design M3 §2.2); the other keys move in M7.
 var (
 	// AllowUnattendedOAuth lets the deputy-owner start checks on its own on an OAuth provider. A missing row keeps checks waiting for Check now.
 	AllowUnattendedOAuth = Key[bool]{Name: "allow_unattended_oauth", Default: false}
+	// AlertLookHours is how often the same open problem may wake the deputy-owner, in hours (pkg/deputy/looks).
+	AlertLookHours = Key[int]{Name: "alert_look_hours", Default: 6}
 	// SkillsRepo is the address a new box clones the local skills from; "" means this box's own directory.
 	SkillsRepo = Key[string]{Name: "skills_repo", Default: ""}
 	// ForgejoURL is the web address of the Forgejo the runs' pages link to; "" means none.
@@ -135,7 +140,7 @@ type DeputyClass struct {
 var DeputyClasses = []DeputyClass{
 	{"workflows", "Workflows", "save, restore and create workflows and update a project's workflow from its template (a change that gives it a new move or takes a gate from you still waits for your Do it)", "the system project's workflows", DeputyMayWorkflows},
 	{"agents", "Agents", "save the instructions and config (provider, model and permissions included) of any agent except the deputy-owner, and the common and a project's own instructions", "the deputy-owner's own agent, and the system project's instructions", DeputyMayAgents},
-	{"environments", "Environments", "save a project's own environment and pin its image", "the system project's environment and the environment templates", DeputyMayEnvironments},
+	{"environments", "Environments", "save a project's own environment, pin its image, and read, save and build its image recipe", "the system project's environment and the environment templates", DeputyMayEnvironments},
 	{"projects", "Projects", "save a project's settings, goals included", "the system project's settings and goals", DeputyMayProjects},
 	{"limits", "Limits and pause", "set the run and build limits and the one-by-one limits, and pause the factory", "", DeputyMayLimits},
 	{"resume", "Resume after a pause", "resume the factory after it was paused, by you or by the deputy-owner", "", DeputyMayResume},

@@ -43,7 +43,8 @@ GL=${GITLEAKS:-/usr/local/lib/paranoia/gitleaks}; pin=$(sed -n 's/^GITLEAKS_VERS
 if [ ! -f "$dest/ci/gates/secrets.sh" ]; then gates="$gates, secrets NOT RUN (the commit has no ci/gates/secrets.sh)"
 elif [ -n "$pin" ] && [ "$("$GL" version 2>/dev/null || true)" = "$pin" ] && command -v git >/dev/null; then
   git init -q --bare "$S/g.git"
-  GIT_DIR=$S/g.git GIT_WORK_TREE=$dest bash "$dest/ci/gates/secrets.sh" >&2 || { echo "public-copy: secrets found what is shown above; the directory is emptied again" >&2; exit 1; }; gates="$gates, secrets ok"
+  # the copy has no history: a base of the caller (the merge gates) is not one of its commits
+  env -u MERGE_GATES_BASE GIT_DIR=$S/g.git GIT_WORK_TREE="$dest" bash "$dest/ci/gates/secrets.sh" >&2 || { echo "public-copy: secrets found what is shown above; the directory is emptied again" >&2; exit 1; }; gates="$gates, secrets ok"
 else gates="$gates, secrets NOT RUN (gitleaks ${pin:-of ops/pins.txt} is not at $GL: set GITLEAKS, or run ci/gates/secrets.sh on the copy once it is a git repository)"; fi
 done_=1
 echo "public-copy: $dest holds commit $rev ($(find "$dest" -type f | wc -l) files) and harness/PROOFS.json; $gates. No commit was made and nothing was pushed." >&2

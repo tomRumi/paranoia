@@ -20,7 +20,8 @@ The 3 focus areas are
 - security: true agent isolation. An agent cannot fake that a check ran: Paranoia runs the command
   itself and keeps its exit code.
 - productivity: paranoia self-learns through the concept of the Deputy Owner agent, which sits outside of projects and has the responsibility and
-  the tools to monitor and manage Paranoia as an always on, active DevOps engineer.
+  the tools to monitor and manage Paranoia as an always on, active DevOps engineer. Every week it reads what sent work back, proposes improvements as cards with their evidence, and
+  later says whether they helped; nothing it learns is applied until you take it.
 
 Paranoia tries to balance productivity and security.
 

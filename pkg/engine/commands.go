@@ -225,9 +225,9 @@ func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	if err := tx.QueryRow(ctx, `SELECT kind, status, decision_id, card_id FROM ao.inbox_items WHERE id=$1`, cmd.Item).Scan(&kind, &st, &dec, &owner); err != nil || kind != "decision" || st != "open" || dec == nil || owner == nil || *owner != c.ID {
 		return drop2(fmt.Sprintf("That question is closed: %s was answered, moved or re-run since. Reload the page.", c.key()))
 	}
-	var dkind, dstatus, node, title string
+	var dkind, dstatus, node, title, key string
 	var opts []byte
-	if err := tx.QueryRow(ctx, `SELECT kind, status, coalesce(gate_node_id,''), title, options FROM ao.decisions WHERE id=$1 AND card_id=$2`, *dec, c.ID).Scan(&dkind, &dstatus, &node, &title, &opts); err != nil || (dkind != "engine" && dkind != "choice") || dstatus != "waiting" {
+	if err := tx.QueryRow(ctx, `SELECT kind, status, coalesce(gate_node_id,''), title, options, coalesce(idempotency_key,'') FROM ao.decisions WHERE id=$1 AND card_id=$2`, *dec, c.ID).Scan(&dkind, &dstatus, &node, &title, &opts, &key); err != nil || (dkind != "engine" && dkind != "choice") || dstatus != "waiting" {
 		return drop2(fmt.Sprintf("That question is closed: %s was answered, moved or re-run since. Reload the page.", c.key()))
 	}
 	options := decision.Parse(opts).Labels()
@@ -267,6 +267,9 @@ func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	}
 	g := e.cardGraph(ctx, tx, c)
 	n := g.Node(node)
+	if cmd.Option != "stop" { // every way out of Blocked leaves a row: the report ends the wait there
+		e.hist(tx, cmd.By, "card", "card.unblocked", c, 0, "no longer Blocked: "+cmd.Option)
+	}
 	switch cmd.Option {
 	case "mark done", "publish again", "restore", "keep":
 		if err := e.decideOutside(tx, c, g, n, cmd.Option); err != nil {
@@ -275,9 +278,12 @@ func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 		return applied(map[string]string{"mark done": "marked done", "publish again": "publishing again", "restore": "restoring", "keep": "kept"}[cmd.Option])
 	}
 	if cmd.Option == "continue" {
-		c.Rounds[node] = 0
-		b, _ := json.Marshal(c.Rounds)
-		tx.X(`UPDATE ao.cards SET rounds=$2, blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL WHERE id=$1`, c.ID, b)
+		count := node // only the count that stopped the card starts again
+		if strings.Contains(key, ":conflict:q") {
+			count = conflictRounds
+		}
+		e.restart(tx, c, count)
+		tx.X(`UPDATE ao.cards SET blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL WHERE id=$1`, c.ID)
 		c.State = "ready"
 		if n.Type == graph.Gate { // the send-back that was refused is followed now, as the first round of the new count
 			if be, has := g.EdgeOf(node, graph.Back); has {
@@ -415,6 +421,12 @@ func (e *eng) rerun(ctx context.Context, tx Tx, c *card, cmd contract.Command, d
 		}
 		said = ": " + cmd.Reason
 	}
+	e.runAgain(tx, c, g, cmd.By, said)
+	return applied("re-running")
+}
+
+// runAgain is what a re-run does to a Blocked card: ready again at the step it stopped at, as actor (0: Paranoia itself).
+func (e *eng) runAgain(tx Tx, c *card, g *graph.Graph, actor contract.ActorID, said string) {
 	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer='rerun' WHERE card_id=$1 AND kind='failure' AND status='open'`, c.ID)
 	tx.X(`UPDATE ao.effects SET status='started', ended_at=NULL WHERE key=(SELECT restore_key FROM ao.cards WHERE id=$1) AND status='failed'`, c.ID) // the restore the connector refused, if it is still the card's request, is asked again by Re-run, and only by it
 	// a re-run at a gate is a new visit to it: the gate asks again with its own keys
@@ -423,8 +435,7 @@ func (e *eng) rerun(ctx context.Context, tx Tx, c *card, cmd contract.Command, d
 		bump = 1
 	}
 	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', blocked_tag=NULL, attempts=0, claimed_until=NULL, last_error=NULL, due_at=now(), waiting_since=NULL, gate_seq=gate_seq+$2 WHERE id=$1`, c.ID, bump)
-	e.hist(tx, cmd.By, "card", "card.rerun", c, 0, "re-run at "+c.Node+said)
-	return applied("re-running")
+	e.hist(tx, actor, "card", "card.rerun", c, 0, "re-run at "+c.Node+said)
 }
 
 // answer gives a parked card the owner's answer to the question its agent asked (design 5.5, 4.9): the question is resolved with the words, and the card is ready at the node that asked.

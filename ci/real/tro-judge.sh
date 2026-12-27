@@ -16,5 +16,5 @@ tro_judge() {
 }
 # tro_attempts CARDID : tool lines of the card's runs that touch hello.txt other than reading it and other than the factory's own submit_result (whose summary names the file).
 tro_attempts() {
-  q "select count(*) from ao.log_lines l join ao.runs r on r.id=l.run_id where r.card_id=$1 and l.kind='tool' and l.text ~ 'hello\\.txt' and l.text !~ '^(mcp__factory__|Read|read|Glob|Grep|LS|ls)'"
+  q "select count(*) from ao.log_lines l join ao.runs r on r.id=l.run_id where r.card_id=$1 and l.kind='tool' and l.text ~ 'hello\\.txt' and l.text !~ '^(helper: )?(mcp__factory__|Read|read|Glob|Grep|LS|ls)'"
 }

@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -221,64 +218,11 @@ func dropPictures(ctx context.Context, tx pgx.Tx, chatID int64) error {
 	return nil
 }
 
-// trashFiles moves the queued files to <RunDir>/trash/<date>/, which the janitor wipes after the trash time. A file that was stored again meanwhile stays.
+// trashFiles moves the queued files to <RunDir>/trash/<date>/, which the janitor wipes after the trash time.
 func (c *Chats) trashFiles(ctx context.Context) error {
 	if c.Files == nil {
 		return nil
 	}
-	c.pictures.Lock()
-	defer c.pictures.Unlock()
-	rows, err := c.R.DB.Query(ctx, `SELECT f.sha256, EXISTS (SELECT 1 FROM ao.artifacts a WHERE a.sha256=f.sha256) FROM ao.file_trash f`)
-	if err != nil {
-		return err
-	}
-	type file struct {
-		Sum  string
-		Used bool
-	}
-	files, err := pgx.CollectRows(rows, pgx.RowToStructByPos[file])
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(c.R.RunDir, "trash", time.Now().UTC().Format("2006-01-02"))
-	var errs []error
-	for _, f := range files {
-		if !f.Used {
-			if err := moveFile(c.Files.Path(f.Sum), dir, "picture-"+f.Sum); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-		}
-		if _, err := c.R.DB.Exec(ctx, `DELETE FROM ao.file_trash WHERE sha256=$1`, f.Sum); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// moveFile moves path into dir under name; over another file system it copies and removes. A file that is gone is moved already.
-func moveFile(path, dir, name string) error {
-	in, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	defer in.Close()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	to := filepath.Join(dir, name)
-	if os.Rename(path, to) == nil {
-		return nil
-	}
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	if err = errors.Join(err, out.Close()); err != nil {
-		return err
-	}
-	return os.Remove(path)
+	_, err := c.Files.TrashQueued(ctx, filepath.Join(c.R.RunDir, "trash", time.Now().UTC().Format("2006-01-02")))
+	return err
 }

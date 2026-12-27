@@ -6,7 +6,7 @@ set -uo pipefail; cd "$(dirname "$0")/.."
 [ $# = 1 ] || { echo "usage: ci/card-check.sh BASE"; exit 2; }
 rc=0
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-ci/quick.sh >"$T/quick" 2>&1 || rc=1
+MERGE_GATES_BASE="$1" ci/quick.sh >"$T/quick" 2>&1 || rc=1   # the scan judges the change since BASE, not since main
 cat "$T/quick"
 pkgs=$(python3 -I ci/features/features.py packages "$1") || exit 1
 if [ -z "$pkgs" ]; then
@@ -24,7 +24,8 @@ else
   OFFBOX_MIN_TESTS=0 OFFBOX_UNLISTED_SKIPS=not-run python3 -I ci/offbox/summary.py ci/offbox/box-tests.txt <"$T/json" || rc=1
   [ $rc = 0 ] || tail -n 6 "$T/err" | cut -c1-150   # what go itself said outside the tests
 fi
-# again at the end: the end of this log is what the engineer is shown
-awk '/^RED/{on=1; print; next} on && /^ /{print; next} {on=0}' "$T/quick" | head -n 18 | cut -c1-100
+# again at the end: the end of this log is what the engineer is shown. The secret scan first, so that other red gates cannot push it out
+red() { awk -v want="$1" '/^RED/{on=(($2 ~ /^secrets(:|$)/) == want); if(on)print; next} on && /^ /{print; next} {on=0}' "$T/quick"; }
+{ red 1; red 0; } | head -n 18 | cut -c1-200
 [ $rc = 0 ] && echo "card-check: green" || echo "card-check: RED"
 exit $rc

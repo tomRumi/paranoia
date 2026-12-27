@@ -57,13 +57,48 @@ func imageJobCmd(ctx context.Context, args []string) int {
 	return 0
 }
 
-// imageCmd is `ao image template-build [--again]`: the template environment's image built on the default stack (imagebuild.StartStack), queued and not waited for: the app's
+// rebuildMissing is `ao image rebuild-missing [--list]`, run by ops/restore.sh: a restored server has none of the images that were built on the old one. --list only names them; without
+// it each one with a recipe is built, one at a time, and the app's loop ends each build.
+func rebuildMissing(ctx context.Context, r *imagebuild.Runner, present func(context.Context, string) (bool, error), by int64, list bool) int {
+	say := func(s string) { fmt.Println("image: " + s) }
+	if list {
+		lost, err := r.Missing(ctx, present)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "image:", err)
+			return 1
+		}
+		for _, l := range lost {
+			if l.Build {
+				fmt.Println("build " + l.Name)
+			} else {
+				fmt.Println("norecipe " + l.Name + ": " + l.Why)
+			}
+		}
+		return 0
+	}
+	tick := func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return nil
+		}
+	}
+	if err := r.Rebuild(ctx, by, present, tick, say); err != nil {
+		fmt.Fprintln(os.Stderr, "image:", err)
+		return 1
+	}
+	return 0
+}
+
+// imageCmd is `ao image rebuild-missing [--list]` (rebuildMissing) and `ao image template-build [--again]`: the template environment's image built on the default stack (imagebuild.StartStack), queued and not waited for: the app's
 // loop finishes it and the Health page shows it. The install queues it after the deploy (ops/deploy.sh), so the install's time does not grow. Without --again it first checks
 // the template's image (Checker, read from the image itself) and queues only while that image lacks what an installed harness needs (a fresh install's alpine) and no stack
 // build of it is running or ok, so an upgrade never rebuilds by itself, a template that has what the harnesses need is left as it is, and one that cannot be checked too.
 func imageCmd(ctx context.Context, args []string) int {
-	if len(args) < 1 || args[0] != "template-build" || len(args) > 2 || (len(args) == 2 && args[1] != "--again") {
-		fmt.Fprintln(os.Stderr, "usage: ao image template-build [--again]")
+	rebuild := len(args) >= 1 && args[0] == "rebuild-missing" && (len(args) == 1 || len(args) == 2 && args[1] == "--list")
+	if !rebuild && (len(args) < 1 || args[0] != "template-build" || len(args) > 2 || (len(args) == 2 && args[1] != "--again")) {
+		fmt.Fprintln(os.Stderr, "usage: ao image template-build [--again] | ao image rebuild-missing [--list]")
 		return 2
 	}
 	pool, err := store.Open(ctx, os.Getenv("AO_DSN"))
@@ -72,10 +107,19 @@ func imageCmd(ctx context.Context, args []string) int {
 		return 1
 	}
 	defer pool.Close()
-	r := imageRunner(pool, newWalls(pool, envOr("AO_RUNDIR", "/srv/ao_app/runs"), envOr("AO_INSTANCE", "ao")))
+	walls := newWalls(pool, envOr("AO_RUNDIR", "/srv/ao_app/runs"), envOr("AO_INSTANCE", "ao"))
+	r := imageRunner(pool, walls)
 	if r == nil {
 		fmt.Println("image: this instance does not build images (AO_HOLDER_IMAGE and AO_BUILDER_IMAGE are not set); the template keeps its image")
 		return 0
+	}
+	var sys int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='system'`).Scan(&sys); err != nil {
+		fmt.Fprintln(os.Stderr, "image: no system actor:", err)
+		return 1
+	}
+	if rebuild {
+		return rebuildMissing(ctx, r, walls.ImagePresent, sys, len(args) == 2)
 	}
 	if len(args) == 1 {
 		if ref, digest, err := imagebuild.EnvImage(ctx, pool, 0); err == nil && digest != "" {
@@ -89,11 +133,6 @@ func imageCmd(ctx context.Context, args []string) int {
 			fmt.Println("image: not queued:", why)
 			return 0
 		}
-	}
-	var sys int64
-	if err := pool.QueryRow(ctx, `SELECT id FROM ao.actors WHERE name='system'`).Scan(&sys); err != nil {
-		fmt.Fprintln(os.Stderr, "image: no system actor:", err)
-		return 1
 	}
 	id, err := r.StartStack(ctx, imagebuild.DefaultStack, sys)
 	if err != nil {

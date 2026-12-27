@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"agent_orchestrator/pkg/engine/fakes"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // PAR-132: a code project publishes one card at a time, and a merge refused because main moved is never a failure of the card. n16 is Publish.
@@ -65,6 +66,7 @@ func TestAConflictAtPublishGoesBackAndTheNextCardGoesOn(t *testing.T) {
 
 // A4, A5: whatever else the host is doing at the time, a moved base only brings the branch up to date again; the history says to which commit of main, once.
 func TestAMovedBaseIsNeverAFailureOfTheCard(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, meanwhile := range map[string]func(*fakes.CodeHost){
 		"the same head":   func(*fakes.CodeHost) {},
 		"a new head":      func(h *fakes.CodeHost) { h.Moved = "head-after-the-update" },
@@ -112,6 +114,7 @@ func TestTheChecksStepSaysWhichCommitOfMainItBroughtIn(t *testing.T) {
 
 // A card that waits for a person is not in the queue.
 func TestACardWaitingForAPersonGivesUpItsTurn(t *testing.T) {
+	dbtest.Parallel(t)
 	t.Run("a fence path", func(t *testing.T) {
 		w, host, a, b := twoApproved(t)
 		host.FenceCard = cardKeyOf(w, a)
@@ -143,6 +146,7 @@ func TestACardWaitingForAPersonGivesUpItsTurn(t *testing.T) {
 
 // Only a card live at Publish holds the turn: a Blocked or hand-moved one leaves its effect `started` and must hold nobody up.
 func TestACardThatLeftPublishHoldsNobodyUp(t *testing.T) {
+	dbtest.Parallel(t)
 	t.Run("moved by hand", func(t *testing.T) {
 		w, host, a, b := twoApproved(t)
 		host.CI = "pending"

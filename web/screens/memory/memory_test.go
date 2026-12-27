@@ -174,3 +174,74 @@ func TestStagedNotesAreListedWithTheirWriterAndVerifyAndRetireLeaveAHistoryRow(t
 		t.Errorf("a member verified a note: %d", code)
 	}
 }
+
+// The page says who verified each note; the owner's verify is recorded, a merged note of the owner's can be stopped, and a record that cannot be written changes nothing.
+func TestThePageSaysWhoVerifiedAndTheOwnerCanStopAMergedNote(t *testing.T) {
+	ctx := context.Background()
+	fm := &fakeMem{notes: []memory.Note{
+		{ID: "notes/ao-p-demo/n-new.md", Short: "aaaa1111", Status: "unverified", Text: "page/x: new"},
+		{ID: "notes/ao-p-demo/n-again.md", Short: "bbbb2222", Status: "unverified", Text: "page/x: decided before"},
+		{ID: "notes/ao-p-demo/n-old.md", Short: "cccc3333", Status: "active", Text: "verified before curation"}}}
+	pool, login, do := memEnv(t, fm)
+	boss := login("boss")
+	var project int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM ao.projects WHERE slug='demo'`).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	page := func() string { _, body := do(boss, "GET", "/projects/demo/memory", nil); return body }
+	if body := page(); !strings.Contains(body, "verified by the owner") {
+		t.Errorf("a note verified before curation is not the owner's:\n%s", body)
+	}
+	fm.notes = append(fm.notes, memory.Note{ID: "notes/ao-p-demo/n-dep.md", Short: "dddd4444", Status: "active", Text: "the deputy's"},
+		memory.Note{ID: "notes/ao-p-demo/n-none.md", Short: "eeee5555", Status: "active", Text: "nobody's"})
+	for _, q := range []string{
+		`INSERT INTO ao.memory_record(project_id, note, state, who, body) VALUES ($1,'n-dep.md','verified','deputy-owner','the deputy''s')`,
+		`INSERT INTO ao.memory_record(project_id, note, state, who, body) VALUES ($1,'n-again.md','retired','owner','page/x: decided before')`,
+		`INSERT INTO ao.memory_record(project_id, note, state, who, body) VALUES ($1,'n-wiki.md','merged','owner','a merged word of the owner')`,
+		`INSERT INTO ao.memory_record(project_id, note, state, who, body) VALUES ($1,'n-wikidep.md','merged','deputy-owner','a merged word of the deputy')`,
+	} {
+		if _, err := pool.Exec(ctx, q, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := page()
+	for _, want := range []string{"verified by the deputy-owner", "no record of who verified it", "The owner decided the same text before", "In the wiki, verified by the owner (1)", "a merged word of the owner", `value="n-wiki.md"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "a merged word of the deputy") {
+		t.Error("the deputy-owner's merged note is listed as the owner's")
+	}
+	if code, _ := do(boss, "POST", "/projects/demo/memory/verify", url.Values{"id": {"aaaa1111"}}); code != 303 {
+		t.Fatalf("verify: %d", code)
+	}
+	var who string
+	if err := pool.QueryRow(ctx, `SELECT who||' '||state FROM ao.memory_record WHERE note='n-new.md'`).Scan(&who); err != nil || who != "owner verified" {
+		t.Errorf("the owner's verify: %q %v", who, err)
+	}
+	if code, _ := do(boss, "POST", "/projects/demo/memory/stop", url.Values{"id": {"n-wiki.md"}}); code != 303 {
+		t.Fatalf("stop: %d", code)
+	}
+	if code, _ := do(boss, "POST", "/projects/demo/memory/stop", url.Values{"id": {"n-wiki.md"}}); code != 409 {
+		t.Errorf("stopping twice: %d", code)
+	}
+	if strings.Contains(page(), "a merged word of the owner") {
+		t.Error("a stopped note is still listed")
+	}
+	if _, err := pool.Exec(ctx, `ALTER TABLE ao.memory_record RENAME TO memory_record_away`); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(fm.calls)
+	if code, body := do(boss, "POST", "/projects/demo/memory/retire", url.Values{"id": {"cccc3333"}}); code != 500 || !strings.Contains(body, "Nothing was changed") {
+		t.Errorf("retire with no record: %d %q", code, body)
+	}
+	for _, c := range fm.calls[calls:] {
+		if strings.Contains(c, " retire ") {
+			t.Error("the service was told to retire a note whose decision was not recorded")
+		}
+	}
+	if !strings.Contains(page(), "Who verified each note cannot be read") {
+		t.Error("the page does not say the record cannot be read")
+	}
+}

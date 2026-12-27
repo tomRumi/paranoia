@@ -31,6 +31,7 @@ type rig struct {
 // newRig: a migrated database, the generic seed (both demo projects), a fake launcher, the engine running with fast timings.
 func newRig(t *testing.T, cfg engine.Config, with ...func(*engine.Deps)) *rig {
 	t.Helper()
+	dbtest.Parallel(t)
 	dsn := dbtest.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	pool, err := store.Open(ctx, dsn)
@@ -313,6 +314,7 @@ func TestSendBackWithReviewRoundsEmptyHasNoLimit(t *testing.T) {
 }
 
 func TestExitTableRoutes(t *testing.T) {
+	dbtest.Parallel(t)
 	cases := []struct {
 		name     string
 		b        fakes.Behaviour
@@ -431,6 +433,146 @@ func TestARunWithNoProgressIsStoppedAndBlocksWithWords(t *testing.T) {
 		t.Fatalf("run not marked timeout: %d", n)
 	}
 	r.waitFor("the container to be removed (it is removed after the commit, off the worker)", 10*time.Second, func() bool { return len(r.fl.Names()) == 0 })
+}
+
+// PAR-248: a run whose agent ended its turn to wait for a background job is not stopped for no progress; it goes on and hands in its result.
+func TestARunWaitingForABackgroundJobIsNotStoppedAndHandsInItsResult(t *testing.T) {
+	r := newRig(t, engine.Config{TimeoutUnit: time.Second}) // the no-progress limit counts seconds here
+	r.pool.Exec(r.ctx, `UPDATE ao.settings SET value='2' WHERE key='no_progress_minutes'`)
+	var starts atomic.Int32
+	r.fl.Script = func(contract.WakeSpec) fakes.Behaviour {
+		after := 50 * time.Millisecond
+		if starts.Add(1) == 1 {
+			after = 5 * time.Second // more than twice the limit
+		}
+		return fakes.Behaviour{After: after, Result: `{"verdict":"pass"}`}
+	}
+	id := r.card("demo", "waits")
+	r.move(id, "build")
+	r.waitState(id, "running", 10*time.Second)
+	var run int64
+	if err := r.pool.QueryRow(r.ctx, `SELECT min(id) FROM ao.runs WHERE card_id=$1`, id).Scan(&run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,1000,'wait','background jobs: 1 open: long build'), ($1,1001,'step_end','turn ended')`, run); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor("the waiting run to end with its result", 15*time.Second, func() bool {
+		return r.count(`SELECT count(*) FROM ao.runs WHERE id=$1 AND status IN ('ok','timeout')`, run) == 1
+	})
+	if n := r.count(`SELECT count(*) FROM ao.runs WHERE id=$1 AND status='ok'`, run); n != 1 {
+		t.Fatalf("the waiting run was stopped: %+v", r.view(id))
+	}
+}
+
+// jobsOpenAfterTheTurn writes what the harness reports of a run whose agent ended its turn with a background job open.
+func jobsOpenAfterTheTurn(t *testing.T, r *rig, run int64) {
+	t.Helper()
+	if _, err := r.pool.Exec(r.ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,1000,'wait','background jobs: 1 open: forgotten helper'), ($1,1001,'step_end','turn ended')`, run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// helperLeftOpen writes what the harness reports, as recorded from the real CLI, when the agent has said its result is in and a background helper is still in a call: no step_end.
+func helperLeftOpen(t *testing.T, r *rig, run int64) {
+	t.Helper()
+	if _, err := r.pool.Exec(r.ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,1000,'tool','Agent {"run_in_background":true}'), ($1,1001,'wait','background jobs: 1 open: forgotten helper'),
+		($1,1002,'tool','result ok'), ($1,1003,'tool','helper: Bash {}'), ($1,1004,'a','result handed in')`, run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// PAR-248: a run that handed in its result waits for nothing. An open job left behind holds it for the quiet time at the latest, and the hours limit does not throw its work away: in both
+// cases the run is ended with its result taken and the card goes on by it.
+func TestARunThatHandedInItsResultIsEndedWithItTaken(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		cfg   engine.Config
+		limit string // no_progress_minutes
+		aged  bool
+		words string
+		left  func(*testing.T, *rig, int64)
+	}{
+		{name: "a job left open after the turn", cfg: engine.Config{TimeoutUnit: time.Second}, limit: "2", words: "written nothing of its own", left: jobsOpenAfterTheTurn},
+		{name: "a helper left open, no end of turn written", cfg: engine.Config{TimeoutUnit: time.Second}, limit: "2", words: "written nothing of its own", left: helperLeftOpen},
+		{name: "the hours limit", cfg: engine.Config{}, limit: "100000", aged: true, words: "had run 6 h", left: jobsOpenAfterTheTurn},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, c.cfg)
+			r.pool.Exec(r.ctx, `UPDATE ao.settings SET value=$1 WHERE key='no_progress_minutes'`, c.limit)
+			r.fl.Script = func(contract.WakeSpec) fakes.Behaviour {
+				return fakes.Behaviour{After: time.Hour, Result: `{"verdict":"pass"}`, HandedIn: true}
+			}
+			id := r.card("demo", "handed in")
+			r.move(id, "build")
+			r.waitState(id, "running", 10*time.Second)
+			var run int64
+			if err := r.pool.QueryRow(r.ctx, `SELECT min(id) FROM ao.runs WHERE card_id=$1`, id).Scan(&run); err != nil {
+				t.Fatal(err)
+			}
+			c.left(t, r, run)
+			sql := `UPDATE ao.runs SET result='{"verdict":"pass"}' WHERE id=$1`
+			if c.aged {
+				sql = `UPDATE ao.runs SET result='{"verdict":"pass"}', started_at=now()-interval '7 hours' WHERE id=$1`
+			}
+			if _, err := r.pool.Exec(r.ctx, sql, run); err != nil {
+				t.Fatal(err)
+			}
+			r.waitState(id, "waiting_gate", 15*time.Second)
+			if n := r.count(`SELECT count(*) FROM ao.runs WHERE id=$1 AND status='ok' AND exit_code=0`, run); n != 1 {
+				t.Fatalf("the run did not end well: %+v", r.view(id))
+			}
+			if n := r.count(`SELECT count(*) FROM ao.history WHERE run_id=$1 AND action='run.ended_with_result' AND strpos(summary, $2) > 0 AND strpos(summary, 'background job was still open') > 0`, run, c.words); n != 1 {
+				t.Fatalf("the history does not say why the run was ended: %d", n)
+			}
+			r.waitFor("the container to be removed", 10*time.Second, func() bool { return len(r.fl.Names()) == 0 })
+		})
+	}
+}
+
+// PAR-248: the result of an earlier run of the session is not this run's: a wake for a missing result or an owner's answer waits for its own job like a first run.
+func TestANewWakeStillWaitsForItsBackgroundJob(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		name := "a missing result asked for"
+		if asks {
+			name = "an owner's answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, engine.Config{TimeoutUnit: time.Second})
+			r.pool.Exec(r.ctx, `UPDATE ao.settings SET value='2' WHERE key='no_progress_minutes'`)
+			var starts atomic.Int32
+			r.fl.Script = func(s contract.WakeSpec) fakes.Behaviour {
+				if starts.Add(1) > 1 {
+					return fakes.Behaviour{After: 5 * time.Second, Result: `{"verdict":"pass"}`} // more than twice the limit
+				}
+				if asks {
+					r.pool.Exec(r.ctx, `INSERT INTO ao.inbox_items(idempotency_key, kind, card_id, run_id, from_actor, title, body, options)
+						SELECT 'ask:'||r.run_key, 'question', r.card_id, r.id, r.agent_id, 'Which colour?', 'Which colour?', '["red","blue"]' FROM ao.runs r WHERE r.run_key=$1`, s.RunKey)
+				}
+				return fakes.Behaviour{After: 50 * time.Millisecond}
+			}
+			id := r.card("demo", "woken again")
+			r.move(id, "build")
+			if asks {
+				r.waitState(id, "waiting_owner", 10*time.Second)
+				item := r.count(`SELECT id FROM ao.inbox_items WHERE card_id=$1 AND kind='question' AND status='open'`, id)
+				if _, err := r.cmd(contract.Command{Kind: "answer", Card: id, Item: int64(item), Option: "blue"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.waitFor("the second run", 10*time.Second, func() bool {
+				return r.count(`SELECT count(*) FROM ao.runs WHERE card_id=$1 AND status='running' AND id > (SELECT min(id) FROM ao.runs WHERE card_id=$1)`, id) == 1
+			})
+			run := int64(r.count(`SELECT max(id) FROM ao.runs WHERE card_id=$1`, id))
+			jobsOpenAfterTheTurn(t, r, run)
+			r.waitFor("the waiting run to end", 15*time.Second, func() bool {
+				return r.count(`SELECT count(*) FROM ao.runs WHERE id=$1 AND status IN ('ok','timeout')`, run) == 1
+			})
+			if n := r.count(`SELECT count(*) FROM ao.runs WHERE id=$1 AND status='ok'`, run); n != 1 {
+				t.Fatalf("the waiting run was stopped: %+v", r.view(id))
+			}
+		})
+	}
 }
 
 // The horizon (fn-must M4): a run that has lived run_horizon_hours (6) is stopped whatever it is doing, and its card is Blocked for the OWNER with the words. The no-progress limit is set out of
@@ -663,6 +805,7 @@ func TestAProviderWaitDoesNotSpendARetry(t *testing.T) {
 // Finding 1 of the slice-3 review: a harness that could not continue the card's earlier conversation starts a new one and says so in its report (session_note). The card says so too: a
 // history row on the card for that run, whatever the run's outcome.
 func TestAHarnessNoteAboutTheConversationIsOnTheCard(t *testing.T) {
+	dbtest.Parallel(t)
 	const note = "The earlier conversation of this card is not in this harness, so this run started a new one."
 	for _, c := range []struct {
 		name  string

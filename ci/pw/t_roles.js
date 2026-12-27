@@ -1,20 +1,22 @@
 // F7 (design 12): only the owner role passes a gate. The owner (LOGIN) puts a card at its gate; a member (MEMBER_LOGIN) sees no Approve, is told why, and a raw POST of
 // approve or send_back is refused with 403 and changes nothing. Needs BASE, LOGIN, PASSWORD, MEMBER_LOGIN, MEMBER_PASSWORD, BROWSER.
-const L=require('./lib.js');const B=L.B;
-(async()=>{const b=await L.launch();
+// NO_AGENTS=1 (ci/ui/run.sh): no card can reach a gate here, so the example card DEMO-901, which waits at one, is used and the send-back part (F12) is NOT RUN.
+const L=require('./lib.js');const B=L.B;const noAgents=process.env.NO_AGENTS==='1';
+(async()=>{const member=L.member();const b=await L.launch();
 const octx=await b.newContext({viewport:{width:1440,height:900}});const op=await octx.newPage();
 await L.login(op);await L.left(op);await op.goto(B+'/board/demo'); // the project of this test, not whichever the seed lists first
-await op.click('#nav-new');await op.waitForSelector('#dlgf');
+let key='DEMO-901';
+if(!noAgents){await op.click('#nav-new');await op.waitForSelector('#dlgf');
 const title='Roles '+Date.now();await op.fill('#f-title',title);await op.fill('#f-criteria','The work is done');await op.click('#dlg-ok');await op.waitForSelector('#okbar');
-const key=((await op.textContent('#okbar')).match(/DEMO-\d+/)||[])[0];
+key=((await op.textContent('#okbar')).match(/DEMO-\d+/)||[])[0];
 const ock=(await octx.cookies())[0];const OH={Cookie:ock.name+'='+ock.value,Origin:B};
-let r=await op.request.post(B+`/cards/${key}/move`,{form:{to:'build'},headers:OH,maxRedirects:0});
-L.ok('owner: the card is placed in Build',r.status()<400,'status '+r.status());
-let gate=false;for(let i=0;i<60&&!gate;i++){await op.goto(B+'/card/'+key);gate=(await op.locator('form[action$="/gate"]').count())>0;if(!gate)await L.sleep(1000)}
+const placed=await op.request.post(B+`/cards/${key}/move`,{form:{to:'build'},headers:OH,maxRedirects:0});
+L.ok('owner: the card is placed in Build',placed.status()<400,'status '+placed.status())}
+let r,gate=false;for(let i=0;i<60&&!gate;i++){await op.goto(B+'/card/'+key);gate=(await op.locator('form[action$="/gate"]').count())>0;if(!gate)await L.sleep(1000)}
 L.ok('owner: the card page offers Approve at the gate',gate);
 // the member
 const mctx=await b.newContext({viewport:{width:1440,height:900}});const mp=await mctx.newPage();
-const lr=await L.login(mp,process.env.MEMBER_PASSWORD,process.env.MEMBER_LOGIN);L.ok('member: signs in',lr.status()<400,'status '+lr.status());
+const lr=await L.login(mp,...member);L.ok('member: signs in',lr.status()<400,'status '+lr.status());
 await mp.goto(B+'/card/'+key);
 L.ok('member: the card page shows the card and no Approve or Send back form',(await mp.textContent('body')).includes(key)&&(await mp.locator('form[action$="/gate"]').count())===0);
 await mp.goto(B+'/inbox');await mp.click(`.ili:has-text("${key}")`);await mp.waitForSelector('#not-owner');
@@ -27,6 +29,8 @@ for(const action of ['approve','send_back']){
 }
 await op.goto(B+'/card/'+key);
 L.ok('the card is still waiting at its gate after the member\'s attempts',gate&&(await op.locator('form[action$="/gate"]').count())>0);
+if(noAgents)console.log('NOT RUN  F12 (send back past the cap): needs agents; ci/features/cards/board.sh runs it');
+else{
 // F12: the owner sends the work back until the project's cap (1 round in this run) is passed: the Inbox gets ONE question with buttons, a member cannot answer it, the owner can
 const sendBack=async()=>{for(let i=0;i<60;i++){await op.goto(B+'/card/'+key);if(await op.locator('[id^=gate-back-]').count())break;await L.sleep(1000)}
   await op.fill('#owner-waits .pane textarea','not yet');await op.click('[id^=gate-back-]');await L.sleep(800)};
@@ -41,7 +45,9 @@ L.ok('member: the question shows no buttons, only that the owner answers it',(aw
 await op.click('#decide-continue');await L.sleep(1500);
 let back=false;for(let i=0;i<60&&!back;i++){await op.goto(B+'/card/'+key);back=(await op.locator('[id^=gate-approve-]').count())>0;if(!back)await L.sleep(1000)}
 L.ok('F12: continue sent the work back and the card is at its gate again, the question is gone',back&&(await op.goto(B+'/inbox').then(()=>op.locator('#decide-continue').count()))===0);
+}
 // the owner still passes
 await op.goto(B+'/card/'+key);await op.click('[id^=gate-approve-]');await L.sleep(1500);
-L.ok('owner: Approve still works',(await op.locator('form[action$="/gate"]').count())===0||/Done|done|QA/.test(await op.textContent('body')));
+await op.goto(B+'/card/'+key);
+L.ok('owner: Approve takes the card off that gate',(await op.textContent('body')).includes(key)&&(await op.locator('form[action$="/gate"] input[name=node][value=n4]').count())===0);
 await L.done(b)})().catch(e=>{console.log('FAIL  script error: '+e.message);process.exit(1)});

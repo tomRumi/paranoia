@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,31 @@ func TestOnlyATypedChatTurnIsAttendedAndItsNextTurnReadsTheOwnersDecisions(t *te
 	if res, err := cs.Fire(ctx, decides, system, "memory-notes:1", "Decide."); err != nil || res.Status != "ok" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	for chatID, want := range map[int64]bool{typed: true, fired: false, decides: false} {
+	// nor is a look at alerts (PAR-198): the app starts it, and nothing a person sends reaches it
+	var look int64
+	pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, title, created_by, looks_at_alerts) SELECT id, 'Alerts', $1, true FROM ao.agents WHERE name='deputy-owner' RETURNING id`, system).Scan(&look)
+	if res, err := cs.Fire(ctx, look, system, "alert-look:1", "Look."); err != nil || res.Status != "ok" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for name, ups := range map[string][]chat.Upload{"text": nil, "attachment": {up("a.png", []byte("\x89PNG\r\n\x1a\n"))}} {
+		if _, _, err := cs.Send(ctx, look, system, "s-"+name, "Do it.", ups...); !errors.Is(err, chat.ErrLook) {
+			t.Errorf("send %s into a look session: %v", name, err)
+		}
+	}
+	cs.Wait()
+	for name, err := range map[string]error{"rename": cs.Rename(ctx, look, system, "x"), "stop": cs.Stop(ctx, look, system), "end": cs.End(ctx, look, system), "delete": cs.Delete(ctx, look, system)} {
+		if !errors.Is(err, chat.ErrLook) {
+			t.Errorf("%s of a look session: %v", name, err)
+		}
+	}
+	var sent int
+	if pool.QueryRow(ctx, `SELECT count(*) FROM ao.messages WHERE chat_id=$1 AND client_key LIKE 's-%'`, look).Scan(&sent); sent != 0 {
+		t.Errorf("%d messages stored in a look session", sent)
+	}
+	if err := cs.Owns(ctx, look, "deputy-owner", system, "member"); err != nil {
+		t.Errorf("its creator reads it: %v", err)
+	}
+	for chatID, want := range map[int64]bool{typed: true, fired: false, decides: false, look: false} {
 		var got bool
 		if err := pool.QueryRow(ctx, `SELECT attended FROM ao.runs WHERE chat_id=$1`, chatID).Scan(&got); err != nil || got != want {
 			t.Errorf("chat %d: attended %v (%v), want %v", chatID, got, err, want)

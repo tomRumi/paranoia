@@ -40,6 +40,8 @@ type NewCard struct {
 	List     string   // qualified or later
 	By       contract.ActorID
 	Run      int64 // the run that made it (0: a person); its history row names it
+	// Also writes what belongs to the card, in its transaction: its error leaves no card.
+	Also func(ctx context.Context, tx pgx.Tx, card int64) error
 }
 
 // ErrInput is returned for input the user can fix; its text is shown as is.
@@ -107,6 +109,11 @@ func (s *Cards) CreateCard(ctx context.Context, in NewCard) (string, error) {
 	}
 	if err := AddTags(ctx, tx, id, Writer{Actor: int64(in.By), Kind: "card", RunID: in.Run}, in.Tags); err != nil {
 		return "", err
+	}
+	if in.Also != nil {
+		if err := in.Also(ctx, tx, id); err != nil {
+			return "", err
+		}
 	}
 	return key, Words(tx.Commit(ctx))
 }
@@ -452,15 +459,15 @@ func (s *Cards) Attach(ctx context.Context, key, name, claimed string, r io.Read
 	return s.AttachDetected(ctx, key, name, claimed, r, by)
 }
 
-// stored is a file that is in the artifact store: its name, content hash, type found from the bytes, and size.
+// stored is a file taken for the artifact store: its name, content hash, type found from the bytes, size, and where it waits until its row is written.
 type stored struct {
-	name, sum, mime string
-	n               int64
+	name, sum, mime, tmp string
+	n                    int64
 }
 
-// put copies r into the artifact store, content-addressed: it keeps at most maxFile bytes, finds the type from the bytes (Sniff), and moves the file into place only when allow
-// accepts the type, so a refused file leaves nothing behind. refuse words a refusal.
-func (s *Cards) put(name string, r io.Reader, allow func(mime string) bool, refuse func(name string) error) (stored, error) {
+// put copies r into a waiting file of the artifact store: it keeps at most maxFile bytes, finds the type from the bytes (Sniff), and keeps the file only when allow
+// accepts the type, so a refused file leaves nothing behind. The caller removes f.tmp; artifact moves it into place. refuse words a refusal.
+func (s *Cards) put(name string, r io.Reader, allow func(mime string) bool, refuse func(name string) error) (f stored, err error) {
 	max := s.MaxUpload()
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
 	if name == "" || name == "." || name == "/" {
@@ -470,7 +477,11 @@ func (s *Cards) put(name string, r io.Reader, allow func(mime string) bool, refu
 	if err != nil {
 		return stored{}, err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() {
+		if err != nil {
+			os.Remove(tmp.Name())
+		}
+	}()
 	h := sha256.New()
 	head := make([]byte, 0, 512)
 	n, err := io.Copy(io.MultiWriter(tmp, h, &headWriter{b: &head}), io.LimitReader(r, max+1))
@@ -488,24 +499,19 @@ func (s *Cards) put(name string, r io.Reader, allow func(mime string) bool, refu
 	if !ok || !allow(mime) {
 		return stored{}, refuse(name)
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	dst := s.Path(sum)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return stored{}, err
-	}
-	if _, err := os.Stat(dst); err != nil {
-		if err := os.Rename(tmp.Name(), dst); err != nil {
-			return stored{}, err
-		}
-		os.Chmod(dst, 0o644)
-	}
-	return stored{name: name, sum: sum, mime: mime, n: n}, nil
+	return stored{name: name, sum: hex.EncodeToString(h.Sum(nil)), mime: mime, tmp: tmp.Name(), n: n}, nil
 }
 
-// artifact is the row of a stored file in ao.artifacts (one per content).
-func (f stored) artifact(ctx context.Context, q Querier) (int64, error) {
+// artifact moves the file into place and writes its row in ao.artifacts (one per content), both in tx. A file stored again counts as new for the mover.
+func (s *Cards) artifact(ctx context.Context, tx pgx.Tx, f stored) (int64, error) {
+	if err := ShareFiles(ctx, tx); err != nil {
+		return 0, err
+	}
+	if err := PlaceFile(f.tmp, s.Files, f.sum); err != nil {
+		return 0, err
+	}
 	var art int64
-	err := q.QueryRow(ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES ($1,$2,$3,$4) ON CONFLICT (sha256) DO UPDATE SET sha256=EXCLUDED.sha256 RETURNING id`, f.sum, f.name, f.mime, f.n).Scan(&art)
+	err := tx.QueryRow(ctx, `INSERT INTO ao.artifacts(sha256,file_name,mime,size_bytes) VALUES ($1,$2,$3,$4) ON CONFLICT (sha256) DO UPDATE SET created_at=now() RETURNING id`, f.sum, f.name, f.mime, f.n).Scan(&art)
 	return art, err
 }
 
@@ -516,7 +522,12 @@ func (s *Cards) PutImage(ctx context.Context, name string, r io.Reader) (int64, 
 	if err != nil {
 		return 0, "", err
 	}
-	art, err := f.artifact(ctx, s.DB)
+	defer os.Remove(f.tmp)
+	var art int64
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) (err error) {
+		art, err = s.artifact(ctx, tx, f)
+		return err
+	})
 	return art, f.mime, err
 }
 
@@ -528,6 +539,7 @@ func (s *Cards) AttachDetected(ctx context.Context, key, name, claimed string, r
 	if err != nil {
 		return "", err
 	}
+	defer os.Remove(f.tmp)
 	name = f.name
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -538,7 +550,7 @@ func (s *Cards) AttachDetected(ctx context.Context, key, name, claimed string, r
 	if err != nil {
 		return "", err
 	}
-	art, err := f.artifact(ctx, tx)
+	art, err := s.artifact(ctx, tx, f)
 	if err != nil {
 		return "", err
 	}

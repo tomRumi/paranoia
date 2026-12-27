@@ -28,6 +28,7 @@ outcome_end() {
   END_RC=$rc; [ "$rc" = 0 ] || [ -n "$CHANGED" ] || END_RC=3
   [ "$END_RC" != 3 ] || [ -z "$CHANGED" ] || END_RC=1   # a refusal of ops/deploy.sh after ops/install.sh had replaced parts
   who="release ${rev:0:7}"; [ -z "$MAIN_ONLY" ] || who="main ${rev:0:7}"; who="$who ($(head -n 1 "$R/RELEASE_VERSION" 2>/dev/null || echo '?'))"
+  who=${PARANOIA_DEPLOY_WHAT:-$who}   # an update from GitHub names the release it was asked for (ops/autodeploy-github.sh)
   case $END_RC in
     0) state=deployed; text="$who runs on ${N:-production}, healthy.$NOTES";;
     4) state=deployed; text="$who runs on ${N:-production}, but:${NOTES:- a part of it did not follow}";;

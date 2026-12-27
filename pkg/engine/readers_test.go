@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"agent_orchestrator/pkg/graph"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // line is a graph of the nodes given, each joined to the next by a next edge; a condition goes on by its first word.
@@ -41,6 +42,7 @@ func cond(id string, words ...string) graph.Node {
 }
 
 func TestAConditionJudgesTheStepItReads(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, c := range map[string]struct {
 		g    *graph.Graph
 		want string
@@ -66,6 +68,7 @@ func TestAConditionJudgesTheStepItReads(t *testing.T) {
 }
 
 func TestTheLiveCheckIsFoundBehindAGate(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, g := range map[string]*graph.Graph{
 		"straight":              line(t, publisher, tester, cond("c", "pass")),
 		"an owner gate between": line(t, publisher, tester, ownerGate, cond("c", "pass")),

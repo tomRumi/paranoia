@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -147,7 +148,11 @@ func (n *Notifier) Once(ctx context.Context) error {
 	for _, d := range list {
 		// No link: the app has no base URL setting, and a relative one is no use on a phone.
 		sctx, cancel := context.WithTimeout(ctx, SendTimeout)
-		serr := n.Send.Notify(sctx, "Factory alert: "+d.cause, d.text+"\nSince "+d.at.UTC().Format("Jan 2 15:04 MST")+".", 4)
+		said := d.text
+		if d.cause == ImageBuildName {
+			said, _, _ = strings.Cut(said, "\n\n") // the build log stays in the app
+		}
+		serr := n.Send.Notify(sctx, "Factory alert: "+d.cause, said+"\nSince "+d.at.UTC().Format("Jan 2 15:04 MST")+".", 4)
 		cancel()
 		var perm interface{ Permanent() bool }
 		switch {

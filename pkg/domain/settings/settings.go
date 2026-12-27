@@ -157,9 +157,12 @@ var AlertCauses = []AlertCause{
 	{"backup", "Nightly backup: failed or late"},
 	{"host_memory", "Host memory low, kernel out-of-memory kills"},
 	{"host_units", "Failed system units"},
+	{"image_program", "A card is blocked because its project's image lacks a program"},
+	{"image_build", "An image build the deputy-owner started failed"},
 	{"deputy_runs", "The deputy-owner stopped, needs your answer, or a card's wait cannot end, in a project it runs"},
 	{"box", "Box check: services back, tailnet, exposure, updates, pending reboot"},
 	{"provider_limit", "Model limit reached, more than an hour to wait"},
+	{"note_screen", "Memory notes wait for the screen"},
 }
 
 // Notifications is what the Notifications page saves: the signed-in owner's topic and the instance's ntfy address, CI age limit and slow-card factor, and the alert causes whose

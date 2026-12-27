@@ -195,7 +195,7 @@ if git cat-file -e $OLD^{commit} 2>/dev/null; then
 else echo "NOT RUN  a release from before whole versions: commit $OLD is not in this clone"; fi
 echo "== the older releases are removed, never one that a kept version or the settle step uses"
 C=$T/recv; mkdir -p $C/path $C/tar/bin $C/lib/paranoia-live/x/versions/v1
-sed -e "s#/usr/local/lib#$C/lib#g" -e "s#/srv/ao_app#$C/none#g" -e "s#/etc/ao_\*#$C/none*#g" -e 's/! -user root -o//' ops/release-recv.sh > $C/recv.sh
+sed -e "s#/usr/local/lib#$C/lib#g" -e "s#/srv/ao_app#$C/none#g" -e "s#/etc/ao_\*#$C/none*#g" -e "s#/var/lib/paranoia#$C/none#g" -e 's/! -user root -o//' ops/release-recv.sh > $C/recv.sh
 printf '#!/bin/sh\nfor a; do d=$a; done; mkdir -p "$d"\n' > $C/path/install; chmod +x $C/path/install
 rel() { printf "$1%.0s" {1..40}; }
 for i in 1 2 3 4; do mkdir -p $C/lib/paranoia/$(rel $i); touch -d "2026-01-0$i" $C/lib/paranoia/$(rel $i)/RELEASE; done
@@ -208,7 +208,8 @@ ok "kept: the new one, the version's, the settle step's and the KEEP newest of t
 echo "== the backup of an update that is not over survives the clean-up"
 C=$T/bk; mkdir -p $C/path; printf '#!/bin/sh\necho dump\n' > $C/path/sudo; chmod +x $C/path/sudo
 read -r ah bh bd lv < <(bash -c '. ops/pins.txt; . ops/instance.sh; echo "$APP_HOME $BRK_HOME $BACKUP_DIR $LIVE"')
-mkdir -p $C$ah/bin $C$bh/bin $C$bd $C$lv; echo r > $C$ah/REVISION; echo a > $C$ah/bin/ao; echo b > $C$bh/bin/ao-broker
+printf '#!/bin/sh\nshift 3; exec "$@"\n' > $C/path/runuser; chmod +x $C/path/runuser
+mkdir -p $C$ah/bin $C$bh/bin $C$bd $C$lv $C/var/lib/paranoia; echo r > $C/var/lib/paranoia/deployed.ao_app; echo a > $C$ah/bin/ao; echo b > $C$bh/bin/ao-broker
 for t in 20260101T000000Z 20260102T000000Z 20260103T000000Z; do for f in ao-$t.dump ao-app-bin-$t ao-broker-bin-$t REVISION-$t; do echo x > $C$bd/$f; done; done
 echo "{\"dump\":\"$C$bd/ao-20260101T000000Z.dump\"}" > $C$lv/mark
 RC=0; OUT=$(PATH=$C/path:$PATH AO_BACKUP_KEEP=1 AO_BACKUP_TEST_ROOT=$C AO_BACKUP_TEST_TS=20260104T000000Z bash ops/backup.sh 2>&1) || RC=$?
@@ -220,7 +221,7 @@ ok "without the mark only the newest stays" '[ $RC = 0 ] && [ "$(cd $C$bd && ls 
 echo "== removing an instance takes its versions and its settle unit"
 C=$T/un; mkdir -p $C/ops $C/etc $C/lib/paranoia-live/x/versions/v1 $C/lib/paranoia-live/y
 echo AO_INSTANCE_OF=x > $C/etc/instance.env
-printf 'N=$AO_INST MARKER=%s ETC=%s LIVE=%s CRED=%s\n' $C/etc/instance.env $C/etc $C/lib/paranoia-live/x $C/cred-ao_x > $C/ops/instance.sh
+printf 'N=$AO_INST MARKER=%s ETC=%s LIVE=%s CRED=%s STATE=%s\n' $C/etc/instance.env $C/etc $C/lib/paranoia-live/x $C/cred-ao_x $C/state > $C/ops/instance.sh
 sed -n '/^if \[ -n "\$UNINSTALL" \]; then/,/^fi$/p' ops/install.sh > $C/block.sh
 # every command that could touch this machine is a function that only writes what it was asked
 OUT=$(cd $C && T=$C bash -c 'set -euo pipefail; R=$T UNINSTALL=x U_APP=ao-x U_BRK=b-x U_HMS=h-x U_NTFY=n-x U_BAO=v-x APP_U=a BRK_U=b HMS_U=h NTFY_U=n EXP_U=e PG_CLUSTER=c POSTGRES_MAJOR=1

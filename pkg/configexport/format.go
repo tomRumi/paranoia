@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"agent_orchestrator/pkg/domain/integrations"
 )
 
 type SecretRef struct {
@@ -127,7 +129,8 @@ type MCPServer struct {
 	Agent        *string              `json:"agent"`
 	Project      *string              `json:"project"` // the project whose own server it is (migration 0727); null = every project's
 	ToolClasses  map[string]ToolClass `json:"tool_classes"`
-	Seed         bool                 `json:"seed"` // the seed wrote the row (configexport.go, the mcp query); the import writes it as the seed's again
+	Seed         bool                 `json:"seed"`                   // the seed wrote the row (configexport.go, the mcp query); the import writes it as the seed's again
+	SSHCommands  []string             `json:"ssh_commands,omitempty"` // the SSH server's list of allowed commands (migration 0771); none = any command
 }
 
 type Env struct {
@@ -304,10 +307,29 @@ func Parse(files map[string][]byte) (*Config, error) {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
 	}
+	if err := c.commandLists(); err != nil {
+		return nil, err
+	}
 	if err := c.projectsComplete(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// commandLists holds an SSH server's list to its address: the listed address and no list would read as any command.
+func (c *Config) commandLists() error {
+	for name, m := range c.MCP {
+		listed := m.URL != nil && *m.URL == integrations.BuiltinSSHListed
+		if listed != (m.SSHCommands != nil) {
+			return fmt.Errorf("mcp/%s.json: the address %s and a list of ssh_commands go together", name, integrations.BuiltinSSHListed)
+		}
+		if listed {
+			if err := integrations.CheckCommandList(m.SSHCommands); err != nil {
+				return fmt.Errorf("mcp/%s.json: %w", name, err)
+			}
+		}
+	}
+	return nil
 }
 
 // projectsComplete refuses a project folder without its settings, and a project that names a code host without a repository or the other way round.

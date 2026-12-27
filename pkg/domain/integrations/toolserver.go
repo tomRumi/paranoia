@@ -39,21 +39,23 @@ const (
 
 // ToolServer is an MCP server runs can be given (a row of ao.mcp_servers).
 type ToolServer struct {
-	ID         int64
-	Name       string
-	Transport  string   // http | stdio
-	URL        string   // http: as the broker reaches it
-	Command    []string // stdio: started inside the run's container
-	Scope      Scope    // global, or one project's own (migration 0727)
-	Auth       ToolAuth
-	Tools      []string          // shown to the run; none = all
-	Classes    map[string]string // tool -> read | write | dangerous, for the tools the server was seen to offer
-	AllRuns    bool              // every run gets it (memory)
-	Keeps      bool              // the server keeps what it is sent: a call carrying a run's secret is refused
-	Note       string            // the one line a run is told about it
-	OwnerAgent string            // the agent whose own server it is (the deputy-owner's deputy_tools): granted to that agent only
-	Seeded     bool              // written by the seed and by no person since
-	By         string            // who saved it last: a person's name, or "seed"
+	ID        int64
+	Name      string
+	Transport string   // http | stdio
+	URL       string   // http: as the broker reaches it
+	Command   []string // stdio: started inside the run's container
+	Scope     Scope    // global, or one project's own (migration 0727)
+	Auth      ToolAuth
+	Tools     []string          // shown to the run; none = all
+	Classes   map[string]string // tool -> read | write | dangerous, for the tools the server was seen to offer
+	AllRuns   bool              // every run gets it (memory)
+	Keeps     bool              // the server keeps what it is sent: a call carrying a run's secret is refused
+	Note      string            // the one line a run is told about it
+	// Commands: an SSH server's list of allowed commands (sshlist.go); none = any command.
+	Commands   []string
+	OwnerAgent string // the agent whose own server it is (the deputy-owner's deputy_tools): granted to that agent only
+	Seeded     bool   // written by the seed and by no person since
+	By         string // who saved it last: a person's name, or "seed"
 	LastCheck  Check
 	UsedBy     []Use
 }
@@ -341,6 +343,8 @@ type ToolServerSave struct {
 	KeepScope bool
 	// KeepScheme: how the credential is presented is not said (`ao mcp add`): the row keeps its scheme and its basic user name; a new row is bearer.
 	KeepScheme bool
+	// SetCommands: the list is said, and Server.Commands replaces what the row has (none = any command). Only the owner's page and the copy of a listed server set it.
+	SetCommands bool
 	// ToolClass classes the listed Tools all at once (the seed's and `ao mcp add`'s way): read, write or dangerous; "" touches no class (the page: its per-tool Classes are its control).
 	ToolClass string
 	// ROStrategy and RequireTools: "" and nil leave a row's own (a new row: gateway_allowlist, none). The page does not carry them.

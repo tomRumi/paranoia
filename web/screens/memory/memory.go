@@ -1,6 +1,8 @@
 // Package memory is the memory review (backlog M4.4, M7.0 D4): what runs learned lands unverified in hms and recall shows it marked. This page lists a project's staged notes and its active
 // notes, each with its author (the grant name of the token that wrote it: the agent, or owner), so the owner sees what agents learned without a transcript. The owner can Verify a staged note
-// (it becomes an ordinary note and loses the mark) or Retire any note (hms deletes it; its text stays in hms's git history); each is a history row. The app holds no memory token: every read
+// (it becomes an ordinary note and loses the mark) or Retire any note (hms deletes it; its text stays in hms's git history); each is a history row. The deputy-owner's daily curation
+// (pkg/deputy/curate) verifies, retires and merges too; who verified a project's note is pkg/memory/record's, which this page writes for the owner: only the owner's word is one an answer
+// given for the owner may rest on, also after the note is merged into the wiki, until the owner stops it here. The app holds no memory token: every read
 // and change goes through the broker's admin socket, which uses the namespace's admin token. The namespace is the hms project. The full memory screens are Inc 6.
 package memory
 
@@ -12,13 +14,16 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/memory"
+	"agent_orchestrator/pkg/memory/record"
 	"agent_orchestrator/pkg/ops"
 	"agent_orchestrator/web/core"
 )
@@ -166,6 +171,11 @@ func (s *S) list(w http.ResponseWriter, r *http.Request, u *core.User) {
 	data := map[string]any{"Slug": slug, "Base": t.Base, "Shared": slug == "", "Done": r.URL.Query().Get("done"), "Refusal": "", "Staged": memory.Listing{}, "Active": memory.Listing{}, "None": err != nil}
 	if err == nil { // with no memory for the project (none connected, or not made yet) the page says so and links the Memory page, which connects it ("None")
 		s.fill(r.Context(), t.NS, data)
+		if t.Project != nil && data["Refusal"] == "" {
+			if err := s.records(r.Context(), t, data); err != nil {
+				data["Refusal"] = "Who verified each note cannot be read: " + err.Error()
+			}
+		}
 	}
 	crumbs := []core.Crumb{{Label: "Memory", Href: "/memory"}, {Label: "Shared notes"}}
 	title := "Shared notes"
@@ -194,10 +204,75 @@ func (s *S) fill(ctx context.Context, ns string, data map[string]any) {
 	data["Staged"], data["Active"] = st, act
 }
 
+// mergedNote is a note the owner verified that is now part of a wiki page; its own text stays something an answer may rest on.
+type mergedNote struct{ ID, Short, Text string }
+
+func (s *S) baseline(ctx context.Context, t target) error {
+	return record.Baseline(ctx, s.DB, *t.Project, func(ctx context.Context) ([]memory.Note, error) {
+		l, err := memory.ListAll(func(tool string, args map[string]any) (string, error) {
+			return s.Mem.MemoryCall(ctx, t.NS, memory.Admin, tool, args)
+		}, t.NS, "")
+		return l.Notes, err
+	})
+}
+
+// records adds what pkg/memory/record knows of a project's notes: who verified each, what the owner decided of the same text before, and the owner's notes now in the wiki.
+func (s *S) records(ctx context.Context, t target, data map[string]any) error {
+	if err := s.baseline(ctx, t); err != nil {
+		return err
+	}
+	rows, err := record.Of(ctx, s.DB, *t.Project)
+	if err != nil {
+		return err
+	}
+	who, before := map[string]string{}, map[string]string{}
+	for _, n := range data["Active"].(memory.Listing).Notes {
+		switch r := rows[record.Key(n)]; {
+		case r.State == record.Verified && r.Who == record.Owner:
+			who[n.Short] = "verified by the owner"
+		case r.State == record.Verified:
+			who[n.Short] = "verified by the deputy-owner"
+		default:
+			who[n.Short] = "no record of who verified it: answers for the owner do not rest on it"
+		}
+	}
+	for _, n := range data["Staged"].(memory.Listing).Notes {
+		if r := rows[record.Key(n)]; r.Who == record.Owner {
+			before[n.Short] = "The owner decided the same text before, so the deputy-owner leaves it to the owner."
+		}
+	}
+	var wiki []mergedNote
+	for _, key := range slices.Sorted(maps.Keys(rows)) {
+		if r := rows[key]; r.State == record.Merged && r.Ground(false) {
+			wiki = append(wiki, mergedNote{key, key[:min(8, len(key))], r.Body})
+		}
+	}
+	data["Who"], data["Before"], data["Wiki"] = who, before, wiki
+	return nil
+}
+
+// stop is Stop using: a merged note of the owner's is no longer something an answer may rest on. The wiki page keeps its text.
+func (s *S) stop(w http.ResponseWriter, r *http.Request, u *core.User, t target, key string) {
+	ok, err := record.Stop(r.Context(), s.DB, *t.Project, key)
+	if err != nil {
+		http.Error(w, "That could not be recorded: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		http.Error(w, "That note is not in use any more.", http.StatusConflict)
+		return
+	}
+	if _, err := s.DB.Exec(r.Context(), `INSERT INTO ao.history(actor_id, kind, action, project_id, summary) VALUES ($1,'config','memory.stopped',$2,$3)`, u.ID, t.Project, fmt.Sprintf("note %s no longer used as ground in %s", key[:min(8, len(key))], t.Name)); err != nil {
+		http.Error(w, "The note is no longer used, but the history row could not be written: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, t.Base+"?done=stopped", http.StatusSeeOther)
+}
+
 // act verifies one staged note, or retires a staged or active one, and writes the history row. The note's text is shown in the row so the history says what was confirmed or withdrawn.
 func (s *S) act(w http.ResponseWriter, r *http.Request, u *core.User) {
 	action := r.PathValue("action")
-	if !u.CanDecide() || s.Mem == nil || (action != "verify" && action != "retire") {
+	if !u.CanDecide() || s.Mem == nil || (action != "verify" && action != "retire" && action != "stop") {
 		http.Error(w, "Only the owner can verify or retire a note, on an instance with a broker.", http.StatusForbidden)
 		return
 	}
@@ -209,20 +284,40 @@ func (s *S) act(w http.ResponseWriter, r *http.Request, u *core.User) {
 		http.NotFound(w, r)
 		return
 	}
+	if action == "stop" {
+		if t.Project == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.stop(w, r, u, t, short)
+		return
+	}
 	status := "unverified" // only a staged note can be verified; any note can be retired
 	if action == "retire" {
 		status = ""
 	}
 	st, err := s.notes(r.Context(), ns, status)
-	var text, author string
+	var text, author, key string
 	for _, n := range st.Notes {
 		if n.Short == short {
-			text, author = n.Text, n.Author
+			text, author, key = n.Text, n.Author, record.Key(n)
 		}
 	}
 	if err != nil || text == "" {
 		http.Error(w, "That note is not there to "+action+" any more.", http.StatusConflict)
 		return
+	}
+	verb := map[string]string{"verify": record.Verified, "retire": record.Retired}[action]
+	// the owner's word is recorded before the service is called: a record that cannot be written changes nothing, and one without the call is no ground for a note that is not active
+	if t.Project != nil {
+		err := s.baseline(r.Context(), t)
+		if err == nil {
+			err = record.ByOwner(r.Context(), s.DB, *t.Project, key, verb, text)
+		}
+		if err != nil {
+			http.Error(w, "Nothing was changed: the decision could not be recorded: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	args := map[string]any{"id": short, "project": ns}
 	if action == "retire" {
@@ -232,10 +327,12 @@ func (s *S) act(w http.ResponseWriter, r *http.Request, u *core.User) {
 		http.Error(w, "The memory service refused: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	verb := map[string]string{"verify": "verified", "retire": "retired"}[action]
 	if len([]rune(text)) > 160 {
 		text = string([]rune(text)[:160]) + "..."
 	}
-	s.DB.Exec(r.Context(), `INSERT INTO ao.history(actor_id, kind, action, project_id, summary) VALUES ($1,'config',$2,$3,$4)`, u.ID, "memory."+verb, t.Project, fmt.Sprintf("note %s %s in %s (written by %s): %s", short, verb, t.Name, author, text))
+	if _, err := s.DB.Exec(r.Context(), `INSERT INTO ao.history(actor_id, kind, action, project_id, summary) VALUES ($1,'config',$2,$3,$4)`, u.ID, "memory."+verb, t.Project, fmt.Sprintf("note %s %s in %s (written by %s): %s", short, verb, t.Name, author, text)); err != nil {
+		http.Error(w, "The note is "+verb+", but the history row could not be written: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	http.Redirect(w, r, t.Base+"?done="+verb, http.StatusSeeOther)
 }

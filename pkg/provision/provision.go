@@ -54,7 +54,7 @@ func Mounts(vaultMount string) []Mount {
 	at := func(ns string) string { return memory.SecretPath(vaultMount, ns) }
 	return []Mount{
 		{"project_memory", at("ao-p-{project}"), memory.RunField("{agent}"), []string{"recall", "learn"},
-			"project_memory: this project's notes, shared by every run of the project. recall before you decide. " + recallHow + " learn what you found about the target as `<entity>: <fact>` with its source and date; it lands unverified, marked with your name, until the owner confirms it. To replace a note of yours that is still unverified, learn the new text with supersedes set to its id."},
+			"project_memory: this project's notes, shared by every run of the project. recall before you decide. " + recallHow + " learn what you found about the target as `<entity>: <fact>` with its source and date; it lands unverified, marked with your name, until the owner or the deputy-owner verifies it. To replace a note of yours that is still unverified, learn the new text with supersedes set to its id."},
 		{"agent_memory", at("ao-a-{agent}"), string(memory.Agent), []string{"recall", "learn", "retire"},
 			"agent_memory: your own notebook, kept between your runs; nobody reviews it, so what you learn counts at once. " + recallHow + " learn what your next run should know; supersede or retire a note of yours that proved wrong."},
 		{"shared_memory", at(memory.Shared), string(memory.Read), []string{"recall"},

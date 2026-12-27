@@ -1,0 +1,19 @@
+{
+  "suites": {
+    "hygiene":  "bin/check",
+    "ordering": "bin/test ordering",
+    "payment":  "bin/test payment",
+    "pages":    "bin/test pages"
+  },
+  "always": ["hygiene"],
+  "everything": [".forgejo/", "ci/", "bin/", "tests/fixture/", "test-map.json", "package-lock.json"],
+  "text_only": ["docs/", "README.md"],
+  "paths": {
+    "src/orders/":  ["ordering", "payment"],
+    "src/payment/": ["payment", "ordering"],
+    "src/web/":     ["pages"],
+    "tests/orders/": ["ordering"],
+    "tests/payment/": ["payment"],
+    "tests/pages/":  ["pages"]
+  }
+}

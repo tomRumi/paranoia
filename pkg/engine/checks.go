@@ -67,6 +67,7 @@ type ciLook struct {
 	files  []string
 	steps  []judgeStep
 	unseen []contract.Commit
+	clean  bool // this look brought the base branch into the card\'s without a conflict
 }
 
 // updateBranch is Branches.Update with its failures sorted: a nil look means it worked.
@@ -93,7 +94,8 @@ func silent(why string) *ciLook {
 // steps (the publish only) are what has judged the branch: a commit none of them saw ends the look before the merge request and its CI.
 func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string, steps []judgeStep) (out ciLook) {
 	var base string
-	defer func() { out.base = base }()
+	var clean bool
+	defer func() { out.base, out.clean = base, clean }()
 	var st ciState
 	if err := e.callConnector(ctx, slug, "ci_status", map[string]any{"card": cardKey}, &st); err != nil {
 		l := silent("ci_status: " + err.Error())
@@ -112,6 +114,7 @@ func (e *eng) lookCI(ctx context.Context, slug, cardKey, title, head string, ste
 		if bad != nil {
 			return *bad
 		}
+		clean = true
 		if h == "" {
 			return ciLook{kind: lookOn, ci: st}
 		}
@@ -189,11 +192,14 @@ func (e *eng) checksTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 				return err
 			}
 			l := res.(ciLook)
-			e.broughtUp(x, c, l.head, l.base)
+			e.broughtUp(x, c, l.head, l.base, l.clean)
 			switch l.kind {
 			case lookOn, lookMerged, lookGreen:
 				if l.kind == lookGreen {
 					e.greenEvidence(x, c, l.ci, l.ci.URL)
+				}
+				if l.kind == lookOn && l.ci.State == "none" && l.head != "" && l.ci.SHA == l.head { // going on is not a green: the history says nothing was checked
+					e.histOnce(x, c, "connector.nochecks", fmt.Sprintf("No checks ran for %.12s: the repository has no CI for it and the base branch requires none", l.head))
 				}
 				if err := e.resolve(x, noticeKey(key), "the checks passed or there is nothing to wait for"); err != nil {
 					return err
@@ -246,7 +252,7 @@ func (e *eng) ciEvidence(x Tx, c *card, title, body, url string, once bool) {
 
 // afterLook is the part of a look that both nodes treat alike: wait, and the ways back.
 func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string, l ciLook) error {
-	e.broughtUp(x, c, l.head, l.base)
+	e.broughtUp(x, c, l.head, l.base, l.clean)
 	keep := func() {
 		x.X(`UPDATE ao.effects SET output=(coalesce(output,'{}')-'unseen')||$2 WHERE key=$1`, key, mustJSON(map[string]any{"head": l.head}))
 	}
@@ -310,16 +316,22 @@ func (e *eng) afterLook(x Tx, c *card, g *graph.Graph, n *graph.Node, key string
 		e.block(x, c, "INFRA", words+" Fix it on the card's branch, then Re-run.")
 		return nil
 	}
+	kind, count := "ci", back.RoundKey()
+	if l.kind == lookConflict {
+		kind, count = "conflict", conflictRounds
+	}
+	c.sendingBack(kind, count)
 	e.hist(x, 0, "gate", "connector.sent_back", c, 0, n.Cfg.Name+": "+why)
-	return e.applyEdge(x, c, g, back, why)
+	c.back = ""
+	return e.countEdge(x, c, g, back, count, why)
 }
 
 // emptyLook is a publish that found nothing beyond main: a request that still shows a commit is looked at again, else there is nothing to publish.
 func emptyLook(l ciLook) ciLook {
 	if l.ci.SHA == "" {
-		return ciLook{kind: lookEmpty, base: l.base}
+		return ciLook{kind: lookEmpty, base: l.base, clean: l.clean}
 	}
-	return ciLook{kind: lookWait, base: l.base, words: fmt.Sprintf("Waiting: the card's branch holds nothing beyond main, but the merge request %s still shows %.12s. Nothing was merged.", l.ci.URL, l.ci.SHA)}
+	return ciLook{kind: lookWait, base: l.base, clean: l.clean, words: fmt.Sprintf("Waiting: the card's branch holds nothing beyond main, but the merge request %s still shows %.12s. Nothing was merged.", l.ci.URL, l.ci.SHA)}
 }
 
 // codePublish is one look of a code project's publish: the same update and CI as the checks node, then the merge, which the connector does only when the CI of the head is green. The
@@ -341,20 +353,20 @@ func (e *eng) codePublish(ctx context.Context, slug, cardKey, title, head string
 	}
 	if err != nil {
 		w := silent(err.Error())
-		w.head, w.base = l.head, l.base
+		w.head, w.base, w.clean = l.head, l.base, l.clean
 		return *w
 	}
 	switch ci := m.Merge.CI; {
 	case m.Merge.Result == "ci_not_green" && ci != nil && ci.State == "failure":
-		red := ciLook{head: l.head, base: l.base, ci: *ci}
+		red := ciLook{head: l.head, base: l.base, clean: l.clean, ci: *ci}
 		if red.ci.URL == "" {
 			red.ci.URL = m.Merge.URL
 		}
 		e.red(ctx, slug, cardKey, &red)
 		return red
 	case m.Merge.Result == "ci_not_green" && ci != nil && ci.State == "cancelled":
-		return ciLook{kind: lookCancelled, head: l.head, base: l.base, ci: *ci}
+		return ciLook{kind: lookCancelled, head: l.head, base: l.base, clean: l.clean, ci: *ci}
 	}
-	m.head, m.base, m.steps = l.head, l.base, steps
+	m.head, m.base, m.clean, m.steps = l.head, l.base, l.clean, steps
 	return m
 }

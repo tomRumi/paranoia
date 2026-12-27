@@ -234,3 +234,41 @@ func TestAScheduledRunObeysTheUnattendedSwitchAndFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// A duty is carried out by the app itself: no turn is fired with its text, and an app that does not carry it out says so.
+func TestADutyRunsInPlaceOfATurn(t *testing.T) {
+	c := claimed(1)
+	c.Duty = dom.DutyMemory
+	for want, duty := range map[string]func(context.Context, dom.Claimed) dom.Result{
+		"ok: 2 verified": func(context.Context, dom.Claimed) dom.Result { return dom.Result{Status: dom.OK, Note: "2 verified"} },
+		"failed: not run: this app does not carry out this task": nil,
+	} {
+		f := &firer{res: ok}
+		l, q, _ := newLoop(f, c)
+		l.Duty = duty
+		l.Tick(context.Background())
+		l.Wait()
+		if r := q.results[1]; len(f.keys) != 0 || len(r) != 1 || r[0].Status+": "+r[0].Note != want {
+			t.Errorf("fired %v, results %+v, want %q", f.keys, r, want)
+		}
+	}
+}
+
+// While the factory is paused no task is claimed: it stays due, nothing is recorded as failed, and it runs once the pause ends.
+func TestNothingIsClaimedWhilePaused(t *testing.T) {
+	f := &firer{res: ok}
+	l, q, a := newLoop(f, claimed(1))
+	paused := true
+	l.Paused = func(context.Context) bool { return paused }
+	if n, err := l.Tick(context.Background()); err != nil || n != 0 || len(q.due) != 1 || len(q.results) != 0 || len(a.raised) != 0 {
+		t.Fatalf("paused: claimed %d, %v, results %v", n, err, q.results)
+	}
+	paused = false
+	if n, err := l.Tick(context.Background()); err != nil || n != 1 {
+		t.Fatalf("after the pause: %d, %v", n, err)
+	}
+	l.Wait()
+	if len(f.keys) != 1 {
+		t.Errorf("fired %v", f.keys)
+	}
+}

@@ -1,6 +1,8 @@
 # sourced by ci/features/ops/update-*.sh: a stand-in box for the real ops/deploy.sh and ops/install.sh, without root, systemd, podman or the network.
 # Real: deploy.sh, install.sh, backup.sh, instance.sh, outcome.sh and Postgres (dump and restore). Stood in: the install's directories (appended to a COPY of instance.sh), sudo,
 # systemctl, curl (/healthz answers for the program "restart" last started), id, install -o, chown, and the scripts of parts that are not under test.
+# RIG_ACCOUNTS=1 (before rig_new): every writing command is recorded with the account it ran as (accounts.log), the app's account is refused what resolves outside its tree, and a
+# command of root's that names a path below it goes into violations. RIG_WATCHDOG=1 (before mkrel): the install has the watchdog, and ops/install-watchdog.sh is the real one.
 # A test gets: rig_new, mkrel <name> <digit> [healthy|unhealthy] [hms|nohms] [migration: none|additive|breaking], rig_deploy <name>, rig_install <name>, rig_snapshot, rig_data.
 ROOT=$PWD
 . ci/lib.sh
@@ -21,6 +23,7 @@ rig_new() {
 CREATE SCHEMA ao;
 CREATE TABLE ao.schema_version(version int PRIMARY KEY, compat text NOT NULL); INSERT INTO ao.schema_version VALUES (1,'additive');
 CREATE TABLE ao.runs(id int, status text); INSERT INTO ao.runs VALUES (1,'done');
+CREATE TABLE ao.proposals(id int, status text, decided_at timestamptz);
 CREATE TABLE ao.cards(id int PRIMARY KEY, title text); INSERT INTO ao.cards VALUES (1,'one'),(2,'two');
 CREATE TABLE ao.settings(k text PRIMARY KEY, v text); INSERT INTO ao.settings VALUES ('a','b');
 SQL
@@ -31,7 +34,7 @@ SQL
   # or the app is started (what that did goes into $RIG/during: the start's status and the revision then running)
   cat > $p/sudo <<'EOF'
 #!/usr/bin/env bash
-while [ $# -gt 0 ]; do case $1 in -u) export PGAPPNAME="as_$2"; shift 2;; -H) shift;; *) break;; esac; done
+while [ $# -gt 0 ]; do case $1 in -u) export PGAPPNAME="as_$2" RIG_AS="$2"; shift 2;; -H) shift;; *) break;; esac; done
 if [ "${PGAPPNAME:-}" = as_postgres ]; then
   for a in "$@"; do
     [[ $a != /* || ! -f $a ]] || (( 8#$(stat -Lc %a "$a") & 4 )) || { echo "$1: error: $a: Permission denied" >&2; exit 1; }
@@ -48,7 +51,8 @@ case $1 in env) shift; exec env "$@";; bash) exit 0;; esac
 exec "$@"
 EOF
   chmod +x $p/sudo
-  mkstub $p/runuser 'shift 2; [ "$1" != -- ] || shift; exec "$@"'
+  # (env -i clears what the caller had: the account is said again behind it)
+  mkstub $p/runuser 'u=$2; shift 2; [ "$1" != -- ] || shift; [ "$1 $2" != "env -i" ] || { shift 2; exec env -i "RIG_AS=$u" "$@"; }; RIG_AS=$u exec "$@"'
   mkstub $p/id 'case "$*" in *ao_ci*) exit 1;; "-u "ao*) echo 990;; "-nG "*) echo "ao_app systemd-journal";; "ao"*) exit 0;; *) exec /usr/bin/id "$@";; esac'
   mkstub $p/install 'a=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done; exec /usr/bin/install "${a[@]}"'
   mkstub $p/chown 'exit 0'
@@ -103,7 +107,34 @@ rev=$(h rev); ok=true; [ "$(h healthy)" = 1 ] || ok=false; bin=$(h binschema)
 read -r s ahead <<<"$(psql -d $RIG_DB -tAF" " -c "select max(version), count(*) filter (where version > $bin and compat = '"'"'additive'"'"') * (case when count(*) filter (where version > $bin and compat <> '"'"'additive'"'"') = 0 then 1 else 0 end) from ao.schema_version")"
 echo "{\"ok\":$ok,\"db\":true,\"revision\":\"$rev\",\"schema\":${s:-0},\"binary_schema\":$bin,\"schema_ahead_additive\":${ahead:-0},\"engine\":{\"loop_age_s\":1}}"'
   export PATH=$RIG/path:${RIG_PATH0:=$PATH}
+  [ -z "${RIG_ACCOUNTS:-}" ] || rig_guard
   mkstub $p/pg_restore "[ -z \"\${RIG_RESTORE_FAILS:-}\" ] || { echo 'pg_restore: error: the file is damaged' >&2; exit 1; }; exec $(PATH=$RIG_PATH0 command -v pg_restore) \"\$@\""
+}
+
+# rig_guard : in front of every command that writes (RIG_ACCOUNTS)
+rig_guard() {
+  local c next
+  for c in install mkdir ln mv cp rm rmdir touch chmod chown setfacl tee truncate; do
+    if [ -x $RIG/path/$c ]; then mv $RIG/path/$c $RIG/path/$c.real; next=$RIG/path/$c.real; else next=$(PATH=$RIG_PATH0 command -v $c) || continue; fi
+    { printf '#!/usr/bin/env bash\ncmd=%q next=%q box=%q real=%q\n' $c "$next" $RIG "$(PATH=$RIG_PATH0 realpath $RIG)"; cat <<'EOF'
+who=${RIG_AS:-root}
+printf '%s %s %s\n' "$who" "$cmd" "$*" >> $box/accounts.log
+paths=() dir=
+for a in "$@"; do [ "$cmd $a" != "install -d" ] || dir=1; [[ $a != /* ]] || paths+=("$a"); done
+# cp, ln and install write their last argument only; what stands before is read (or, of ln, named)
+case $cmd-$dir in cp-|ln-|install-) [ ${#paths[@]} = 0 ] || paths=("${paths[-1]}");; esac
+for t in ${paths[@]+"${paths[@]}"}; do
+  case $who in
+    root) [[ $t != "$box/app" && $t != "$box/app"/* ]] || echo "$cmd $t" >> $box/violations;;
+    ao_app) case $cmd in rm|rmdir|ln|mv) r=$(realpath -m "${t%/*}")/${t##*/};; *) r=$(realpath -m "$t");; esac
+      [[ $r == "$real/app" || $r == "$real/app"/* || $r == /dev/null ]] || { echo "$cmd: $t: Permission denied" >&2; exit 1; };;
+  esac
+done
+exec $next "$@"
+EOF
+    } > $RIG/path/$c
+    PATH=$RIG_PATH0 chmod +x $RIG/path/$c
+  done
 }
 
 # mkrel <name> <digit> [healthy|unhealthy] [hms|nohms] [none|additive|breaking]
@@ -115,7 +146,7 @@ mkrel() {
   cat >> $R/ops/instance.sh <<'EOF'
 # ---- the test's box (ci/features/ops/lib/update-rig.sh) ----
 APP_HOME=$RIG/app BRK_HOME=$RIG/broker ETC=$RIG/etc ROOTBIN=$RIG/rootbin BACKUP_DIR=$RIG/backup STATE=$RIG/state UNITDIR=$RIG/units DB=$RIG_DB
-MARKER=$ETC/instance.env CI_USER="" WATCHDOG="" SERVE_PORT="" ACCESS=local TEST_MODULES=no
+MARKER=$ETC/instance.env CI_USER="" WATCHDOG=${RIG_WATCHDOG:-} SERVE_PORT="" ACCESS=local TEST_MODULES=no
 BAO_ROOT=$RIG/bao LIVE=$RIG/live RELEASES=$RIG/releases
 MEMORY=$(sed -n 's/^AO_MEMORY=//p' $MARKER 2>/dev/null || true); MEMORY=${PARANOIA_MEMORY:-${RIG_MEMORY:-${MEMORY:-no}}}
 EOF
@@ -129,6 +160,7 @@ EOF
   printf 'main_release_or_refuse() { return 0; }\n' > $R/ops/main-only.sh
   printf 'echo "squid: ${RIG_SQUID_SAYS:-ok}"; [ -z "${RIG_SQUID_SAYS:-}" ]\n' > $R/ops/squid/refresh.sh
   for s in config-export-role openbao/layout openbao/bootstrap box install-ntfy install-watchdog install-ci-units install-backup install-boxcheck forgejo/bot; do
+    [ "$s-${RIG_WATCHDOG:-}" != install-watchdog-1 ] || continue
     printf 'echo stand-in %s\n' "$s" > $R/ops/$s.sh
     # where a test makes a step stop half way: the vault's layout, and below the export role (after the deploy)
     # "killed": ops/deploy.sh alone dies there, after it swapped the programs (only deploy.sh runs with PARANOIA_DEPLOY_REPLACED set)

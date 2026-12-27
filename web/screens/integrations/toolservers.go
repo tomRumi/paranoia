@@ -49,6 +49,8 @@ type formVM struct {
 	Seen                                    []seenVM
 	Uses                                    []useVM
 	Check                                   checkVM
+	Listed, AskAny                          bool // the SSH server: only the commands of Commands, one per line; AskAny: the yes for going back to any command is asked
+	Commands                                string
 }
 
 func toolUseVM(u domain.Use) useVM {
@@ -100,6 +102,7 @@ func formOfServer(s domain.ToolServer) formVM {
 	}
 	if s.Builtin() {
 		f.Transport, f.URL = kindSSH, ""
+		f.Listed, f.Commands = len(s.Commands) > 0, strings.Join(s.Commands, "\n")
 	}
 	if s.Auth.BrokerSignIn() {
 		f.BrokerCred, f.Cred = s.Auth.Cred, ""
@@ -138,7 +141,7 @@ func lines(v string) []string {
 func serverOfForm(f url.Values) (domain.ToolServer, formVM) {
 	v := formVM{New: f.Get("new") == "1", Name: strings.TrimSpace(f.Get("name")), Transport: f.Get("transport"), URL: strings.TrimSpace(f.Get("url")), Command: f.Get("command"),
 		Scope: f.Get("scope"), SignIn: f.Get("sign_in"), Cred: f.Get("cred"), User: f.Get("user"), BrokerCred: f.Get("broker_cred"), AuthURL: strings.TrimSpace(f.Get("auth_url")), Scopes: strings.TrimSpace(f.Get("scopes")), Tools: f.Get("tools"), Note: strings.TrimSpace(f.Get("note")),
-		AllRuns: f.Get("all_runs") == "on", Keeps: f.Get("keeps") == "on"}
+		AllRuns: f.Get("all_runs") == "on", Keeps: f.Get("keeps") == "on", Listed: f.Get("commands_mode") == commandsOnly, Commands: f.Get("commands")}
 	s := domain.ToolServer{Name: v.Name, Transport: v.Transport, Scope: domain.Scope{Project: v.Scope}, Note: v.Note, AllRuns: v.AllRuns, Keeps: v.Keeps}
 	for _, t := range strings.FieldsFunc(v.Tools, func(r rune) bool { return r == '\n' || r == ',' || r == '\r' }) {
 		if t = strings.TrimSpace(t); t != "" {
@@ -275,7 +278,7 @@ func (s *S) toolSave(w http.ResponseWriter, r *http.Request, u *core.User) {
 		return
 	}
 	ts, f := serverOfForm(r.PostForm)
-	if err := s.ToolServers.Save(r.Context(), u.ID, ts, f.New); err != nil {
+	if err := s.saveServer(r.Context(), u.ID, ts, &f, r.PostForm); err != nil {
 		code := svc.Code(err)
 		msg := err.Error()
 		if code == 500 {

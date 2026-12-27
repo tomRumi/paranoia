@@ -1,0 +1,65 @@
+# Card check: on every push to a card's branch, before the review. Written for Forgejo; GitHub reads the same form.
+# Set: runs-on (a label your runner has; ubuntu-latest on GitHub), the image (it needs git, python3 and what your tests use), the base branch where it says main,
+# and timeout-minutes (longer than the full set takes: a file nobody listed runs all of it). Then make the base branch require this job.
+# On Forgejo no tool can read a job's log over the API, so the last step posts its end on the pull request (from Paranoia's docs/integrations.md, "The log of a red job"). It needs
+# curl and jq in the image, and the account that reads it needs the right read:issue. On GitHub take that step out. What the tests print is posted as it is: no secret in it.
+name: check
+on:
+  push:
+    branches-ignore: [main]
+concurrency:            # a newer commit on the same branch ends the older run (GitHub; Forgejo does it by itself: take the block out if it refuses it)
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: docker
+    timeout-minutes: 90
+    container:
+      image: registry.example/project-tests@sha256:PIN_THE_DIGEST
+    steps:
+      - name: Check out, with the base branch
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.extraHeader
+          GIT_CONFIG_VALUE_0: "Authorization: token ${{ github.token }}"
+        run: |
+          git init -q .
+          git fetch -q "${{ github.server_url }}/${{ github.repository }}.git" '+refs/heads/*:refs/remotes/origin/*'
+          git checkout -q "${{ github.sha }}"
+      - name: The map holds
+        run: python3 ci/select.py --check > /tmp/ci.log 2>&1 || { cat /tmp/ci.log; exit 1; }
+      - name: What this change needs
+        run: |
+          python3 ci/select.py --why origin/main
+          python3 ci/select.py origin/main > /tmp/suites
+      - name: Run it, and show every red
+        run: |
+          : > /tmp/summary
+          while read -r suite; do
+            echo "== $suite"; from=$(date +%s)
+            sh -c "$suite" < /dev/null && word=green || word=RED
+            echo "== $suite: $word, $(( $(date +%s) - from )) s" | tee -a /tmp/summary
+          done < /tmp/suites 2>&1 | tee /tmp/ci.log
+          echo | tee -a /tmp/ci.log; tee -a /tmp/ci.log < /tmp/summary
+          # every suite has a line, and none is red
+          [ "$(wc -l < /tmp/summary)" = "$(wc -l < /tmp/suites)" ] && ! grep -q ': RED, [0-9]* s$' /tmp/summary
+      - name: The end of a red log goes on the pull request
+        if: failure()
+        env:
+          TOKEN: ${{ github.token }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          JOB: check        # the job's name as Forgejo shows it
+        run: |
+          [ -s /tmp/ci.log ] || echo "The job stopped before the tests: open its page." > /tmp/ci.log
+          auth() { printf 'Authorization: token %s' "$TOKEN"; }
+          pr=
+          for i in $(seq 20); do
+            pr=$(auth | curl -fsS -H @- "$API/pulls?state=open&sort=recentupdate&limit=50&page=1" | jq -r 'first(.[] | select(.head.ref == env.BRANCH) | .number) // empty')
+            [ -n "$pr" ] && break
+            sleep 15        # the pull request may not be open yet
+          done
+          [ -n "$pr" ] || { echo "no open pull request for $BRANCH"; exit 1; }
+          tail -n 200 /tmp/ci.log | tail -c 10000 | jq -Rs '{body: "<!-- ci-log sha=\(env.SHA) job=\(env.JOB) -->\n~~~~~~~~\n\(rtrimstr("\n"))\n~~~~~~~~\n"}' > /tmp/ci-log.json
+          auth | curl -fsS -o /dev/null -H @- -H 'Content-Type: application/json' --data-binary @/tmp/ci-log.json "$API/issues/$pr/comments"

@@ -1,0 +1,35 @@
+// PAR-222: the list of allowed commands on an SSH server's page (Integrations → Tool servers). Needs the server 'demo_logs' of ci/ui/example.sql, held to three lines.
+// `testdb ci/ui/run.sh test t_sshlist.js`. Needs BASE, LOGIN, PASSWORD, BROWSER.
+const L=require('./lib.js');const B=L.B;
+(async()=>{const b=await L.launch();
+ const ctx=await b.newContext({viewport:{width:1440,height:900}});const p=await ctx.newPage();
+ await L.login(p);await L.left(p);
+ const page=B+'/integrations/tools/demo_logs';
+ const only=p.locator('#t-commands-only'),any=p.locator('#t-commands-any'),box=p.locator('#t-commands');
+ const open=()=>p.goto(page),save=()=>Promise.all([p.waitForNavigation(),p.locator('#t-save').click()]);
+ const text=()=>p.locator('body').innerText();
+ await open();
+ const first=await box.inputValue();
+ L.ok('a listed server shows "Only these commands" with its lines',await only.isChecked()&&first.split('\n').length===3&&first.startsWith('uptime'),first);
+ L.ok('the page names the five limits of a list',await p.locator('#t-commands-limits li').count()===5);
+ await box.fill('');await save();
+ L.ok('an empty list is refused in words',(await text()).includes('An empty list does not mean any command'));
+ await box.fill('cat /var/log/syslog | sh');await save();
+ L.ok('a line that needs a shell is refused and the box keeps it',(await text()).includes('needs a shell')&&await box.inputValue()==='cat /var/log/syslog | sh');
+ await open();
+ L.ok('after the refusals the list is as it was',await box.inputValue()===first);
+ await box.fill('uptime\ndf -h');await p.locator('select[name="class.run"]').selectOption('read');await save();await open();
+ L.ok('a new list is saved, with run classed read',await box.inputValue()==='uptime\ndf -h'&&await p.locator('select[name="class.run"]').inputValue()==='read');
+ await any.check();await save();
+ L.ok('"Any command" while run is read asks for a yes',await p.locator('#t-confirm-any').count()===1);
+ await p.screenshot({path:L.OUT+'/sshlist-confirm-1440.png',fullPage:true});
+ await open();
+ L.ok('without the yes nothing changed',await only.isChecked()&&await box.inputValue()==='uptime\ndf -h');
+ await any.check();await save();await any.check();await p.locator('#t-confirm-any').check();await save();await open();
+ L.ok('with the yes the server takes any command',await any.isChecked()&&await box.inputValue()===''&&await p.locator('select[name="class.run"]').inputValue()==='read');
+ await p.goto(B+'/integrations/tools/new');
+ await p.locator('#t-kind-ssh').check();
+ L.ok('a new SSH server is offered the choice, "Any command" first',await p.locator('#t-commands-box').isVisible()&&await any.isChecked());
+ await p.locator('input[name="transport"]').first().check();
+ L.ok('another kind of server is not',!await p.locator('#t-commands-box').isVisible());
+ await ctx.close();await L.done(b)})().catch(e=>{console.log('SCRIPT ERROR',e.message);process.exit(1)});

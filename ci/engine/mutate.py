@@ -9,7 +9,8 @@ import os, shutil, subprocess, sys, time, concurrent.futures as cf
 from judge import decide, why
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 WORK = '/srv/ao_ci/data/mutate'
-ENV = dict(os.environ, PATH='/usr/local/lib/paranoia/go/bin:' + os.environ['PATH'], GOPATH='/srv/ao_ci/gopath', GOFLAGS='-mod=vendor', GOPROXY='off', CGO_ENABLED='0',
+# -parallel=2: the workers run their tests at once on one database, which has its connections to share
+ENV = dict(os.environ, PATH='/usr/local/lib/paranoia/go/bin:' + os.environ['PATH'], GOPATH='/srv/ao_ci/gopath', GOFLAGS='-mod=vendor -parallel=2', GOPROXY='off', CGO_ENABLED='0',
            GOCACHE='/srv/ao_ci/gocache', AO_TEST_DSN=os.environ.get('AO_TEST_DSN', 'host=/srv/ao_ci/data/pgsock user=ao_ci dbname=postgres'), CI_FORM='short', WALK_STEPS='2000', WALK_EPISODE_STEPS='1000')
 C, T, R, E, K, G = 'pkg/engine/commands.go', 'pkg/engine/transition.go', 'pkg/engine/run.go', 'pkg/engine/engine.go', 'pkg/engine/connector.go', 'pkg/graph/graph.go'
 EV = 'pkg/evidence/evidence.go'
@@ -20,9 +21,16 @@ CARD = 'pkg/engine/card.go'
 CL = 'pkg/engine/classify.go'
 MV = 'pkg/engine/move.go'
 DG = 'pkg/engine/delegated.go'
+IMG = 'pkg/engine/imagerun.go'
 LN, WS = 'pkg/launcher/step.go', 'web/core/server.go'
 # id, file, old text (must occur), new text
 M = [
+ # --- the re-run on a changed image (PAR-54)
+ ('rerun-image-twice', IMG, "AND h.action='card.rerun' AND h.after->>'image'=now.image_digest)", "AND false)"),
+ ('rerun-on-an-image-that-lacked', IMG, "AND r.image_digest=now.image_digest)", "AND false)"),
+ ('rerun-of-an-owner-stopped-card', IMG, 'if ownerStopped(tx, c) {', 'if false {'),
+ ('rerun-of-any-block', IMG, 'WHERE ` + store.MissingProgramBlocked + ` AND', "WHERE c.state='blocked' AND"),
+ ('rerun-past-a-waiting-decision', IMG, "AND d.status='waiting')", "AND false)"),
  # --- hand moves (design 4.4 / 4.9)
  ('move-to-same-column-allowed', MV, 'if from == to {\n\t\treturn "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))\n\t}', 'if false {\n\t\treturn "", contract.Refuse(409, "%s is already in %s", c.key(), name(g, to))\n\t}'),
  ('moves-table-not-consulted', DG, 'if !g.CanMove(cmd.Role, from, to) {', 'if false {'),
@@ -50,7 +58,7 @@ M = [
  ('rerun-ignores-the-node', C, 'if c.State != "blocked" || (cmd.Node != "" && cmd.Node != c.Node) {', 'if c.State != "blocked" {'),
  ('command-lock-not-taken', C, '`SELECT id FROM ao.cards WHERE id=$1 FOR UPDATE`, cmd.Card)', '`SELECT id FROM ao.cards WHERE id=$1`, cmd.Card)'),
  ('dropped-command-id-reprocessed', C, 'if status == "dropped" {', 'if false {'),
- ('decide-continue-keeps-the-count', C, '\t\tc.Rounds[node] = 0\n', '\t\tc.Rounds[node] = c.Rounds[node]\n'),
+ ('decide-continue-keeps-the-count', C, '\t\te.restart(tx, c, count)\n', '\t\t_ = count\n'),
  ('cancel-leaves-the-card-running', C, '\te.blockCard(tx, c, "OWNER", "Cancelled by "+who, false)', '\ttx.X(`UPDATE ao.cards SET state_detail=$2 WHERE id=$1`, c.ID, "Cancelled by "+who)'),
  # --- transitions
  ('wip-limit-off-by-one', T, 'if held+ahead >= limit {', 'if held+ahead > limit {'),
@@ -64,7 +72,7 @@ M = [
  ('reentering-a-stage-keeps-the-approvals', T, '\ttx.X(`UPDATE ao.cards SET stage_key=$2 WHERE id=$1`, c.ID, st.Key)\n\tc.Stage = st.Key\n\te.supersedeFrom(tx, c, g, n.ID)', '\ttx.X(`UPDATE ao.cards SET stage_key=$2 WHERE id=$1`, c.ID, st.Key)\n\tc.Stage = st.Key'),
  ('supersede-too-few-gates', G, 'for _, e := range g.Out(x) {\n\t\t\tif !e.Counted() {\n\t\t\t\twalk(e.To)', 'for _, e := range g.Out(x) {\n\t\t\tif e.Kind == Next {\n\t\t\t\twalk(e.To)'),
  ('supersede-only-the-targets-own-stage', T, 'if gates := g.GatesFrom(node); len(gates) > 0 {', 'var gates []string\n\tfor _, x := range g.GatesFrom(node) {\n\t\tif g.StageOf(x) == g.StageOf(node) {\n\t\t\tgates = append(gates, x)\n\t\t}\n\t}\n\tif len(gates) > 0 {'),
- ('counted-edge-keeps-the-approvals', T, '\t\te.supersedeFrom(tx, c, g, ed.To)\n\t\tk := ed.RoundKey()', '\t\tk := ed.RoundKey()'),
+ ('counted-edge-keeps-the-approvals', T, '\t\te.supersedeFrom(tx, c, g, ed.To)\n\t\tc.Rounds[k]++', '\t\tc.Rounds[k]++'),
  ('block-keeps-the-run', T, 'func (e *eng) blockCard(tx Tx, c *card, tag, reason string, failureNotice bool) {\n\te.endRunsOfCard(tx, c, "lost", tag, reason)', 'func (e *eng) blockCard(tx Tx, c *card, tag, reason string, failureNotice bool) {'),
  ('ending-runs-wakes-nobody', T, '\te.wakeSlots(tx)\n\ttx.After(func() { e.stopRemove(container) })', '\ttx.After(func() { e.stopRemove(container) })'),
  ('round-cap-off-by-one', T, 'if c.RoundsMax > 0 && c.Rounds[k] > c.RoundsMax {', 'if c.RoundsMax > 0 && c.Rounds[k] >= c.RoundsMax {'),

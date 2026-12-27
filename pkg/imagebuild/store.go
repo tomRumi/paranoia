@@ -117,6 +117,15 @@ func (rc Recipe) check(never []string) (Stack, error) {
 
 // Save checks a recipe (Recipe.check) and makes it the project's next version, with a history row; a refused one saves nothing. An unchanged recipe makes no version.
 func Save(ctx context.Context, db *pgxpool.Pool, projectID, by int64, rc Recipe, never []string) (int, error) {
+	return save(ctx, db, projectID, by, rc, never, nil)
+}
+
+// SaveOver is Save only while base is still the newest version (0: there is none yet), looked at under the project's lock.
+func SaveOver(ctx context.Context, db *pgxpool.Pool, projectID, by int64, base int, rc Recipe, never []string) (int, error) {
+	return save(ctx, db, projectID, by, rc, never, &base)
+}
+
+func save(ctx context.Context, db *pgxpool.Pool, projectID, by int64, rc Recipe, never []string, base *int) (int, error) {
 	s, err := rc.check(never)
 	if err != nil {
 		return 0, contract.Refuse(422, "Not saved: %v.", err)
@@ -127,6 +136,15 @@ func Save(ctx context.Context, db *pgxpool.Pool, projectID, by int64, rc Recipe,
 	}
 	defer tx.Rollback(ctx)
 	tx.QueryRow(ctx, `SELECT id FROM ao.projects WHERE id=$1 FOR UPDATE`, projectID).Scan(new(int64))
+	if base != nil {
+		var cur int
+		if err := tx.QueryRow(ctx, `SELECT coalesce(max(version),0) FROM ao.project_image_versions WHERE project_id=$1`, projectID).Scan(&cur); err != nil {
+			return 0, err
+		}
+		if cur != *base {
+			return 0, contract.Refuse(409, "Not saved: the recipe is at version %d, not %d. Read it again and save over that.", cur, *base)
+		}
+	}
 	v, err := saveVersion(ctx, tx, projectID, by, rc, s.SHA)
 	if err != nil {
 		return 0, err

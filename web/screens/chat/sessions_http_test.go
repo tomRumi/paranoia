@@ -107,6 +107,52 @@ func TestTheRoutesOfASession(t *testing.T) {
 	if code, page := submit(t, own, base, path+"/end", nil); code != 200 || !strings.Contains(page, `id="ended"`) || !strings.Contains(page, "by boss") || !strings.Contains(page, `id="archived" open`) {
 		t.Errorf("end: %d %s", code, page)
 	}
+	// a look at alerts: the owner reads it and can do nothing else in it
+	var look int64
+	if err := pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, title, created_by, looks_at_alerts) SELECT a.id, 'Alerts: the engine', s.id, true FROM ao.agents a, ao.actors s WHERE a.name='deputy-owner' AND s.name='system' RETURNING id`).Scan(&look); err != nil {
+		t.Fatal(err)
+	}
+	lp := agent + strconv.FormatInt(look, 10)
+	if code, page := getPage(t, own, base, lp); code != 200 || !strings.Contains(page, "It can be read, not written to.") || !strings.Contains(page, `class="comp d-none"`) || strings.Contains(page, `id="end-session"`) ||
+		!strings.Contains(page, "Opened for alerts by the deputy-owner") || strings.Contains(page, `session-menu-`+strconv.FormatInt(look, 10)) {
+		t.Errorf("the look session: %d %s", code, page)
+	}
+	for _, do := range []string{"/rename", "/delete", "/stop", "/end"} {
+		if code, _ := submit(t, own, base, lp+do, url.Values{"title": {"mine"}, "text": {"Do it."}, "key": {"k-look"}}); code != 403 {
+			t.Errorf("POST %s of a look session: %d", do, code)
+		}
+	}
+	_, answer := submit(t, own, base, lp, url.Values{"text": {"Do it."}, "key": {"k-look"}})
+	var typed int
+	if pool.QueryRow(ctx, `SELECT count(*) FROM ao.messages WHERE chat_id=$1`, look).Scan(&typed); typed != 0 || !strings.Contains(answer, "nothing can be written") {
+		t.Errorf("a send into a look session: %d stored, %s", typed, answer)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ao.chats SET ended_at=now(), ended_why='idle' WHERE id=$1`, look); err != nil {
+		t.Fatal(err)
+	}
+	if code, page := getPage(t, own, base, lp); code != 200 || !strings.Contains(page, `id="ended"`) || !strings.Contains(page, "It can be read, not written to.") || strings.Contains(page, "Writing here") {
+		t.Errorf("the ended look session: %d %s", code, page)
+	}
+	for v, want := range map[string]int{"0": 422, "169": 422, "x": 422} {
+		if code, page := submit(t, own, base, "/settings/deputy/alert-hours", url.Values{"hours": {v}}); code != want || !strings.Contains(page, "The hours between looks at one problem are 1 to 168.") {
+			t.Errorf("hours %q: %d %s", v, code, page)
+		}
+	}
+	if code, _ := submit(t, own, base, "/settings/deputy/alert-hours", url.Values{"hours": {"12"}}); code != 303 {
+		t.Errorf("hours 12: %d", code)
+	}
+	if _, page := getPage(t, own, base, "/settings/deputy"); !strings.Contains(page, `value="12"`) {
+		t.Errorf("the saved hours are not shown: %s", page)
+	}
+	dbtest.User(t, ctx, pool, "guest", "member", hash)
+	if code, _ := submit(t, login(t, base, "guest"), base, "/settings/deputy/alert-hours", url.Values{"hours": {"2"}}); code != 403 {
+		t.Errorf("a member set the hours: %d", code)
+	}
+	var stored, rows string
+	pool.QueryRow(ctx, `SELECT (SELECT value#>>'{}' FROM ao.settings WHERE key='alert_look_hours'), (SELECT count(*)::text FROM ao.history WHERE summary='alert_look_hours set to 12')`).Scan(&stored, &rows)
+	if stored != "12" || rows != "1" {
+		t.Errorf("hours stored %q, %s history rows", stored, rows)
+	}
 	if code, _ := submit(t, own, base, "/settings/deputy/source", url.Values{"project": {"demo"}}); code != 404 {
 		t.Errorf("the save address of the retired source setting: %d", code)
 	}

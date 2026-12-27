@@ -102,6 +102,7 @@ func TestOwnWordsAtAGateSendTheWorkBack(t *testing.T) {
 }
 
 func TestAnOptionPickedOnAQuestionReachesTheNextRun(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, say := range map[string][2]string{"option": {"blue", "blue\nNote: " + longNote}, "words": {"", "green, not those: " + longNote}} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, engine.Config{})
@@ -136,6 +137,7 @@ func TestAnOptionPickedOnAQuestionReachesTheNextRun(t *testing.T) {
 }
 
 func TestAnOptionPickedOnADecisionReachesTheNextRun(t *testing.T) {
+	dbtest.Parallel(t)
 	opts := `{"what":"Which colour?","why":"the sign","options":[{"label":"red"},{"label":"blue"}],"recommended":"red","reason":"seen"}`
 	for name, say := range map[string][3]string{"option": {"blue", longNote, "blue\nNote: first line"}, "words": {"", "green, not those: " + longNote, "green, not those: first line"}} {
 		t.Run(name, func(t *testing.T) {

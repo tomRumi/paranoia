@@ -15,6 +15,7 @@ import (
 	"agent_orchestrator/pkg/naive"
 	"agent_orchestrator/pkg/ready"
 	"agent_orchestrator/pkg/runlimit"
+	"agent_orchestrator/pkg/store"
 )
 
 // What one look at a running container decides (design 4.3 "running", exit table 4.5): a pure function of what was seen, no database and no clock of its own, so a
@@ -211,8 +212,8 @@ func couldNotFinish(slug, cause, needs, summary string, missing []string) outcom
 	case "infra":
 		if names := programNames(missing); names != "" && slug != "" {
 			href, label := blockfix.ImageRecipe(slug)
-			return outcome{end: &ending{"failed", "INFRA", "the environment lacks a program: " + names}, exit: true, then: thenBlock, tag: "INFRA", fix: &ready.Fix{Href: href, Label: label},
-				why: "The run's environment lacks " + names + ", which the agent needs: " + strings.TrimRight(needs, ". ") + "."}
+			return outcome{end: &ending{"failed", "INFRA", store.MissingProgramRun + names}, exit: true, then: thenBlock, tag: "INFRA", fix: &ready.Fix{Href: href, Label: label},
+				why: store.MissingProgramBlock + names + ", which the agent needs: " + strings.TrimRight(needs, ". ") + "."}
 		}
 		// the agent's word that the setup lacks something: the product's own check ran before the run started and found no problem (a run with one does not start), so nothing is labelled a setup problem here
 		tag, runTag, why = "AGENT", "AGENT", "The agent says the setup lacks something it needs: "+needs+". That is the agent's own report; the product has not judged it."

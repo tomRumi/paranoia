@@ -13,15 +13,16 @@
 --   ao.first_run_tokens the whole table (first-run token hashes)
 --   ao.file_trash      the whole table (the queue of deleted sessions' files: nothing a reader asks about)
 --   ao.secret_refs     bao_path, bao_field (where a secret is in the vault)
---   ao.mcp_servers     cred_path, cred_field (the vault location of a credential), url and command (free text an owner may paste a token into)
+--   ao.mcp_servers     cred_path, cred_field (the vault location of a credential), url and command (free text an owner may paste a token into), ssh_commands (the owner's free text as well)
 --   ao.alerts          push_config (the push server and topic an alert went out with)
 --   ao.runs            grant_json (the run's vault references and file names)
+--   ao.memory_record, ao.memory_baseline, ao.memory_submit   the whole tables (memory_record holds notes' texts, which are agents' words about their projects)
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ao_query') THEN CREATE ROLE ao_query NOLOGIN; END IF; END $$;
 ALTER ROLE ao_query NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 REVOKE ALL ON ALL TABLES IN SCHEMA ao FROM ao_query;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA ao FROM ao_query;
 GRANT USAGE ON SCHEMA ao TO ao_query;
-GRANT SELECT ON ao.actors, ao.agent_sessions, ao.agent_versions, ao.agents, ao.artifacts, ao.build_bases, ao.build_cache, ao.card_criteria, ao.card_scratch, ao.card_tags, ao.card_waits, ao.cards, ao.chats, ao.code_hosts, ao.commands, ao.decisions, ao.deputy_wakes,
+GRANT SELECT ON ao.actors, ao.agent_sessions, ao.agent_versions, ao.agents, ao.alert_look_items, ao.alert_looks, ao.artifacts, ao.build_bases, ao.build_cache, ao.card_criteria, ao.card_proposals, ao.card_scratch, ao.card_tags, ao.card_waits, ao.cards, ao.chats, ao.code_hosts, ao.commands, ao.decisions, ao.deputy_wakes,
   ao.deputy_check_latest, ao.deputy_checks, ao.effects, ao.egress_cursor, ao.egress_gaps, ao.egress_hosts, ao.egress_refusals, ao.env_slots_0701, ao.env_versions, ao.envs,
   ao.evidence, ao.evidence_files, ao.goals_versions, ao.harness_versions, ao.history, ao.image_checks, ao.inbox_items, ao.instruction_versions, ao.log_lines, ao.mcp_tools,
   ao.message_attachments, ao.messages, ao.project_image_builds, ao.project_image_versions, ao.project_provision, ao.project_runs, ao.project_targets, ao.projects, ao.proposals, ao.provider_models, ao.providers, ao.research_scratch, ao.run_memory,
@@ -49,12 +50,13 @@ GRANT SELECT (id, run_id, card_id, state, exit_code, why, created_at, closed_at)
 -- restrictive one, for ao_query only, leaves out
 --   ao.messages   a research line (question or answer, with research_answer), and every line of a run that had open egress (the researcher's answers in a chat with it);
 --   ao.log_lines  and ao.tool_calls: the rows of such a run;
--- and, so that a memory note set aside is read only by the run that decides it (PAR-178): ao.proposals' notes, the thread lines about them, and every row of a chat that decides them.
+-- and, so that a memory note set aside is read only by the run that decides it (PAR-178): ao.proposals' notes, the thread lines about them, and every row of a chat that decides them;
+-- and every row of a chat that curates memory (PAR-232), whose messages are the notes.
 -- The key is the run's own open_egress (set when the walls let the run out) or writes_held (a turn of a session about a project, held like one), not its agent version's switches: an edit of the agent's reach after the run must not make what it read on
 -- the open web readable. An attended chat turn let out on the open web counts too: its text may carry web text. The runs themselves (their metadata) stay readable. The table owner
 -- (ao_owner, the migrations) is not subject to the policies; pg_dump runs as postgres, which bypasses them.
 CREATE OR REPLACE FUNCTION ao.web_text_run(run bigint) RETURNS boolean LANGUAGE sql STABLE SET search_path = ao, pg_catalog AS $f$
-  SELECT EXISTS (SELECT 1 FROM ao.runs r LEFT JOIN ao.chats c ON c.id = r.chat_id WHERE r.id = run AND (r.open_egress OR r.writes_held OR c.decides_notes))
+  SELECT EXISTS (SELECT 1 FROM ao.runs r LEFT JOIN ao.chats c ON c.id = r.chat_id WHERE r.id = run AND (r.open_egress OR r.writes_held OR c.decides_notes OR c.curates_step<>''))
 $f$;
 REVOKE ALL ON FUNCTION ao.web_text_run(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ao.web_text_run(bigint) TO ao_query;
@@ -70,7 +72,7 @@ BEGIN
 END $$;
 CREATE POLICY no_research_text ON ao.messages AS RESTRICTIVE FOR SELECT TO ao_query
   USING (research IS NULL AND research_answer IS NULL AND NOT memory_note AND (run_id IS NULL OR NOT ao.web_text_run(run_id))
-    AND NOT EXISTS (SELECT 1 FROM ao.chats c WHERE c.id = chat_id AND c.decides_notes));
+    AND NOT EXISTS (SELECT 1 FROM ao.chats c WHERE c.id = chat_id AND (c.decides_notes OR c.curates_step<>'')));
 -- a memory note of a held run (PAR-178) is its text until the deputy-owner's own run has decided it, and the verdict's reason
 CREATE POLICY no_research_text ON ao.proposals AS RESTRICTIVE FOR SELECT TO ao_query USING (kind <> 'note');
 CREATE POLICY no_research_text ON ao.log_lines AS RESTRICTIVE FOR SELECT TO ao_query USING (NOT ao.web_text_run(run_id));

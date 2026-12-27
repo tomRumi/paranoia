@@ -14,6 +14,7 @@ import (
 
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/hold"
+	"agent_orchestrator/pkg/store"
 )
 
 const (
@@ -31,7 +32,7 @@ type wakeRow struct {
 
 // wake records the new events of the project, then runs or closes each open one. changed: something the owner is told about may be different now.
 func (r *Runs) wake(ctx context.Context, s State) (changed bool, err error) {
-	if r.Fire == nil || r.Unattended == nil {
+	if r.Fire == nil || r.Unattended == nil || store.Paused(ctx, r.DB) {
 		return false, nil
 	}
 	ok, err := r.Unattended(ctx)
@@ -60,11 +61,12 @@ func (r *Runs) wake(ctx context.Context, s State) (changed bool, err error) {
 	return changed, nil
 }
 
-// standing is the condition of an event that still waits for someone: the same block of a card, the owner's answer about it, or the same question.
+// standing is the condition of an event that still waits for someone: the same block of a card, the owner's answer about it, or the same question. A block on a missing program is
+// none: its alert wakes the deputy-owner (pkg/ops ImageAlerts), and Paranoia runs the card again on a new image.
 const standing = `SELECT 'block:'||max(h.id) AS event, 'block' AS kind, c.id AS card, coalesce((array_agg(h.after->>'node' ORDER BY h.id DESC))[1],'') AS node, coalesce((array_agg(h.after->>'tag' ORDER BY h.id DESC))[1],'') AS tag
-		FROM ao.cards c JOIN ao.history h ON h.card_id=c.id AND h.action='card.blocked' WHERE c.project_id=$1 AND c.state='blocked' GROUP BY c.id
+		FROM ao.cards c JOIN ao.history h ON h.card_id=c.id AND h.action='card.blocked' WHERE c.project_id=$1 AND c.state='blocked' AND NOT coalesce(` + store.MissingProgramBlocked + `, false) GROUP BY c.id
 	UNION ALL SELECT 'answer:'||d.id, 'block', c.id, w.node, w.tag FROM ao.deputy_wakes w JOIN ao.decisions d ON d.id=w.decision_id AND d.status='decided' JOIN ao.cards c ON c.id=w.card_id
-		WHERE c.project_id=$1 AND c.state='blocked' AND w.kind='block' AND NOT EXISTS (SELECT 1 FROM ao.history h WHERE h.card_id=c.id AND h.action='card.blocked' AND h.at>d.created_at)
+		WHERE c.project_id=$1 AND c.state='blocked' AND NOT coalesce(` + store.MissingProgramBlocked + `, false) AND w.kind='block' AND NOT EXISTS (SELECT 1 FROM ao.history h WHERE h.card_id=c.id AND h.action='card.blocked' AND h.at>d.created_at)
 	UNION ALL SELECT 'question:'||i.id, 'question', c.id, '', '' FROM ao.inbox_items i JOIN ao.cards c ON c.id=i.card_id
 		WHERE c.project_id=$1 AND c.state='waiting_owner' AND i.kind='question' AND i.status='open' AND i.never_alone=''`
 

@@ -59,7 +59,7 @@ Ask for a yes. Change what the owner changes. Then make it, in this order:
 1. setup_create_project, then setup_pick_repo or setup_create_repo with the base branch.
 2. projects_get_settings, projects_save_settings (goals, limits, evidence).
 3. agents_get_project, agents_save_project (the project's instructions).
-4. environments_get, environments_save (websites, tool-server slots, skills, note); updates_rebuild_image or environments_pin_image for the image.
+4. environments_get, environments_save (websites, tool-server slots, skills, note). Then the image, for a new project's first recipe: environments_get_image, write into the recipe what the tests and the proofs of criteria need (programs, a browser, a database), environments_build_image (saves and builds), then environments_get_image again for the build and its log. A new build host, base image or stack waits for the owner's Do it: nothing is saved or built until then, so say which it waits for. updates_rebuild_image only builds the saved recipe again; environments_pin_image pins an image that exists.
 5. workflows_of_project, workflows_get, workflows_save, workflows_save_moves.
 6. agents_create or agents_save_config for agents and their skills; tool_servers_save for a new tool server.
 
@@ -82,7 +82,12 @@ Each save replaces the whole thing: read it first and send it back edited. The w
 4. The logins answer: tool_servers_check, providers_check.
 5. The memory tokens exist (Resources, Memory).
 6. The repository is writable.
-7. One empty CI job. On a Forgejo a red job's log reaches the engineer only when the job posts it: add the step of docs/integrations.md, "The log of a red job", to the workflow (a first card can).
+7. CI, for a project with code: follow ci-pipeline. You, the engineer, the tester and the reviewer have it already; adding a source's copy of it to the project stops their runs. What is Paranoia's own:
+   - "Wait for CI" stands between the writing step and the code check, also in an existing project's own workflow.
+   - The project instructions name the tests agents run themselves. None says to run the full set.
+   - The first card makes the test map and the CI job, with the log step of docs/integrations.md, "The log of a red job".
+   - The required check, in this order: that card is merged with its CI green; then the owner or a repository admin sets it required on the base branch, on the code host. It is one job that always runs, sums up the others and can never be skipped. Paranoia has no action for this. Where the host offers no protection, say so. Without it, a commit with no CI file goes on as if it were green.
+   - Proof, on real cards: a change in one part ran that part's tests and not the full set; a red CI went back to Implement with its log and no review. Until then say "not seen".
 8. One small card through the whole workflow.
 
 Say for each point what you saw. A point you could not see is "not seen", with who can see it. Starting an agent and running a command in an image have no action: the first small card proves them, so say "not seen" until it did.

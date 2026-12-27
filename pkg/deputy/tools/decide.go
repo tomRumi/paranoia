@@ -17,15 +17,26 @@ func init() {
 		`{"type":"object","properties":{"id":{"type":"integer","minimum":1},"keep":{"type":"boolean"},"reason":{"type":"string","maxLength":300}},"required":["id","keep","reason"]}`, (*Server).decideNote}
 }
 
-// onlyDecides: a deciding run has decide_notes and nothing else, and no other run has it.
+// onlyDecides: a run that decides memory notes or curates the memory has its one tool and nothing else, and no other run has any of these.
 func onlyDecides(by deputy.Caller, name string) error {
+	only, does := "", "curates the memory"
 	switch {
-	case by.Decides == (name == contract.DecideNotesTool):
-		return nil
 	case by.Decides:
-		return fmt.Errorf("refused: this run decides memory notes; it has %s and nothing else, so %s was not done", contract.DecideNotesTool, name)
+		only, does = contract.DecideNotesTool, "decides memory notes"
+	case by.Curates == "decide":
+		only = contract.CurateNoteTool
+	case by.Curates == "merge":
+		only = contract.SubmitPagesTool
 	}
-	return fmt.Errorf("refused: only a run started to decide memory notes may call %s", name)
+	switch {
+	case only == name:
+		return nil
+	case only != "":
+		return fmt.Errorf("refused: this run %s; it has %s and nothing else, so %s was not done", does, only, name)
+	case name == contract.DecideNotesTool || name == contract.CurateNoteTool || name == contract.SubmitPagesTool:
+		return fmt.Errorf("refused: only a run started to work on memory notes may call %s", name)
+	}
+	return nil
 }
 
 // decideNote keeps or drops one memory note (PAR-178). The run must be a deciding run that has read neither the open web nor research and that nobody typed into, and the note one that

@@ -52,7 +52,7 @@ they came from (M0.1 ... M5.5); `ci/features.yaml` maps each script to its featu
 `go test ./...` on a real database (a missing database fails, never skips; `AO_ALLOW_NO_DB=1` is the one way to skip the database tests); builds `bin/` and `bin/engd`; then every `ci/gates/*.sh`.
 
 ### Gates (`ci/gates/`, run by checks.sh; each is first shown to flag a bad sample)
-`agentfs-only.sh` (host reads agent files only through `pkg/agentfs`), `argv-secrets.sh` (no secret on argv), `canary.sh` (no secret-looking value in repo or saved output),
+`agentfs-only.sh` (host reads agent files only through `pkg/agentfs`), `secrets.sh` (gitleaks on the tree and on the commits of the change; needs gitleaks, and `secrets-selftest.sh --stand-in` tries the scripts around it without), `argv-secrets.sh` (no secret on argv), `canary.sh` (no secret-looking value in repo or saved output),
 `integrity.sh` (see below), `offbox-box-tests.sh` (each test that does not run off the box is listed once, exists, can skip, and the list stays under the gate's ceiling), `licence-check.sh` (no AGPL/SSPL), `no-host-git.sh` (the host never runs git), `pg-container.sh` (no script names the shared Postgres; a run on its own database cannot stop it),
 `static-sha.sh` (vendored frontend files match `web/static/SHA256SUMS`), `screens-no-sql.sh` (the screens on services hold no SQL), `service-tests-no-db.sh` (the domain and service
 tests reach no database and pass with no `AO_TEST_DSN` in under 60 s), `mirror-write-only.sh` (no product code reads `projects.skills` or `projects.mcp_slots`, the mirror a

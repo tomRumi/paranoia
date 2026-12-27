@@ -42,6 +42,10 @@ at **Save and check**.
 
 Paranoia hands the bot token to the connector only; agents never see it.
 
+### The required check
+
+Make the project's check required on the base branch, in the code host's branch protection. Without it, a commit that has no CI file passes as if it were green; the card's history then says that no checks ran. The order: first a card with the CI job is merged with its CI green, then the owner or a repository admin sets the check required; Paranoia has no action for it. Require one job that always runs and sums up the others, never one that can be skipped. A code host that offers no branch protection leaves this gap open.
+
 ### The log of a red job
 
 When a project's checks are red, the engineer gets each failed job with its link and the end of its log. GitHub gives job logs over its API, so nothing is needed there. Forgejo's API
@@ -91,6 +95,22 @@ steps that can fail (`set -o pipefail; make test 2>&1 | tee ci.log`) and add thi
 2. On the server's page, its Check button asks the server for its tools; the page shows what it answered.
 3. A project's Environment form picks the servers its runs get: one select per slot a workflow step asks for (a server, or **None: this project has none**), then
    the ticks of **Every run of this project also gets**. **Remove** is refused while an environment or a slot uses the server.
+
+### An SSH server held to a list of commands
+
+An SSH server runs **Any command**, or **Only these commands**: one command per line, a program and its arguments. A word stands for itself; `{file under /folder}`, `{one of a, b, c}`,
+`{number}`, `{text}` and `{database query}` each take one argument. A call that is not on the list reaches no host: the run's log has it as refused, with the reason. A change counts from
+the next call. Only the owner changes a list, on the server's page. A command that needs a pipe, a redirect or a variable goes into a script on the host, and the list allows the script. A call writes `*`, `?` or `~` in quotes; they reach the program as typed.
+
+The list does not hold these; set up the host for them:
+
+- A link inside an allowed folder can lead out of it: use an SSH user with read-only rights.
+- The agent names the user and the host: let the key open only the intended user, and list only the intended hosts in `known_hosts`.
+- A database query is not judged: use a database user that may only read.
+- `{text}` may hold anything: never give it to a program that runs what it is given (`sh -c`, `psql -c`, `mysql -e`, `awk`).
+- The login shell of the SSH user must be sh, bash, dash, ksh or zsh.
+
+A release before this one cannot connect to a server with a list.
 
 ## Credentials (`/integrations/credentials`)
 

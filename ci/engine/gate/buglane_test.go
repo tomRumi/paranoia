@@ -93,6 +93,7 @@ func TestASendBackAtPublishGoesToImplementWithTheOwnersWords(t *testing.T) {
 // The owner may place a card by hand straight into QA: no proposal is made or approved for it, a bug sends it to Implement, and that is a healthy card (the owner's choice of
 // 2026-12-23: its result is still reviewed and tested after every change).
 func TestACardPlacedByHandIntoQAIsHealthyAfterABug(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, blocked := range []bool{false, true} {
 		name := "straight"
 		if blocked {
@@ -129,6 +130,7 @@ func TestACardPlacedByHandIntoQAIsHealthyAfterABug(t *testing.T) {
 
 // What the exception does not cover: a card that came through Build, or that entered it at its start after all, is past the proposal gate only with an approval.
 func TestAMissingProposalApprovalIsStillAViolation(t *testing.T) {
+	dbtest.Parallel(t)
 	cases := map[string]func(w *World, id int64){
 		"came through Build": func(w *World, id int64) {
 			w.WalkTo(id, "n13", "running")

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +21,33 @@ import (
 	"agent_orchestrator/pkg/store"
 )
 
-// New creates a database with the roles of production, migrates it as the app binary does, and returns its DSN. It is dropped when the test ends.
+// templateLock is the first key of the advisory lock a test process holds on the name of its migrated template for as long as it lives.
+const templateLock = 727098
+
+// template is the migrated database every New of this process copies. conn holds the lock, so it is never closed.
+var template struct {
+	once sync.Once
+	name string
+	conn *pgx.Conn
+	err  error
+}
+
+var marked sync.Map
+
+// Parallel lets a top-level test run beside the others of its package. It is safe to call again and does nothing in a subtest. A test that builds a world must use it, never
+// t.Parallel(): the world's helper calls it too, and Go panics on a second t.Parallel().
+func Parallel(t testing.TB) {
+	tt, ok := t.(*testing.T)
+	if !ok || strings.Contains(tt.Name(), "/") {
+		return
+	}
+	if _, done := marked.LoadOrStore(tt, true); !done {
+		tt.Parallel()
+	}
+}
+
+// New gives the test a database with the roles of production, migrated as the app binary does it (a copy of one the process migrated once), and returns its DSN. It is dropped when
+// the test ends.
 func New(t testing.TB) string {
 	t.Helper()
 	admin := os.Getenv("AO_TEST_DSN")
@@ -39,25 +66,16 @@ func New(t testing.TB) string {
 		t.Fatal(err)
 	}
 	defer c.Close(ctx)
-	c.Exec(ctx, `SELECT pg_advisory_lock(727099)`)
-	for _, r := range []string{"ao_owner NOLOGIN", "ao_app LOGIN", "ao_broker LOGIN"} {
-		if _, err := c.Exec(ctx, fmt.Sprintf(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='%s') THEN CREATE ROLE %s; END IF; END $$`, strings.Fields(r)[0], r)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c.Exec(ctx, `SELECT pg_advisory_unlock(727099)`)
 	sweep(ctx, c)
-	if _, err := c.Exec(ctx, `CREATE DATABASE `+name); err != nil {
+	template.once.Do(func() { template.name, template.conn, template.err = newTemplate(ctx, admin) })
+	if template.err != nil {
+		t.Fatal(template.err)
+	}
+	if err := create(ctx, c, name, template.name); err != nil {
 		t.Fatal(err)
 	}
-	c.Exec(ctx, `COMMENT ON DATABASE `+name+` IS 'dbtest `+fmt.Sprint(time.Now().Unix())+`'`)
-	c.Exec(ctx, `GRANT CREATE ON DATABASE `+name+` TO ao_owner`)
-	cfg, _ := pgx.ParseConfig(admin)
-	cfg.Database = name
-	dsn := fmt.Sprintf("host=%s port=%d user=%s dbname=%s", cfg.Host, cfg.Port, cfg.User, name)
-	if _, err := store.Migrate(ctx, dsn, migrations.FS); err != nil {
-		t.Fatal(err)
-	}
+	c.Exec(ctx, `COMMENT ON DATABASE `+name+` IS 'dbtest `+fmt.Sprint(time.Now().Unix())+` `+template.name+`'`)
+	dsn := dsnOf(admin, name)
 	t.Cleanup(func() {
 		d, err := pgx.Connect(ctx, admin)
 		if err == nil {
@@ -68,22 +86,104 @@ func New(t testing.TB) string {
 	return dsn
 }
 
+// create makes the database name, empty or as a copy of from, and lets ao_owner create in it (a grant on a database is not copied).
+func create(ctx context.Context, c *pgx.Conn, name, from string) error {
+	q := `CREATE DATABASE ` + name
+	if from != "" {
+		q += ` TEMPLATE ` + from
+	}
+	if _, err := c.Exec(ctx, q); err != nil {
+		return err
+	}
+	_, err := c.Exec(ctx, `GRANT CREATE ON DATABASE `+name+` TO ao_owner`)
+	return err
+}
+
+func dsnOf(admin, name string) string {
+	cfg, _ := pgx.ParseConfig(admin)
+	return fmt.Sprintf("host=%s port=%d user=%s dbname=%s", cfg.Host, cfg.Port, cfg.User, name)
+}
+
+// newTemplate makes the roles and the migrated database of this process. The returned connection holds the lock on its name, taken before the database exists, so no other
+// process's sweep can drop it while this one lives.
+func newTemplate(ctx context.Context, admin string) (string, *pgx.Conn, error) {
+	b := make([]byte, 5)
+	rand.Read(b)
+	name := "tp_" + hex.EncodeToString(b)
+	c, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := c.Exec(ctx, `SELECT pg_advisory_lock($1::int, hashtext($2))`, templateLock, name); err != nil {
+		return "", nil, err
+	}
+	if _, err := c.Exec(ctx, `SELECT pg_advisory_lock(727099)`); err != nil {
+		return "", nil, err
+	}
+	for _, r := range []string{"ao_owner NOLOGIN", "ao_app LOGIN", "ao_broker LOGIN"} {
+		if _, err := c.Exec(ctx, fmt.Sprintf(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='%s') THEN CREATE ROLE %s; END IF; END $$`, strings.Fields(r)[0], r)); err != nil {
+			return "", nil, err
+		}
+	}
+	if _, err := c.Exec(ctx, `SELECT pg_advisory_unlock(727099)`); err != nil {
+		return "", nil, err
+	}
+	// for the log of a check: whether the server it ran on was set up for tests (ci/offbox/summary.py prints this line once)
+	var set string
+	if err := c.QueryRow(ctx, `SELECT format('fsync=%s synchronous_commit=%s full_page_writes=%s max_connections=%s', current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes'), current_setting('max_connections'))`).Scan(&set); err != nil {
+		return "", nil, err
+	}
+	fmt.Fprintf(os.Stderr, "dbtest: server %s\n", set)
+	if err := create(ctx, c, name, ""); err != nil {
+		return "", nil, err
+	}
+	if _, err := store.Migrate(ctx, dsnOf(admin, name), migrations.FS); err != nil {
+		return "", nil, fmt.Errorf("dbtest: the template database: %w", err)
+	}
+	return name, c, nil
+}
+
+// sweepTemplates drops the templates whose process has ended (its lock is then free), and before each one the test databases that process left: an interrupted run of tests
+// side by side leaves many, enough to fill the disk of a small throwaway Postgres.
+func sweepTemplates(ctx context.Context, c *pgx.Conn) {
+	rows, err := c.Query(ctx, `SELECT datname FROM pg_database WHERE datname LIKE 'tp\_%'`)
+	if err != nil {
+		return
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return
+	}
+	for _, n := range names {
+		var free bool
+		if c.QueryRow(ctx, `SELECT pg_try_advisory_lock($1::int, hashtext($2))`, templateLock, n).Scan(&free) != nil || !free {
+			continue
+		}
+		dropAll(ctx, c, `SELECT datname FROM pg_database WHERE datname LIKE 't\_%' AND split_part(shobj_description(oid,'pg_database'), ' ', 3) = $1`, n)
+		c.Exec(ctx, `DROP DATABASE IF EXISTS `+pgx.Identifier{n}.Sanitize()+` WITH (FORCE)`)
+		c.Exec(ctx, `SELECT pg_advisory_unlock($1::int, hashtext($2))`, templateLock, n)
+	}
+}
+
 // sweep drops the test databases that an earlier run left behind (a test killed by a timeout, a mutant stopped half way). The CI Postgres is shared by
 // every worker and a database is about 9 MB, so a leak adds up (on the old 256 MB tmpfs it stopped the server, twice): every database made here carries its creation time, and one
 // older than 20 minutes belongs to nobody (no test runs that long on this server; the long runs use a Postgres of their own, ci/engine/pg.sh).
 func sweep(ctx context.Context, c *pgx.Conn) {
-	rows, err := c.Query(ctx, `SELECT d.datname FROM pg_database d WHERE d.datname LIKE 't\_%' AND substring(shobj_description(d.oid,'pg_database') from '^dbtest ([0-9]+)$')::bigint < $1`, time.Now().Add(-20*time.Minute).Unix())
+	sweepTemplates(ctx, c)
+	dropAll(ctx, c, `SELECT d.datname FROM pg_database d WHERE d.datname LIKE 't\_%' AND substring(shobj_description(d.oid,'pg_database') from '^dbtest ([0-9]+)')::bigint < $1`, time.Now().Add(-20*time.Minute).Unix())
+}
+
+// dropAll drops every database whose name the query returns.
+func dropAll(ctx context.Context, c *pgx.Conn, query string, arg any) {
+	rows, err := c.Query(ctx, query, arg)
 	if err != nil {
 		return
 	}
-	var old []string
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		old = append(old, n)
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return
 	}
-	rows.Close()
-	for _, n := range old {
+	for _, n := range names {
 		c.Exec(ctx, `DROP DATABASE IF EXISTS `+pgx.Identifier{n}.Sanitize()+` WITH (FORCE)`)
 	}
 }

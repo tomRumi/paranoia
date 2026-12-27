@@ -85,6 +85,7 @@ type Options struct {
 // NewWorld builds the floor. The engine is NOT started: tests call Drain.
 func NewWorld(t testing.TB, o Options) *World {
 	t.Helper()
+	dbtest.Parallel(t)
 	if o.WipLimit == 0 {
 		o.WipLimit = 2
 	}

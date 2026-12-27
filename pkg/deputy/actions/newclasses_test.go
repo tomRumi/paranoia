@@ -136,12 +136,23 @@ func (f im) Builds(context.Context, string) ([]actions.ImageBuild, error) {
 	return []actions.ImageBuild{{ID: 7, Version: 2, Status: "ok", Ref: "img:2"}}, f.r.hit("images.Builds", 0)
 }
 
-type dp struct{ r *rec }
+func (f im) Recipe(context.Context, string) (actions.ImageState, error) {
+	return actions.ImageState{Recipe: f.r.recipe}, f.r.hit("images.Recipe", 0)
+}
+func (f im) SaveAndBuild(_ context.Context, by int64, _ string, _ actions.ImageRecipe) (actions.ImageSaved, error) {
+	return actions.ImageSaved{Version: 3, Build: 7, Status: "running"}, f.r.hit("images.SaveAndBuild", by)
+}
 
-var deployedAs string
+type dp struct {
+	r    *rec
+	repo string // "" is an install from Forgejo
+}
 
-func (f dp) Request(_ context.Context, by int64, who string) error {
-	deployedAs = who
+var deployedAs, deployedRelease string
+
+func (f dp) Source() string { return f.repo }
+func (f dp) Request(_ context.Context, by int64, who, release, commit string) error {
+	deployedAs, deployedRelease = who, release+" "+commit
 	return f.r.hit("deploy.Request", by)
 }
 func (f dp) RequestMemory(_ context.Context, by int64, who string) error {
@@ -275,5 +286,23 @@ func TestTheDeputyConnectsMemoryOnlyUnderTheIntegrationsSwitch(t *testing.T) {
 	deployedAs = ""
 	if out, err := g.Do(context.Background(), deputy, "memory_connect", json.RawMessage(`{}`)); err != nil || deployedAs != actions.DeputyAgent || len(*pings) != 1 || !strings.Contains((*pings)[0], "/memory") {
 		t.Errorf("out %q err %v as %q pings %v", out, err, deployedAs, *pings)
+	}
+}
+
+// On an install from GitHub the deputy-owner's press names the release and its commit, and whoever confirms it is told what installs and from where; from Forgejo it takes no input.
+func TestTheDeployRequestNamesTheRelease(t *testing.T) {
+	r := &rec{}
+	g, _, _ := gateway(r, "updates")
+	in := json.RawMessage(`{"release":"v2.6.0","commit":"0123456789012345678901234567890123456789"}`)
+	if lines, err := g.Changes(context.Background(), "updates_request_deploy", in); err != nil || lines != nil {
+		t.Errorf("from Forgejo: %v %v", lines, err)
+	}
+	if _, err := g.Do(context.Background(), deputy, "updates_request_deploy", in); err != nil || deployedRelease != "v2.6.0 0123456789012345678901234567890123456789" {
+		t.Errorf("err %v, asked for %q", err, deployedRelease)
+	}
+	gh := &actions.Gateway{Actions: actions.Registry(actions.Services{Deploy: dp{r, "o/paranoia"}})}
+	lines, err := gh.Changes(context.Background(), "updates_request_deploy", in)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "v2.6.0 (commit 0123456)") || !strings.Contains(lines[0], "github.com/o/paranoia") {
+		t.Errorf("from GitHub: %v %v", lines, err)
 	}
 }

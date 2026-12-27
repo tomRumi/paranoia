@@ -29,6 +29,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/deputy"
 	"agent_orchestrator/pkg/deputy/actions"
+	"agent_orchestrator/pkg/deputy/looks"
 	"agent_orchestrator/pkg/deputy/runs"
 	"agent_orchestrator/pkg/memory"
 	"agent_orchestrator/pkg/ops"
@@ -74,6 +75,8 @@ type Deps struct {
 	// Notes reads a project's memory notes and Answer answers an agent's question for the owner, naming the source (a woken run's project_papers and answer_question).
 	Notes  func(ctx context.Context, slug string) ([]memory.Note, error)
 	Answer func(ctx context.Context, by contract.ActorID, card, text, source string) (string, error)
+	// Curate takes what a memory curation run decides and hands in (pkg/deputy/curate).
+	Curate Curate
 	// Runs says whether the owner has paused a project or the run stopped: a woken run writes nothing then (nil: it writes nothing).
 	Runs *runs.Runs
 	// Who is the rule that names the calling run (nil: deputy.CallerOf on DB). Tests of a single tool set it.
@@ -168,8 +171,8 @@ var defs = map[string]def{
 		`{"type":"object","properties":{"unit":{"type":"string","maxLength":40},"lines":{"type":"integer","minimum":1,"maximum":500}},"required":["unit"]}`, (*Server).readJournal},
 	"comment_on_card": {"Comment on a card, as the deputy-owner (a triage suggestion: size, model, next stage; or what you found).",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"text":{"type":"string","maxLength":8000}},"required":["card","text"]}`, (*Server).comment},
-	"file_proposal": {"Propose a change as a new card in a project's Backlog: what you saw (evidence) and the exact change, with the acceptance criteria the card is to meet, and tags if it is to carry some (list_cards shows the names in use). Nothing is applied until the owner takes it.",
-		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"title":{"type":"string","maxLength":200},"evidence":{"type":"string","maxLength":8000},"change":{"type":"string","maxLength":8000},"criteria":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":2000}},"tags":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":40}}},"required":["project","title","evidence","change"]}`, (*Server).proposal},
+	"file_proposal": {"Propose a change as a new card in a project's Backlog: what you saw (evidence) and the exact change, with the acceptance criteria the card is to meet, and tags if it is to carry some (list_cards shows the names in use). cards: the keys of the cards that show it; figure: the figure of the report that should move, with its project and step. Both are required in the weekly review. A proposal that repeats one that is not Done is refused. Nothing is applied until the owner takes it.",
+		`{"type":"object","properties":{"project":{"type":"string","maxLength":60},"title":{"type":"string","maxLength":200},"evidence":{"type":"string","maxLength":8000},"change":{"type":"string","maxLength":8000},"criteria":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":2000}},"tags":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":40}},"cards":{"type":"array","maxItems":20,"items":{"type":"string","maxLength":40}},"figure":{"type":"object","properties":{"name":{"type":"string","enum":["send_backs_per_card","failed_runs","repeated_runs","tokens_per_card","wait_per_card"]},"project":{"type":"string","maxLength":60},"step":{"type":"string","maxLength":100}},"required":["name","project","step"],"additionalProperties":false}},"required":["project","title","evidence","change"]}`, (*Server).proposal},
 	"record_check": {"From chat: record a check of a Done card: verdict fail or cannot_check (never pass), a summary of what you looked at and saw, and the evidence (pages opened, lines read). A check run gives its verdict as its result (submit_result) instead.",
 		`{"type":"object","properties":{"card":{"type":"string","maxLength":40},"verdict":{"type":"string","enum":["pass","fail","cannot_check"]},"summary":{"type":"string","maxLength":4000},"evidence":{"type":"string","maxLength":8000}},"required":["card","verdict","summary"]}`, (*Server).recordCheck},
 	"start_check": {"From chat: start a check run of a Done card (a new attempt when its last verdict is not pass). The check run looks and records its own verdict; a pass is never recorded from chat.",
@@ -225,6 +228,9 @@ func (s *Server) Call(ctx context.Context, runID int64, name string, args string
 		if args, err = s.woken(ctx, by, name, args); err != nil {
 			return "", err
 		}
+	}
+	if err := s.reviewing(ctx, by, name, args); err != nil {
+		return "", err
 	}
 	widened, err := s.widens(ctx, by, name, args)
 	if err != nil {
@@ -471,6 +477,19 @@ func (s *Server) getHealth(ctx context.Context, _ deputy.Caller, _ json.RawMessa
 			}
 		}
 		out["open_alerts"] = open
+		if s.DB != nil {
+			ids := make([]int64, len(open))
+			for i, a := range open {
+				ids[i] = a.ID
+			}
+			// what a look at them found, or why none has run (pkg/deputy/looks)
+			b, err := looks.View(ctx, s.DB, (&deputy.Checks{DB: s.DB}).Unattended, time.Now(), ids)
+			if err != nil {
+				out["alert_looks_error"] = err.Error()
+			} else {
+				out["alert_looks"] = b
+			}
+		}
 	}
 	return asJSON(out)
 }
@@ -488,32 +507,6 @@ func (s *Server) comment(ctx context.Context, by deputy.Caller, args json.RawMes
 		return "", err
 	}
 	return "Commented on " + in.Card + " as the deputy-owner.", nil
-}
-
-func (s *Server) proposal(ctx context.Context, by deputy.Caller, args json.RawMessage) (string, error) {
-	var in struct {
-		Project, Title, Evidence, Change string
-		Criteria, Tags                   []string
-	}
-	if err := decode(args, &in); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(in.Evidence) == "" || strings.TrimSpace(in.Change) == "" {
-		return "", fmt.Errorf("a proposal needs the evidence (what you saw, with its source) and the exact change")
-	}
-	if err := store.CheckCriteria(in.Criteria); err != nil { // before the write: CreateCard would leave a blank one out, and a refused one files no card
-		return "", err
-	}
-	who, err := s.actor(ctx)
-	if err != nil {
-		return "", err
-	}
-	key, err := s.Cards.CreateCard(ctx, store.NewCard{Project: in.Project, Title: in.Title, List: "qualified", By: who, Run: by.RunID, Criteria: in.Criteria, Tags: in.Tags,
-		Body: "Proposed by the deputy-owner. Nothing is applied until the owner takes it.\n\n## Evidence\n\n" + strings.TrimSpace(in.Evidence) + "\n\n## The exact change\n\n" + strings.TrimSpace(in.Change)})
-	if err != nil {
-		return "", err
-	}
-	return "Filed " + key + " in the Backlog of " + in.Project + ".", nil
 }
 
 func (s *Server) recordCheck(ctx context.Context, by deputy.Caller, args json.RawMessage) (string, error) {
@@ -550,6 +543,9 @@ func (s *Server) ackAlert(ctx context.Context, by deputy.Caller, args json.RawMe
 	var in struct{ ID int64 }
 	if err := decode(args, &in); err != nil {
 		return "", err
+	}
+	if by.Look { // the alert stays unseen for the owner, and the phone gets it as every alert
+		return "", fmt.Errorf("refused: a run started to look at alerts acknowledges none; write what you found with %s", recordLookTool)
 	}
 	if s.Alerts == nil {
 		return "", fmt.Errorf("this app has no alert list")

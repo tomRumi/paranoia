@@ -12,6 +12,7 @@ import (
 // A1.3: the card of an archived project is nobody's work, so it is not a reason to wake (the loop would spin at 20 Hz on a ready card that claim never takes) and it is not overdue
 // in Health. Claim, the wait and Health share one predicate (movable).
 func TestAnArchivedProjectsCardNeitherWakesTheLoopNorIsOverdue(t *testing.T) {
+	dbtest.Parallel(t)
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dbtest.New(t))
 	if err != nil {

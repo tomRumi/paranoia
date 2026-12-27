@@ -10,6 +10,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/engine/fakes"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 const passed = `{"verdict":"pass","summary":"done"}`
@@ -92,6 +93,7 @@ func TestAHoldWithoutATimeIsTriedByOneCardFirst(t *testing.T) {
 
 // PAR-187 A4 and A5: what was handed in before the model's last word counts; a fault of the harness stays one.
 func TestAHandedInResultStandsWhenTheModelFailsAfterIt(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, c := range []struct {
 		name, state string
 		b           fakes.Behaviour

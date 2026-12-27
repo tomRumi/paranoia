@@ -393,7 +393,7 @@ func TestDeleteLeavesNothingThatWasSaid(t *testing.T) {
 	if _, err := os.Stat(x.cs.Files.Path(sum)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the picture is still in place: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(x.cs.R.RunDir, "trash", time.Now().UTC().Format("2006-01-02"), "picture-"+sum)); err != nil {
+	if _, err := os.Stat(filepath.Join(x.cs.R.RunDir, "trash", time.Now().UTC().Format("2006-01-02"), "file-"+sum)); err != nil {
 		t.Errorf("the picture is not in the trash: %v", err)
 	}
 	if err := x.cs.Delete(x.ctx, id, x.owner); !errors.Is(err, chat.ErrNotYours) {

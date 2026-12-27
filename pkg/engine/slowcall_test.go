@@ -15,12 +15,12 @@ import (
 
 // A step before an outside call may use most of its own bound, and the call most of its own: the claim still holds the card, so no second worker sends the call again (PAR-22).
 func sentOnceAfterASlowStep(t *testing.T, state string, hook func(*fakes.Launcher, func(context.Context) error)) {
-	const tx = 4 * time.Second // the hold of a claim alone: 4 s and a pause of 2 s
+	const tx = 8 * time.Second // the hold of a claim alone: 8 s and a pause of 2 s. The two sleeps together outlast it, and each stays 2 s inside its own bound, on a busy machine too
 	var slow atomic.Bool
 	var calls, tries atomic.Int32
 	r := newRig(t, engine.Config{TxTimeout: tx, Workers: 2, Hooks: &engine.Hooks{At: func(_ context.Context, _ pgx.Tx, point string, c engine.CardRef) {
 		if point == "begin" && c.State == state && slow.CompareAndSwap(false, true) {
-			time.Sleep(3 * time.Second) // a loaded database, inside what a transition may take
+			time.Sleep(5500 * time.Millisecond) // a loaded database, inside what a transition may take
 		}
 	}}})
 	var card atomic.Int64
@@ -29,7 +29,7 @@ func sentOnceAfterASlowStep(t *testing.T, state string, hook func(*fakes.Launche
 		if calls.Add(1) > 1 {
 			return nil
 		}
-		time.Sleep(3700 * time.Millisecond) // inside the call's own bound
+		time.Sleep(6 * time.Second) // inside the call's own bound
 		var n int32
 		r.pool.QueryRow(r.ctx, `SELECT attempts FROM ao.cards WHERE id=$1`, card.Load()).Scan(&n)
 		tries.Store(n)
@@ -40,10 +40,10 @@ func sentOnceAfterASlowStep(t *testing.T, state string, hook func(*fakes.Launche
 	r.move(card.Load(), "build")
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the call was not made")
 	}
-	r.waitState(card.Load(), "waiting_gate", 30*time.Second)
+	r.waitState(card.Load(), "waiting_gate", time.Minute)
 	if !slow.Load() || calls.Load() != 1 || tries.Load() != 1 {
 		t.Fatalf("slow step %v, calls %d, attempts on the card %d: want one call and one attempt", slow.Load(), calls.Load(), tries.Load())
 	}

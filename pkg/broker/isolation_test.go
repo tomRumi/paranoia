@@ -33,7 +33,7 @@ func (a provisioner) MemoryEnsure(ctx context.Context, ns, scope string) error {
 }
 
 // startHMS starts a real hms from AO_TEST_HMS_BIN with a home and a token directory of its own (as pkg/memory's integration test does), keyword-only. It returns its address and token directory.
-func startHMS(t *testing.T) (url, dir string) {
+func startHMS(t *testing.T, extra ...string) (url, dir string) {
 	bin := os.Getenv("AO_TEST_HMS_BIN")
 	if bin == "" {
 		if os.Getenv("AO_REQUIRE_MEMORY") == "1" {
@@ -44,7 +44,7 @@ func startHMS(t *testing.T) (url, dir string) {
 	home := t.TempDir()
 	dir = filepath.Join(home, "tokens")
 	os.Mkdir(dir, 0o750)
-	env := append(os.Environ(), "HMS_HOME="+home, "HMS_VECTORS=0", "HMS_REPO=", "HMS_DB=")
+	env := append(append(os.Environ(), "HMS_HOME="+home, "HMS_VECTORS=0", "HMS_REPO=", "HMS_DB="), extra...)
 	if out, err := (&exec.Cmd{Path: bin, Args: []string{bin, "init", "--yes"}, Env: env}).CombinedOutput(); err != nil {
 		t.Fatalf("hms init: %v: %s", err, out)
 	}

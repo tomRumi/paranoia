@@ -133,6 +133,9 @@ func TestARunsSecretInTheRecordsNeverReachesAPage(t *testing.T) {
 func TestUnattributedLinesAndGapsAreShown(t *testing.T) {
 	ctx, pool := seededDB(t)
 	now := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if day := time.Now().UTC().Truncate(24 * time.Hour); now.Before(day) {
+		now = day // the tile counts today's lines only: a minute ago is yesterday just after midnight
+	}
 	if _, err := egress.Ingest(ctx, pool, "ao-squid", "10.90", now.UTC().Format(time.RFC3339Nano)+" "+strconv.FormatInt(now.Unix(), 10)+" 10.90.200.4 CONNECT stray.test:443 TCP_TUNNEL/200 10 20"); err != nil {
 		t.Fatal(err)
 	}

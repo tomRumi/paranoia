@@ -206,6 +206,7 @@ func (e *eng) toBacklog(tx Tx, c *card, why string) {
 	tx.Q1(`UPDATE ao.cards SET state='idle', state_detail='', engine_node=NULL, stage_key=coalesce((SELECT w.graph->'implicit'->'backlog'->>'key' FROM ao.workflow_versions w WHERE w.id=cards.workflow_version_id), stage_key),
 		due_at=NULL, waiting_since=NULL, `+wipRel+`, attempts=0, claimed_until=NULL, last_error=NULL, blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, done_at=NULL WHERE id=$1
 		RETURNING coalesce(stage_key,'')`, []any{c.ID}, &c.Stage)
+	c.Node = ""
 	e.hist(tx, 0, "card", "card.backlog", c, 0, why)
 	if c.WipHeld {
 		e.wakeWip(tx, c.Project)
@@ -289,22 +290,21 @@ func firstLine(s string) string {
 
 // applyEdge follows an edge; a back or loop edge counts a round, and too many rounds need a person (design 4.4 step 7). With Review rounds empty (RoundsMax 0) there is no limit.
 func (e *eng) applyEdge(tx Tx, c *card, g *graph.Graph, ed graph.Edge, why string) error {
+	return e.countEdge(tx, c, g, ed, ed.RoundKey(), why)
+}
+
+// countEdge is applyEdge with the count named: a conflict with the base branch is counted apart from the step's review rounds.
+func (e *eng) countEdge(tx Tx, c *card, g *graph.Graph, ed graph.Edge, k, why string) error {
 	if ed.To == graph.ToBlocked && ed.Decision == "restore" { // the Live check failed after the publish (design 4.6, R14): restore or keep, the owner's call
 		return e.askRestoreOrKeep(tx, c, ed.From, "The Live check failed after the publish: "+why+".")
 	}
 	if ed.Counted() {
 		staleUnseen(tx, c.ID)
 		e.supersedeFrom(tx, c, g, ed.To)
-		k := ed.RoundKey()
 		c.Rounds[k]++
-		b, _ := json.Marshal(c.Rounds)
-		tx.X(`UPDATE ao.cards SET rounds=$2 WHERE id=$1`, c.ID, b)
+		e.saveRounds(tx, c)
 		if c.RoundsMax > 0 && c.Rounds[k] > c.RoundsMax {
-			msg := fmt.Sprintf("The spec needs a person: %d rounds at %s, the project allows %d (Review rounds, on the project's Settings). %s", c.Rounds[k], k, c.RoundsMax, why)
-			// A waiting engine Decision comes with a question in the Inbox that has its options as buttons (design 4.9), and no failure notice beside it: one question, one item.
-			e.blockCard(tx, c, "OWNER", msg, false)
-			// each rounds-exceeded is a question of its own: after "continue" the count restarts and can run out again (askOwner numbers them)
-			return e.askOwner(tx, c, k, "rounds", "Rounds exceeded on "+c.key(), c.key()+": the spec needs a person", "Continue or stop", msg, []string{"continue", "stop"})
+			return e.outOfRounds(tx, c, g, ed.From, k, why)
 		}
 	}
 	return e.enter(tx, c, g, ed.To)
@@ -355,7 +355,9 @@ func (e *eng) gateTick(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *g
 			e.block(tx, c, "AGENT", "Evidence missing at gate "+gc.Name+": "+strings.Join(missing, "; ")+". The gate has no back edge.")
 			return nil
 		}
+		c.back, c.count = "evidence", be.RoundKey()
 		e.hist(tx, 0, "gate", "gate.evidence_missing", c, 0, "sent back, evidence missing: "+strings.Join(missing, "; "))
+		c.back = ""
 		return e.applyEdge(tx, c, g, be, "Evidence missing: "+strings.Join(missing, "; "))
 	}
 	switch gc.Gate {
@@ -538,7 +540,10 @@ func (e *eng) doSendBack(tx Tx, c *card, g *graph.Graph, n *graph.Node, by contr
 		e.block(tx, c, "AGENT", "Gate "+n.Cfg.Name+" sent the work back, and the workflow has no back edge there.")
 		return nil
 	}
-	if err := e.recordGate(tx, c, n, by, run, "send_back", "rejected", reason, "gate.sent_back", "sent back from "+n.Cfg.Name+": "+reason); err != nil {
+	c.back, c.count = "gate", be.RoundKey()
+	err := e.recordGate(tx, c, n, by, run, "send_back", "rejected", reason, "gate.sent_back", "sent back from "+n.Cfg.Name+": "+reason)
+	c.back = ""
+	if err != nil {
 		return err
 	}
 	return e.applyEdge(tx, c, g, be, reason)

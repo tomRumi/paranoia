@@ -85,7 +85,7 @@ PG_UNIT=postgresql.service; [ -z "$N" ] || PG_UNIT=postgresql@${POSTGRES_MAJOR:?
 # render <template> : a unit or config of ops/ with the names above put in (for production the result is byte for byte what it was before the names were variables)
 render() {
   sed -e "s#@CUR@#$LIVE/current#g; s#@LIVE@#$LIVE#g; s#@SETTLE@#paranoia-settle${N:+-$N}#g; s#@U_APP@#$U_APP#g; s#@U_BRK@#$U_BRK#g" -e "s#@APP_U@#$APP_U#g; s#@BRK_U@#$BRK_U#g; s#@HMS_U@#$HMS_U#g; s#@NTFY_U@#$NTFY_U#g; s#@ETC@#$ETC#g; s#@APP_HOME@#$APP_HOME#g; s#@BRK_HOME@#$BRK_HOME#g" \
-      -e "s#@HMS_DIR@#$HMS_DIR#g; s#@NTFY_DIR@#$NTFY_DIR#g; s#@ROOTBIN@#$ROOTBIN#g; s#@PG_UNIT@#$PG_UNIT#g; s#@HMS_PORT@#$HMS_PORT#g; s#@NTFY_PORT@#$NTFY_PORT#g" \
+      -e "s#@U_HMS@#$U_HMS#g; s#@HMS_DIR@#$HMS_DIR#g; s#@NTFY_DIR@#$NTFY_DIR#g; s#@ROOTBIN@#$ROOTBIN#g; s#@PG_UNIT@#$PG_UNIT#g; s#@HMS_PORT@#$HMS_PORT#g; s#@NTFY_PORT@#$NTFY_PORT#g" \
       -e "s#@BAO_PORT@#$BAO_PORT#g; s#@BAO_CPORT@#$BAO_CPORT#g; s#@BAO_HCL@#$BAO_HCL#g; s#@BAO_DATA@#$BAO_DATA#g; s#@BAO_LOG@#$BAO_LOG#g; s#@CRED@#$CRED#g; s#@U_BAO@#$U_BAO#g" \
       -e "s#@SEAL_KEY_ID@#${SEAL_KEY_ID:-}#g; s#@NTFY_BASE@#${NTFY_BASE:-http://127.0.0.1:$NTFY_PORT}#g; s#@SRC_REPO@#$SRC_REPO#g; s#@HMS_SRC_REPO@#$HMS_SRC_REPO#g" \
       -e "s#@AO_UID@#$(id -u "$APP_U" 2>/dev/null)#g" "$1"
@@ -114,9 +114,28 @@ asu() { local u=$1; shift; sudo -u "$u" -H env XDG_RUNTIME_DIR=/run/user/$(id -u
 # entry of ops/install.sh; the box reaches its own name too), else loopback. ntfy's base-url (its unit, ops/install-ntfy.sh) and the ntfy_url ops/install.sh writes once into AO's settings.
 ntfy_base() { local h; [ "$ACCESS" != local ] || { echo "http://127.0.0.1:$NTFY_PORT"; return; }
   h=$(tailscale status --json | jq -r '.Self.DNSName // empty' | sed 's/\.$//'); [ -n "$h" ] || { echo "instance: no tailnet name (tailscale status): ntfy has no address" >&2; return 1; }; echo "https://$h:$NTFY_TS_PORT"; }
-# deployed [root] : this install has had a healthy deploy. ops/deploy.sh writes $APP_HOME/REVISION only after its health check passed, so this is the one answer to "is it deployed"
-# for install, deploy and backup (a deploy that failed part way leaves no REVISION on a fresh install, and a retry runs as a first deploy). root: a test root in front (backup's test).
-deployed() { [ -s "${1:-}$APP_HOME/REVISION" ]; }
+# deployed [root] : this install has had a healthy deploy. The one answer is root's own record (ops/versions.sh record_deployed), never $APP_HOME/REVISION: the app's account can
+# delete or rewrite that copy, and an update then skipped its backup and had no way back. root: a test root in front (backup's test).
+deployed() { [ -s "${1:-}$STATE/deployed.$APP_U" ]; }
+deployed_rev() { head -c 40 "${1:-}$STATE/deployed.$APP_U" 2>/dev/null || true; }
+# on_layout [root] : the app's unit runs the whole version $LIVE/current names (ops/versions.sh)
+on_layout() { grep -qs "^ExecStart=$LIVE/current/" "${1:-}$UNITDIR/$U_APP.service"; }
+# record_or_refuse <who> [root] : no record, but the app's tree has a REVISION: an install from before the record, or one that lost it. It is neither taken for a first deploy (no
+# backup, no way back) nor is anything the app's copy says believed: the caller stops before any change, and root writes the record once, by the command said here.
+record_or_refuse() {
+  local root=${2:-} c=""
+  ! deployed "$root" && { [ -e "$root$APP_HOME/REVISION" ] || [ -L "$root$APP_HOME/REVISION" ]; } || return 0   # root-ok: only that it is there stops the update; nothing in it is read
+  ! { on_layout "$root" && [ -f "$root$LIVE/current/.complete" ]; } || c=$(head -c 40 "$root$LIVE/current/REVISION" 2>/dev/null || true)
+  [[ $c =~ ^[0-9a-f]{40}$ ]] || c=$(curl -s -m 2 "http://127.0.0.1:${APP_PORT:-0}/healthz" | jq -r '.revision // empty' 2>/dev/null || true)
+  [[ $c =~ ^[0-9a-f]{40}$ ]] || c="<the 40-character commit that runs>"
+  RECORD_REFUSAL="root has no record of what runs ($root$STATE/deployed.$APP_U), but $root$APP_HOME/REVISION is there. If this install runs, record it once, as root: echo '$c' | sudo install -D -m 0644 /dev/stdin $STATE/deployed.$APP_U   and run the update again. If it never passed a health check, remove $APP_HOME/REVISION instead"
+  echo "$1: REFUSED: $RECORD_REFUSAL. Nothing was changed."; return 1
+}
+# as_app <command...> : as the app's account, with a clean environment. Everything written below the app's home goes through this: a link the app planted there then leads only
+# where that account can write by itself. (No redirect of the caller's into that tree: root would open it.)
+as_app() { (cd / && exec runuser -u "$APP_U" -- env -i "PATH=$PATH" "HOME=$APP_HOME" "$@"); }
+# app_dirs <mode> <directory...> : directories of the app's tree, made by the app's account
+app_dirs() { as_app install -d -m "$@" || { echo "install: $APP_U could not prepare ${*:2}: a link, or a folder of another owner, is in the way"; return 1; }; }
 # memory_release_or_refuse <tree> <memory: yes|no> <who> : a release without hms cannot serve an install with the memory service connected. ops/install.sh and ops/deploy.sh ask before
 # they change anything (2026-12-25: an update stopped half way at ops/memory/install.sh, and a later system restart started the unfinished version).
 memory_release_or_refuse() {
@@ -141,8 +160,8 @@ env_files() {
     printf '%s\n' "AO_LISTEN=$listen" "AO_DSN=$DSN" AO_WALLS=1 "AO_NET_BASE=$NET_BASE" "AO_SQUID=$SQUID_PREFIX-squid" "AO_LISTS=$APP_HOME/squid/lists" "AO_SOCKET_ROOT=$APP_HOME/run" \
       "AO_ADMIN_SOCK=$APP_HOME/run/admin/broker.sock"
     # an instance names everything the production defaults of cmd/ao would point at the production install
-    [ -z "$N" ] || printf '%s\n' "AO_INSTANCE=$INST_LABEL" "AO_RUNDIR=$APP_HOME/runs" "AO_ARTIFACTS=$APP_HOME/artifacts" "AO_DEPUTY_TOOLS_LISTEN=127.0.0.1:$DEPUTY_PORT" "AO_BAO_ADDR=$BAO_ADDR"
-    printf '%s\n' "AO_SKILLS_DIR=$APP_HOME/skills" "AO_SKILLS_SCRIPT=$LIVE/current/app/bin/skills.sh" "AO_GIT_DIR=$APP_HOME/git" "AO_GITSYNC_SCRIPT=$LIVE/current/app/bin/gitsync.sh" "AO_CONFIG_SCRIPT=$LIVE/current/app/bin/config-commit.sh" \
+    [ -z "$N" ] || printf '%s\n' "AO_INSTANCE=$INST_LABEL" "AO_RUNDIR=$APP_HOME/runs" "AO_DEPUTY_TOOLS_LISTEN=127.0.0.1:$DEPUTY_PORT" "AO_BAO_ADDR=$BAO_ADDR"
+    printf '%s\n' "AO_SKILLS_DIR=$APP_HOME/skills" "AO_SKILLS_SCRIPT=$LIVE/current/app/bin/skills.sh" "AO_ARTIFACTS=$APP_HOME/artifacts" "AO_GIT_DIR=$APP_HOME/git" "AO_GITSYNC_SCRIPT=$LIVE/current/app/bin/gitsync.sh" "AO_CONFIG_SCRIPT=$LIVE/current/app/bin/config-commit.sh" \
       "AO_SECCOMP_BROWSER=$APP_HOME/seccomp/browser.json"
     [ -z "$WATCHDOG" ] || echo "AO_WATCHDOG_HEARTBEAT=$APP_HOME/run/watchdog-heartbeat"   # the watchdog timer (ops/install.sh)
     printf '%s\n' "AO_MEMORY_URL=$mem" "AO_HOLDER_IMAGE=${IMG_ALPINE:?pins first}" "AO_BUILDER_IMAGE=${IMG_BUILDER:?pins first}" "AO_BUILD_DIR=$APP_HOME/builds" "AO_GIT_IMAGE=${IMG_TOOLS_GIT:?pins first}"
@@ -152,5 +171,6 @@ env_files() {
     # the code host's webhook deliveries (cmd/ao-broker, pkg/broker webhook.go): loopback only, as Forgejo runs on this box (its ALLOWED_HOST_LIST=loopback is the owner's step)
     echo "AO_WEBHOOK_ADDR=127.0.0.1:${WEBHOOK_PORT:?}"
     [ -z "$N" ] || echo "AO_MEMORY_TOKENS_DIR=$BRK_HOME/hms-tokens"
+    [ "$MEMORY" != yes ] || echo "AO_HMS_CURATE_SOCK=/run/$U_HMS-curate.sock"   # the memory service's curation (ops/memory/install.sh)
   } > "$1/broker.env"
 }

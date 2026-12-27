@@ -281,18 +281,29 @@ func addRunCheck(ctx context.Context, q Querier, g *Grant) error {
 	return nil
 }
 
+// memoryServers are the servers a run for alerts keeps beside its own tools (pkg/provision adds them).
+var memoryServers = []string{"agent_memory", "shared_memory", "project_memory"}
+
 // narrowWoken: a run the deputy-owner was woken for (its chat is bound to one project) reaches its own tools only, which hold it to that project: no other server, no credential file, no factory
-// tool. A run that decides memory notes (its chat decides_notes) reaches less: decide_notes alone, so what it reads in a note can move nothing else.
+// tool. A run that decides memory notes (its chat decides_notes) reaches less: decide_notes alone, and a memory curation run (curates_step) curate_note or submit_memory_pages alone, so what it reads in a note can move nothing else.
+// A run started for open alerts (looks_at_alerts) reaches its own tools and its memory.
 func narrowWoken(ctx context.Context, q Querier, g *Grant) error {
-	var woken, decides bool
-	if err := q.QueryRow(ctx, `SELECT coalesce(bool_or(c.runs_project_id IS NOT NULL),false), coalesce(bool_or(c.decides_notes),false) FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id WHERE r.id=$1`, g.RunID).
-		Scan(&woken, &decides); err != nil || !(woken || decides) {
+	var woken, decides, looks bool
+	var curates string
+	if err := q.QueryRow(ctx, `SELECT coalesce(bool_or(c.runs_project_id IS NOT NULL),false), coalesce(bool_or(c.decides_notes),false), coalesce(max(c.curates_step),''), coalesce(bool_or(c.looks_at_alerts),false) FROM ao.runs r JOIN ao.chats c ON c.id=r.chat_id WHERE r.id=$1`, g.RunID).
+		Scan(&woken, &decides, &curates, &looks); err != nil || !(woken || decides || curates != "" || looks) {
 		return err
 	}
-	g.Servers = slices.DeleteFunc(g.Servers, func(s ServerGrant) bool { return s.Name != deputyToolsServer })
+	only := map[string]string{"decide": contract.CurateNoteTool, "merge": contract.SubmitPagesTool}[curates]
 	if decides {
+		only = contract.DecideNotesTool
+	}
+	g.Servers = slices.DeleteFunc(g.Servers, func(s ServerGrant) bool {
+		return s.Name != deputyToolsServer && !(looks && only == "" && slices.Contains(memoryServers, s.Name))
+	})
+	if only != "" {
 		for i := range g.Servers {
-			g.Servers[i].Tools = []string{contract.DecideNotesTool}
+			g.Servers[i].Tools = []string{only}
 		}
 	}
 	g.Files, g.Perms, g.FactoryTools = nil, contract.Perms{}, nil

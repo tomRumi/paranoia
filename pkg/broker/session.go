@@ -48,7 +48,7 @@ func SSHHost(s string) string {
 
 // sshTargetOf reads user and host from the arguments of a call of the SSH tool.
 func sshTargetOf(sg ServerGrant, args json.RawMessage) (user, host string) {
-	if sg.URL != integrations.BuiltinSSH {
+	if !integrations.IsBuiltinSSH(sg.URL) {
 		return "", ""
 	}
 	var in struct{ Host, User string }
@@ -157,7 +157,7 @@ func addSessionLogins(ctx context.Context, q Querier, g *Grant) error {
 				return err
 			}
 			sg.Logins = append(sg.Logins, ref) // every login is redacted, whichever is presented
-			if sg.URL == integrations.BuiltinSSH {
+			if integrations.IsBuiltinSSH(sg.URL) {
 				continue // a key is one user's on one host: chosen at the call (sshLogin), never the server's own
 			}
 			sg.Cred, sg.Scheme, sg.User = ref, l.scheme, nil
@@ -222,7 +222,7 @@ func (lr *liveRun) requestAccess(ctx context.Context, _ int64, args json.RawMess
 		return "", errors.New("the request carries a secret value; write what you want to do without it")
 	}
 	user, host, knownHosts, fingerprint := "", "", "", ""
-	if sg.URL == integrations.BuiltinSSH {
+	if integrations.IsBuiltinSSH(sg.URL) {
 		user, host = in.SSHUser, SSHHost(in.SSHHost)
 		if !sshUserRe.MatchString(user) || host == "" || strings.ContainsAny(host, " \t\n/@") {
 			return "", errors.New("for an SSH server give ssh_user (a plain user name) and ssh_host (a name or address, with :port when not 22)")

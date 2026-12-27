@@ -3,5 +3,7 @@
 pkg/agentfs/agentfs_test.go dotdot-literal # traversal test data, no repo file is read
 pkg/broker/broker_test.go dotdot-literal # traversal test data, no repo file is read
 pkg/domain/integrations/skills_test.go dotdot-literal # traversal test data, no repo file is read
+pkg/broker/sshlist_test.go dotdot-literal # traversal test data, no repo file is read
+pkg/domain/integrations/sshlist_test.go dotdot-literal # traversal test data, no repo file is read
 pkg/evidence/evidence_test.go dotdot-literal # traversal test data, no repo file is read
 pkg/service/settings/settings_test.go dotdot-literal # traversal test data, no repo file is read

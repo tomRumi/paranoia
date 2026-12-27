@@ -56,10 +56,10 @@ func (w *W) showUpdate(rw http.ResponseWriter, r *http.Request, u *core.User, st
 	if v.T != nil {
 		data["T"] = v.T
 		if v.W.G != nil && v.T.G != nil {
-			data["Lines"] = Diff(v.W.G, v.T.G)
+			data["Lines"] = graph.Diff(v.W.G, v.T.G)
 		}
 		if v.Copied != nil && v.W.G != nil {
-			data["Lost"] = Diff(v.Copied, v.W.G) // what the project changed since its copy: the replace overwrites it
+			data["Lost"] = graph.Diff(v.Copied, v.W.G) // what the project changed since its copy: the replace overwrites it
 		}
 	}
 	w.Core.Render(rw, r, u, status, core.Page{Title: project + ": update from template", Crumbs: []core.Crumb{{Label: "Projects", Href: "/projects"}, {Label: project, Href: "/projects/" + project}, {Label: "Workflow", Href: "/workflows/" + v.Slug}, {Label: "Update from template"}},

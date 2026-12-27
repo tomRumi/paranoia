@@ -5,12 +5,14 @@
 #   look [PATH...]          up, then every page the sidebar leads to and the pages they link to (or only the PATHs), at 1440 and 390 px, light and dark: a picture of each in $UI_DIR/shots, and what
 #                           is wrong on it: overflow, crushed text, a console error, text under the smallest size, weak contrast (ci/ui/look.js). Exit 1 on a finding.
 #   test t_NAME.js [...]    up, then these browser tests of ci/pw against it (Chromium only; the merge gates run all three browsers). No engine runs here: a test that waits for an agent to
-#                           start, or that wants the fixture of its own script in ci/features, fails here and belongs to the gates (t_board.js, t_smoke.js)
+#                           start, or that wants the fixture of its own script in ci/features, fails here and belongs to the gates (t_board.js, t_smoke.js). The tests get a
+#                           member login (MEMBER_LOGIN, MEMBER_PASSWORD) and NO_AGENTS=1, which makes t_roles.js use a waiting example card and print what it did NOT RUN.
+#                           Name one test per call: they share the example data, and one uses up what the next needs (t_roles.js approves DEMO-901; t_chatline.js is red after t_sessions.js)
 #   down                    stop it and drop its database
 # UI_DIR (default /state/ui, else ~/.cache/ao-ui) holds the binaries, logs and pictures; UI_PORT the port (8460). The stand-in vault and the fake harness: no secret and no model is involved.
 set -euo pipefail; cd "$(dirname "$0")/../.."
 if [ -z "${UI_DIR:-}" ]; then if [ -w /state ]; then UI_DIR=/state/ui; else UI_DIR=$HOME/.cache/ao-ui; fi; fi
-PORT=${UI_PORT:-8460}; VPORT=$((PORT + 1)); DB=ao_ui_$PORT; export BASE=http://127.0.0.1:$PORT LOGIN=uitest
+PORT=${UI_PORT:-8460}; VPORT=$((PORT + 1)); DB=ao_ui_$PORT; export BASE=http://127.0.0.1:$PORT LOGIN=uitest MEMBER_LOGIN=member1
 : "${AO_TEST_DSN:?a Postgres is needed (AO_TEST_DSN, a superuser connection): in the project image, run this through testdb}"
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 sql() { psql "$AO_TEST_DSN" -qAt -v ON_ERROR_STOP=1 "$@"; }
@@ -37,8 +39,10 @@ up() {
   AO_ADMIN_SOCK=$UI_DIR/admin.sock AO_BAO_ADDR=http://127.0.0.1:$VPORT AO_BAO_DIR=$UI_DIR/bao bg broker "$UI_DIR/bin/ao-broker"
   for _ in $(seq 40); do [ -S "$UI_DIR/admin.sock" ] && break; sleep 0.5; done; [ -S "$UI_DIR/admin.sock" ] || die "the broker did not start" broker
   (umask 077; head -c 24 /dev/urandom | base64 >"$UI_DIR/password"); "$UI_DIR/bin/ao" admin set-password "$LOGIN" --role owner <"$UI_DIR/password" >/dev/null 2>&1 || die "no test login"
+  "$UI_DIR/bin/ao" admin set-password "$MEMBER_LOGIN" --role member <"$UI_DIR/password" >/dev/null 2>&1 || die "no member login"
   AO_LISTEN=127.0.0.1:$PORT AO_ADMIN_SOCK=$UI_DIR/admin.sock AO_RUNDIR=$UI_DIR/runs AO_ARTIFACTS=$UI_DIR/art bg serve "$UI_DIR/bin/ao" serve
   for _ in $(seq 60); do curl -fsS "$BASE/healthz" >/dev/null 2>&1 && break; sleep 0.5; done; curl -fsS "$BASE/healthz" >/dev/null 2>&1 || die "the app did not start" serve
+  psql "$AO_DSN" -qAt -v ON_ERROR_STOP=1 -c "UPDATE ao.proposals SET status='running', decided_at=now() WHERE tool='export_orders'" >>"$UI_DIR/example.log" 2>&1 || die "no running call for the example" example
   echo "the app is up: $BASE  login $LOGIN  password in $UI_DIR/password"
 }
 browser() { # the browser and the playwright-core of this place, unless PW_CORE and CHROMIUM name them
@@ -46,6 +50,7 @@ browser() { # the browser and the playwright-core of this place, unless PW_CORE 
   [ -n "${CHROMIUM:-}" ] || CHROMIUM=$(ls -d "${PLAYWRIGHT_BROWSERS_PATH:-/opt/pw-browsers}"/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | tail -n 1)
   [ -n "${PW_CORE:-}" ] && [ -x "${CHROMIUM:-}" ] || die "no browser here (PW_CORE, CHROMIUM): the project image needs the browser stack"
   export PW_CORE CHROMIUM BROWSER=chromium PASSWORD OUT=$UI_DIR/shots HOME=${HOME:-/tmp}; PASSWORD=$(cat "$UI_DIR/password")
+  export MEMBER_PASSWORD=$PASSWORD NO_AGENTS=1
 }
 cmd=${1:-look}; shift || true
 case $cmd in

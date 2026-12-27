@@ -144,20 +144,20 @@ func TestDeleteRemovesEveryRowOfTheProjectAndKeepsTheHistory(t *testing.T) {
 	}
 	pool.Exec(ctx, `UPDATE ao.projects SET goals='the goals of demo' WHERE id=$1`, id)
 
-	if _, err := provision.Delete(ctx, pool, p, "demo", "dmeo", by); err == nil || !strings.Contains(err.Error(), "Type the project's name") {
+	if _, err := provision.Delete(ctx, pool, p, nil, "demo", "dmeo", by); err == nil || !strings.Contains(err.Error(), "Type the project's name") {
 		t.Fatalf("a wrong name: %v", err)
 	}
-	if _, err := provision.Delete(ctx, pool, p, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "live") {
+	if _, err := provision.Delete(ctx, pool, p, nil, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "live") {
 		t.Fatalf("a live run: %v", err)
 	}
 	pool.Exec(ctx, `UPDATE ao.runs SET status='ok', ended_at=now() WHERE id=$1`, run)
 	var sys string
 	pool.QueryRow(ctx, `SELECT slug FROM ao.projects WHERE kind='system'`).Scan(&sys)
-	if _, err := provision.Delete(ctx, pool, p, sys, sys, by); err == nil || !strings.Contains(err.Error(), "system project") {
+	if _, err := provision.Delete(ctx, pool, p, nil, sys, sys, by); err == nil || !strings.Contains(err.Error(), "system project") {
 		t.Fatalf("the system project: %v", err)
 	}
 	p.failAt = "memory"
-	if _, err := provision.Delete(ctx, pool, p, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "stopped at its memory step") {
+	if _, err := provision.Delete(ctx, pool, p, nil, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "stopped at its memory step") {
 		t.Fatalf("a failing broker: %v", err)
 	}
 	var archived bool
@@ -171,7 +171,7 @@ func TestDeleteRemovesEveryRowOfTheProjectAndKeepsTheHistory(t *testing.T) {
 		t.Fatalf("a project half deleted came back: %v", err)
 	}
 	p.failAt, p.asked = "", nil
-	got, err := provision.Delete(ctx, pool, p, "demo", "demo", by)
+	got, err := provision.Delete(ctx, pool, p, nil, "demo", "demo", by)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,11 +247,11 @@ func TestDeleteTakesTheProjectsOwnServersAndRefusesASharedOne(t *testing.T) {
 	}
 	slot("demo", own)
 	slot("second", shared)
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "demo_shared") {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err == nil || !strings.Contains(err.Error(), "demo_shared") {
 		t.Fatalf("a server another project uses: %v", err)
 	}
 	slot("second", 0)
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err != nil {
 		t.Fatal(err)
 	}
 	var left int
@@ -276,7 +276,7 @@ func TestDeleteTakesTheServersScopedToTheProject(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE ao.env_versions SET mcp_server_ids = mcp_server_ids || $1::bigint WHERE id=(SELECT current_version_id FROM ao.envs WHERE project_id=(SELECT id FROM ao.projects WHERE slug='second'))`, lent); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err != nil {
 		t.Fatal(err)
 	}
 	var ownLeft, lentGlobal int
@@ -303,7 +303,7 @@ func TestDeleteLetsTheRemovedObjectsGoOfTheProjectsSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err != nil {
 		t.Fatalf("a project whose secret removed objects still name: %v", err)
 	}
 	var left, kept int

@@ -69,6 +69,9 @@ func startOps(ctx context.Context, e core.Env, w *launcher.Walls) {
 		ops.BoxCheck{Path: envOr("AO_BOXCHECK_STATUS", ops.BoxCheckStatusPath), Started: time.Now()}.Cause()}
 	go (&ops.Watch{Alerts: st, Log: lg, Causes: causes}).Run(ctx)
 	go ops.ProviderLimits{Store: st, Log: lg}.Run(ctx)
+	go ops.ScreenWaits{Store: st, Log: lg}.Run(ctx)
+	imgLog := newDeputyImages(e.DB, imageRunner(e.DB, w)) // only its log is read: no build starts here
+	go ops.ImageAlerts{Store: st, LogEnd: func(build int64) string { return buildLogEnd(imgLog.Run, build) }, Log: lg}.Run(ctx)
 	pushConfig := func(ctx context.Context) (string, error) { st, err := adm.NotifyStatus(ctx); return st.Config, err }
 	notSetUp := func(ctx context.Context) bool { st, err := adm.NotifyStatus(ctx); return err == nil && !st.Configured }
 	go (&ops.Notifier{DB: e.DB, Send: adm, Log: lg, Config: pushConfig, NotSetUp: notSetUp}).Run(ctx)

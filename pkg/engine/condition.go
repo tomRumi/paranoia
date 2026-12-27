@@ -42,7 +42,11 @@ func (e *eng) conditionTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error
 		e.block(tx, c, "AGENT", fmt.Sprintf("No route at %q: the result %q is not one of %v.", n.Cfg.Name, *v, n.Cfg.Values))
 		return nil
 	}
+	if ed.Counted() {
+		c.sendingBack("condition", ed.RoundKey())
+	}
 	e.hist(tx, 0, "card", "card.routed", c, 0, fmt.Sprintf("%s: %s", n.Cfg.Name, *v))
+	c.back = ""
 	why := fmt.Sprintf("%s reported %s", n.Cfg.Name, *v)
 	e.noteRouted(tx, c, g, n.ID, ed)
 	return e.applyEdge(tx, c, g, ed, why)

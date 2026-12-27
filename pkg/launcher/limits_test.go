@@ -23,6 +23,8 @@ func TestInspectReadsTheLimitCountersAndTheLastStartedCall(t *testing.T) {
 {"t":2,"kind":"tool","text":"Bash {\"command\":\"make\"}"}
 {"t":3,"kind":"tool","text":"result failed"}
 {"t":4,"kind":"tool","text":"the shell said no -- result failed"}
+{"t":5,"kind":"tool","text":"helper: Grep {\"pattern\":\"x\"}"}
+{"t":6,"kind":"tool","text":"helper: result ok"}
 not json
 `), 0o644)
 	for _, c := range []struct {
@@ -47,7 +49,7 @@ not json
 		if st.Limits != nil && st.Limits.PidsMax != nil {
 			got = *st.Limits.PidsMax
 		}
-		if got != c.pids || st.LastCall != `Bash {"command":"make"}` {
+		if got != c.pids || st.LastCall != `helper: Grep {"pattern":"x"}` {
 			t.Errorf("%s: pids %d, last call %q", c.name, got, st.LastCall)
 		}
 	}

@@ -53,7 +53,7 @@ func TestTheRunPageListsTheContextSourcesInLoadOrder(t *testing.T) {
 	}
 	pool.Exec(ctx, `INSERT INTO ao.log_lines(run_id,seq,kind,text) VALUES ($1,1,'sys','harness auto-load: /work/CLAUDE.md (812 bytes); /state/home/.claude/CLAUDE.md (40 bytes)'),
 		($1,2,'tool','Read {"file_path":"/skills/alpha/SKILL.md"}'), ($1,3,'tool','read {"path":"/work/docs/plan.md"}'), ($1,4,'tool','Read {"file_path":"/work/main.go"}'),
-		($1,5,'tool','Bash {"command":"cat /work/x.md"}'), ($1,6,'tool','Read {"file_path":"/skills/alpha/SKILL.md"}')`, run)
+		($1,5,'tool','Bash {"command":"cat /work/x.md"}'), ($1,6,'tool','Read {"file_path":"/skills/alpha/SKILL.md"}'), ($1,7,'tool','helper: read {"path":"/work/docs/helper.md"}')`, run)
 	runDir, exp := t.TempDir(), t.TempDir()
 	os.MkdirAll(filepath.Join(runDir, "run-ctx-1", "inbox"), 0o755)
 	os.WriteFile(filepath.Join(runDir, "run-ctx-1", "inbox", "ready.md"), []byte("ready"), 0o644)
@@ -77,7 +77,7 @@ func TestTheRunPageListsTheContextSourcesInLoadOrder(t *testing.T) {
 		t.Fatalf("no context sources box:\n%s", page)
 	}
 	box := page[i : i+strings.Index(page[i:], `<div class="card" id="run-log-card">`)]
-	order := []string{"/config/role.md · Agent instructions (engineer)", "/inbox/ready.md", "/inbox/history.md", "/skills/alpha/SKILL.md", "/skills/beta/SKILL.md", "/work/CLAUDE.md", "/state/home/.claude/CLAUDE.md", "/work/docs/plan.md"}
+	order := []string{"/config/role.md · Agent instructions (engineer)", "/inbox/ready.md", "/inbox/history.md", "/skills/alpha/SKILL.md", "/skills/beta/SKILL.md", "/work/CLAUDE.md", "/state/home/.claude/CLAUDE.md", "/work/docs/plan.md", "/work/docs/helper.md"}
 	at := 0
 	for _, p := range order {
 		j := strings.Index(box[at:], p)
@@ -96,8 +96,8 @@ func TestTheRunPageListsTheContextSourcesInLoadOrder(t *testing.T) {
 			t.Errorf("%s is not a source:\n%s", not, box)
 		}
 	}
-	if n := strings.Count(box, `data-source="agent-read"`); n != 2 {
-		t.Errorf("each file the agent read is listed once (alpha's SKILL.md read twice, plan.md once): %d", n)
+	if n := strings.Count(box, `data-source="agent-read"`); n != 3 {
+		t.Errorf("each file the agent read is listed once (alpha's SKILL.md read twice, plan.md once, a helper's file once): %d", n)
 	}
 	// on a code host the link follows the host (its web address and its module's page rule), not the setting forgejo_url (design v3 M3 §2.2)
 	for _, q := range []string{

@@ -181,3 +181,34 @@ func TestAHungResearcherIsEndedAndTheCardWakesWithTheReason(t *testing.T) {
 		t.Errorf("a hung researcher: state %s why %q card due %v", state, why, due)
 	}
 }
+
+// A question already asked (a restored database, or a run that asked just before the switch) waits while the factory is paused, and is answered after it.
+func TestACardQuestionWaitsWhilePaused(t *testing.T) {
+	ctx := context.Background()
+	x := newResearchSite(t)
+	_, id := cardQuestion(t, x, "pz", 811)
+	x.pool.Exec(ctx, `INSERT INTO ao.settings(key, value) VALUES ('paused','true') ON CONFLICT (key) DO UPDATE SET value='true'`)
+	state := func() (s string, runs int) {
+		if err := x.pool.QueryRow(ctx, `SELECT state, (SELECT count(*) FROM ao.runs WHERE run_key LIKE 'research:%') FROM ao.card_research WHERE id=$1`, id).Scan(&s, &runs); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	before := 0
+	_, before = state()
+	if err := x.rs.Cards(ctx); err != nil {
+		t.Fatal(err)
+	}
+	x.rs.Wait()
+	if s, n := state(); s != "asked" || n != before {
+		t.Fatalf("paused: %s, %d researcher runs more", s, n-before)
+	}
+	x.pool.Exec(ctx, `UPDATE ao.settings SET value='false' WHERE key='paused'`)
+	if err := x.rs.Cards(ctx); err != nil {
+		t.Fatal(err)
+	}
+	x.rs.Wait()
+	if s, _ := state(); s != "answered" {
+		t.Errorf("after the pause: %s", s)
+	}
+}

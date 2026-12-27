@@ -12,6 +12,12 @@ const Max = 4000
 // gone says that the rest of a text is not kept anywhere.
 const gone = "... (cut; the rest is not kept)"
 
+// Text is s as the database takes it: bytes that are not UTF-8 (a read cut inside a character, a binary page) become U+FFFD and NUL bytes are taken out. A row Postgres refuses is a row
+// lost, so text from an agent or a tool goes through this before it is stored.
+func Text(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+}
+
 // Keep is s as the database takes it (valid UTF-8), or its first Max characters (what a summary may have) with the mark that the rest is gone.
 func Keep(s string) string {
 	s = strings.ToValidUTF8(s, "")

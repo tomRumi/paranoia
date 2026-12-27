@@ -14,6 +14,8 @@ exports.B=process.env.BASE;exports.LOGIN=process.env.LOGIN||'owner';exports.PW=p
 let fails=0;exports.ok=(n,v,x='')=>{console.log(`${v?'PASS':'FAIL'}  ${n}${x?'  ['+x+']':''}`);if(!v)fails++};
 exports.done=async b=>{await Promise.race([b.close(),new Promise(r=>setTimeout(r,4000))]);console.log(fails?`ITEM RESULT: ${fails} FAILED`:'ITEM RESULT: ALL PASS');process.exit(fails?1:0)};
 exports.login=async(p,pw=exports.PW,user=exports.LOGIN)=>{await p.goto(exports.B+'/login');await p.fill('#l',user);await p.fill('#p',pw);return Promise.all([p.waitForResponse(r=>r.url().endsWith('/login')&&r.request().method()==='POST'),p.click('#go')]).then(x=>x[0])};
+// a member of its own, never the owner by default: exports.login falls back to the owner when a variable is missing
+exports.member=()=>{const {MEMBER_LOGIN:u,MEMBER_PASSWORD:p}=process.env;if(!u||!p){console.log('FAIL  the member login is missing (MEMBER_LOGIN, MEMBER_PASSWORD)');process.exit(1)}return [p,u]};
 // after a sign-in: the page the owner lands on depends on the state of setup (a board, or the Set up Paranoia list), so a script waits only to be off /login and then goes to the page it tests
 exports.left=p=>p.waitForURL(u=>u.pathname!=='/login');
 exports.sleep=ms=>new Promise(r=>setTimeout(r,ms));

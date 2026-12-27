@@ -18,6 +18,22 @@ import (
 // ErrSchedule is a session a schedule made: the schedule owns it, so no person renames, stops, ends or deletes it.
 var ErrSchedule = errors.New("this session belongs to a schedule, which owns it: it cannot be renamed, stopped, ended or deleted")
 
+// ErrLook is the session of a look at alerts: read only, and nobody writes into it, or the deputy-owner's run would be somebody's typed turn.
+var ErrLook = errors.New("this session is the deputy-owner's look at alerts: it can be read, and nothing can be written, renamed, stopped, ended or deleted in it")
+
+// takesMessages is nil unless the session is a look at alerts (Fire, the app's own start of a turn, does not ask).
+func (c *Chats) takesMessages(ctx context.Context, chatID int64) error {
+	var look bool
+	err := c.R.DB.QueryRow(ctx, `SELECT looks_at_alerts FROM ao.chats WHERE id=$1`, chatID).Scan(&look)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotYours
+	}
+	if err == nil && look {
+		return ErrLook
+	}
+	return err
+}
+
 // titleMax is how long a session's name may be.
 const titleMax = 80
 
@@ -28,6 +44,7 @@ type Session struct {
 	Label    string // the title, else the start of the first thing the user wrote, else "New session"
 	At       time.Time
 	Schedule bool       // made by a schedule, which owns it
+	Look     bool       // the deputy-owner's look at alerts: read only
 	EndedAt  *time.Time // nil: not ended
 	EndedWhy string     // button, idle or project
 	EndedBy  string     // who pressed End session; "" for the idle timer
@@ -40,13 +57,13 @@ type Session struct {
 // labelLen is how much of the first message names a session.
 const labelLen = 40
 
-// Sessions are the user's sessions with the agent, newest first; those of the schedules too, for the owner role only.
+// Sessions are the user's sessions with the agent, newest first; those of the schedules and of the looks at alerts too, for the owner role only.
 func (c *Chats) Sessions(ctx context.Context, agent string, by int64, role string) ([]Session, error) {
-	rows, err := c.R.DB.Query(ctx, `SELECT ch.id, ch.title, ch.created_at, ch.schedule_id IS NOT NULL, ch.ended_at, coalesce(ch.ended_why,''), coalesce(who.name,''), ch.ending,
+	rows, err := c.R.DB.Query(ctx, `SELECT ch.id, ch.title, ch.created_at, ch.schedule_id IS NOT NULL, ch.looks_at_alerts, ch.ended_at, coalesce(ch.ended_why,''), coalesce(who.name,''), ch.ending,
 		coalesce((SELECT m.body FROM ao.messages m WHERE m.chat_id=ch.id AND m.role='user' ORDER BY m.id LIMIT 1),''),
 		coalesce(p.slug,''), coalesce(p.archived_at IS NOT NULL, false)
 		FROM ao.chats ch JOIN ao.agents a ON a.id=ch.agent_id LEFT JOIN ao.actors who ON who.id=ch.ended_by LEFT JOIN ao.projects p ON p.id=ch.project_id
-		WHERE a.name=$1 AND (ch.created_by=$2 OR (ch.schedule_id IS NOT NULL AND $3)) ORDER BY ch.id DESC`, agent, by, role == OwnerRole)
+		WHERE a.name=$1 AND (ch.created_by=$2 OR ((ch.schedule_id IS NOT NULL OR ch.looks_at_alerts) AND $3)) ORDER BY ch.id DESC`, agent, by, role == OwnerRole)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +73,7 @@ func (c *Chats) Sessions(ctx context.Context, agent string, by int64, role strin
 	for rows.Next() {
 		var s Session
 		var first string
-		if err := rows.Scan(&s.ID, &s.Title, &s.At, &s.Schedule, &s.EndedAt, &s.EndedWhy, &s.EndedBy, &s.Ending, &first, &s.Project, &s.Archived); err != nil {
+		if err := rows.Scan(&s.ID, &s.Title, &s.At, &s.Schedule, &s.Look, &s.EndedAt, &s.EndedWhy, &s.EndedBy, &s.Ending, &first, &s.Project, &s.Archived); err != nil {
 			return nil, err
 		}
 		if s.Label = s.Title; s.Label == "" {
@@ -130,8 +147,6 @@ func (c *Chats) ProjectOf(ctx context.Context, chatID int64) (slug string, archi
 
 // StartAbout is StartFrom for a session about a project (0: none), chosen now and never changed.
 func (c *Chats) StartAbout(ctx context.Context, agent string, by int64, key, text string, project int64, page *PageRef, ups ...Upload) (chatID int64, dup bool, err error) {
-	c.pictures.RLock()
-	defer c.pictures.RUnlock()
 	text, pics, err := c.prepare(ctx, key, text, ups)
 	if err != nil {
 		return 0, false, err
@@ -213,11 +228,11 @@ func lockChat(ctx context.Context, tx pgx.Tx, chatID int64) error {
 	return err
 }
 
-// mine is nil for a session a person may change: their own, made by no schedule.
+// mine is nil for a session a person may change: their own, made by no schedule and no look at alerts.
 func (c *Chats) mine(ctx context.Context, chatID, by int64) error {
-	var scheduled bool
+	var scheduled, look bool
 	var owner int64
-	err := c.R.DB.QueryRow(ctx, `SELECT schedule_id IS NOT NULL, created_by FROM ao.chats WHERE id=$1`, chatID).Scan(&scheduled, &owner)
+	err := c.R.DB.QueryRow(ctx, `SELECT schedule_id IS NOT NULL, looks_at_alerts, created_by FROM ao.chats WHERE id=$1`, chatID).Scan(&scheduled, &look, &owner)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return ErrNotYours
@@ -225,6 +240,8 @@ func (c *Chats) mine(ctx context.Context, chatID, by int64) error {
 		return err
 	case scheduled:
 		return ErrSchedule
+	case look:
+		return ErrLook
 	case owner != by:
 		return ErrNotYours
 	}

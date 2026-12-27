@@ -6,8 +6,8 @@
 # (the footer and /healthz). KIND (main or branch, ops/release.sh) goes to the file KIND; a release already there with the same sha256 only gets its KIND set.
 # A prebuilt release (ops/release-build.sh, the product artifact) carries bin/ and bin/SHA256SUMS: every file of bin/ must be listed there and match, and its REVISION must be REV;
 # then nothing is built (no Go, no module download on the target) and its own REVISION, RELEASE_VERSION and RELEASED stay (the binaries carry them).
-# Keeps every release in use and, of the others, the KEEP newest (default 5). In use: the one just made, the deployed one (/srv/ao_app/REVISION), the one each instance install was made from and runs
-# (release= in /etc/ao_<name>/instance.env, /srv/ao_<name>/app/REVISION; the names come from the root-owned markers, never from a glob of /srv), and any a unit names (installed units,
+# Keeps every release in use and, of the others, the KEEP newest (default 5). In use: the one just made, the deployed one (root's record /var/lib/paranoia/deployed.ao_app), the one each instance install was made from and runs
+# (release= in /etc/ao_<name>/instance.env, /var/lib/paranoia/deployed.ao_app_<name>; the names come from the root-owned markers, never from a glob of /srv), and any a unit names (installed units,
 # and the transient ones a running root half is, ci/lock.sh). A release is a directory with a RELEASE file, so nothing this script did not make is ever removed.
 # prebuilt_ok <tree> <commit> : a prebuilt tree's REVISION is the commit, and bin/ is exactly what bin/SHA256SUMS lists (every file listed and matching, nothing else). A release that carries
 # harness trees (ops/release-build.sh, v3 M3 §4.6) is held the same way: every file under harness-trees/ is listed in harness-trees/SHA256SUMS and matches, and nothing else is there
@@ -51,9 +51,10 @@ main() {
   printf 'commit=%s\nsha256=%s\nmade=%s\nversion=%s\n' "$REV" "$SHA" "$(date -u +%FT%TZ)" "$VER" > "$in/t/RELEASE"
   [ ! -e $B/$REV ] || mv $B/$REV "$in/old"
   mv "$in/t" $B/$REV
-  use=" $REV $(head -c 40 /srv/ao_app/REVISION 2>/dev/null || true) "   # a release in use is never removed: the deployed one is the way back
+  # a release in use is never removed: the deployed one, by root's record, is the way back. Without a record yet, the one the app's copy names is kept too
+  use=" $REV $(cat /var/lib/paranoia/deployed.ao_app 2>/dev/null || head -c 40 /srv/ao_app/REVISION 2>/dev/null || true) "   # root-ok: without a record the copy only keeps a release, it decides nothing else
   for m in /etc/ao_*/instance.env; do [ -f "$m" ] || continue; n=$(sed -n 's/^AO_INSTANCE_OF=//p' "$m"); case $n in ""|*[!a-z0-9]*) continue;; esac
-    use+="$(sed -n 's/.* release=\([0-9a-f]*\).*/\1/p' "$m") $(head -c 40 "/srv/ao_$n/app/REVISION" 2>/dev/null || true) "; done
+    use+="$(sed -n 's/.* release=\([0-9a-f]*\).*/\1/p' "$m") $(cat "/var/lib/paranoia/deployed.ao_app_$n" 2>/dev/null || head -c 40 "/srv/ao_$n/app/REVISION" 2>/dev/null || true) "; done   # root-ok: as above
   use+="$(grep -rhoE "$B/[0-9a-f]{40}" /etc/systemd/system /run/systemd/transient 2>/dev/null | sed "s#^$B/##" | tr '\n' ' ' || true)"
   # and the releases of the versions an install keeps (ops/versions.sh), the one whose settle step runs before the app too
   use+="$(cat /usr/local/lib/paranoia-live/*/versions/*/REVISION 2>/dev/null | tr '\n' ' ' || true) $(grep -rhoE "$B/[0-9a-f]{40}" /usr/local/lib/paranoia-live/*/settle.sh 2>/dev/null | sed "s#^$B/##" | tr '\n' ' ' || true) "

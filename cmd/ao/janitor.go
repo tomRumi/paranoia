@@ -66,8 +66,17 @@ func janitorCmd(ctx context.Context, args []string) int {
 	if len(acts) == 0 {
 		fmt.Println("no container to remove")
 	}
-	c := &cleaner{pool: pool, w: w, runDir: envOr("AO_RUNDIR", "/srv/ao_app/runs"), git: gitStore()}
-	lines, rc := c.all(cctx, minAge, dry)
+	c := &cleaner{pool: pool, w: w, runDir: envOr("AO_RUNDIR", "/srv/ao_app/runs"), git: gitStore(),
+		files: os.Getenv("AO_ARTIFACTS"), builds: os.Getenv("AO_BUILD_DIR")} // only folders that are named: a guessed one may be another install's
+	if c.files == "" {
+		fmt.Println("stored files not swept: AO_ARTIFACTS is not set")
+	}
+	if c.builds == "" {
+		fmt.Println("build folders not swept for leftovers: AO_BUILD_DIR is not set")
+	}
+	actx, acancel := context.WithTimeout(ctx, 3*time.Minute) // the clean-up's own time, as serve gives it: the listing above does not use it up
+	defer acancel()
+	lines, rc := c.all(actx, minAge, dry)
 	for _, l := range lines {
 		fmt.Println(l)
 	}

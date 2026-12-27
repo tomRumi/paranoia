@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ type sshd struct {
 	mu       sync.Mutex
 	ran      []string
 	users    []string
+	conns    atomic.Int64
 }
 
 func newKey(t *testing.T) (ssh.Signer, []byte) {
@@ -68,6 +70,7 @@ func newSSHD(t *testing.T) *sshd {
 			if err != nil {
 				return
 			}
+			s.conns.Add(1)
 			go s.serve(c, cfg)
 		}
 	}()
@@ -98,7 +101,7 @@ func (s *sshd) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 				s.mu.Unlock()
 				r.Reply(true, nil)
 				switch cmd {
-				case "echo":
+				case "echo", "'echo'": // quoted: what a server with a list of allowed commands sends
 					ch.Write([]byte("hi\n"))
 					ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
 				case "exit3":

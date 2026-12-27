@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,6 +127,38 @@ func TestAlertListAckAndNotificationSettings(t *testing.T) {
 	var loopID, ciID string
 	pool.QueryRow(ctx, `SELECT (SELECT id::text FROM ao.alerts WHERE key='engine.loop'), (SELECT id::text FROM ao.alerts WHERE key='ci.red')`).Scan(&loopID, &ciID)
 
+	// each look state, under its alert: the switch is off (no deputy-owner here), then a finding and a failed look
+	s.Unattended = func(context.Context) (bool, error) { return false, nil }
+	_, off := do(boss, "GET", "/health", nil, false)
+	for _, want := range []string{`id="alerts-looks-off"`, `href="/settings/deputy"`, `data-look="waiting"`, "Not looked at yet:"} {
+		if !strings.Contains(off, want) {
+			t.Errorf("switched off, the page lacks %q", want)
+		}
+	}
+	s.Unattended = func(context.Context) (bool, error) { return true, nil }
+	fpBefore, _ := s.Fingerprint(ctx, "")
+	if _, err := pool.Exec(ctx, `INSERT INTO ao.alert_looks(started_at, state, reason, ended_at) VALUES (now(),'failed','the model went away', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ao.alert_look_items(look_id, alert_id, found, did, found_at) SELECT l.id, a.id, 'the loop is stuck', 'nothing: <b>', now() FROM ao.alert_looks l, ao.alerts a WHERE a.key='engine.loop'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ao.alert_look_items(look_id, alert_id) SELECT l.id, a.id FROM ao.alert_looks l, ao.alerts a WHERE a.key='ci.red'`); err != nil {
+		t.Fatal(err)
+	}
+	if fp, _ := s.Fingerprint(ctx, ""); fp == fpBefore {
+		t.Errorf("the fingerprint did not change with a look")
+	}
+	_, looked := do(boss, "GET", "/health", nil, false)
+	for _, want := range []string{`data-look="found"`, "the loop is stuck", "nothing: &lt;b&gt;", `data-look="failed"`, "The deputy-owner&#39;s look failed: the model went away."} {
+		if !strings.Contains(looked, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if strings.Contains(looked, `id="alerts-looks-off"`) {
+		t.Errorf("switched on and it says off")
+	}
+
 	_, page := do(boss, "GET", "/health", nil, false)
 	out := filepath.Join(os.TempDir(), "ao-alerts-health.html")
 	os.WriteFile(out, []byte(page), 0o644)
@@ -150,6 +183,15 @@ func TestAlertListAckAndNotificationSettings(t *testing.T) {
 		t.Errorf("a member sees the list without Ack")
 	}
 
+	// htmx passes no attribute on from the section: a form that names no target and swap puts the box inside itself
+	tpl, err := os.ReadFile("templates/section.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts, whole := strings.Count(string(tpl), "hx-post="), len(regexp.MustCompile(`hx-post="[^"]*" hx-target="#alerts" hx-swap="outerHTML" hx-status:4xx="swap:none" hx-status:5xx="swap:none"`).FindAll(tpl, -1)); posts != 3 || whole != posts {
+		t.Errorf("%d of %d alert forms swap the whole box, and no error answer", whole, posts)
+	}
+
 	fp0, _ := s.Fingerprint(ctx, "")
 	if code, _ := do(guest, "POST", "/alerts/"+loopID+"/ack", nil, true); code != 403 {
 		t.Errorf("a member acked: %d", code)
@@ -169,6 +211,27 @@ func TestAlertListAckAndNotificationSettings(t *testing.T) {
 	if code, _ := do(boss, "POST", "/alerts/999999/ack", nil, true); code != 404 {
 		t.Errorf("ack of no alert: %d", code)
 	}
+	// an alert that closed while the page was open: the click gets the box as it is now, and nothing is written
+	if err := st.Raise(ctx, 0, "gone.now", "It closes by itself.", "ci"); err != nil {
+		t.Fatal(err)
+	}
+	var goneID string
+	pool.QueryRow(ctx, `SELECT id::text FROM ao.alerts WHERE key='gone.now'`).Scan(&goneID)
+	st.Resolve(ctx, "gone.now")
+	for _, what := range []string{"resolve", "resend"} {
+		code, frag := do(boss, "POST", "/alerts/"+goneID+"/"+what, url.Values{"why": {"x"}}, true)
+		if code != 200 || !strings.HasPrefix(frag, `<div class="card" id="alerts"`) || !strings.Contains(frag, `data-alert-resolved="`+goneID+`"`) || !strings.Contains(frag, "The last CI run") {
+			t.Errorf("%s of an alert that just closed: %d %s", what, code, frag)
+		}
+		if code, _ := do(boss, "POST", "/alerts/999999/"+what, url.Values{"why": {"x"}}, true); code != 404 {
+			t.Errorf("%s of an unknown alert: %d", what, code)
+		}
+	}
+	var wrote int
+	if pool.QueryRow(ctx, `SELECT count(*) FROM ao.history h JOIN ao.actors a ON a.id=h.actor_id WHERE a.name='boss' AND h.summary LIKE '%gone.now%'`).Scan(&wrote); wrote != 0 {
+		t.Errorf("history rows for an alert that had closed: %d", wrote)
+	}
+
 	// resolve by hand: owner only, with why, logged with who and why
 	if code, _ := do(guest, "POST", "/alerts/"+ciID+"/resolve", url.Values{"why": {"x"}}, true); code != 403 {
 		t.Errorf("a member resolved: %d", code)

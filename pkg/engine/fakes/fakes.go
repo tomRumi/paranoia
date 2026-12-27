@@ -16,6 +16,8 @@ type Behaviour struct {
 	After  time.Duration // how long it runs
 	Exit   int
 	Result string // result.json content; "" = none
+	// HandedIn: Result was recorded while the container ran (submit_result), so a stopped container has it too.
+	HandedIn bool
 	// Report: the harness's own result.json (stats, stop_reason, final statement); "" = none
 	Report string
 	// Received: the harness's own /outbox/received.json (what it says it was given); "" = none
@@ -177,7 +179,7 @@ func (l *Launcher) Inspect(ctx context.Context, name string) (contract.Container
 		code = 143
 	}
 	st := contract.ContainerState{Exists: true, Status: "exited", ExitCode: code, OOMKilled: c.b.OOM}
-	if c.b.Result != "" && !c.stopped {
+	if c.b.Result != "" && (!c.stopped || c.b.HandedIn) {
 		st.Result = json.RawMessage(c.b.Result)
 	}
 	if c.b.Report != "" && !c.stopped {

@@ -18,7 +18,7 @@ func TestAHungToolCallIsEndedAtTheLimit(t *testing.T) {
 	w.up.block = make(chan struct{})
 	t.Cleanup(func() { close(w.up.block) })
 	w.serve()
-	w.b.CallLimit = 6 * time.Second // wide margins: a busy machine added more than a second to a 3 s limit (2026-12-24)
+	w.b.CallLimit = 8 * time.Second // wide margins: a busy machine added more than a second to a 3 s limit (2026-12-24), and a read took more than 0.8 s (2026-12-27)
 	cs := w.session("site")
 
 	type answer struct {
@@ -31,9 +31,9 @@ func TestAHungToolCallIsEndedAtTheLimit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			time.Sleep(time.Duration(i) * 1500 * time.Millisecond)
+			time.Sleep(time.Duration(i) * 4 * time.Second)
 			t0 := time.Now()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "update_page", Arguments: map[string]any{"v": "x"}})
 			if err != nil {
@@ -43,11 +43,11 @@ func TestAHungToolCallIsEndedAtTheLimit(t *testing.T) {
 			got[i] = answer{res.Content[0].(*mcp.TextContent).Text, time.Since(t0)}
 		}()
 	}
-	// 6.5 s: the first call is past its limit, the second still hangs
-	time.Sleep(6500 * time.Millisecond)
+	// 8.5 s: the first call is past its limit, the second still hangs until 12 s
+	time.Sleep(8500 * time.Millisecond)
 	read := func() {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond) // less than the hung call has left, so a read that waited for it fails
 		defer cancel()
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_page"})
 		if err != nil || res.IsError {
@@ -58,13 +58,13 @@ func TestAHungToolCallIsEndedAtTheLimit(t *testing.T) {
 	wg.Wait()
 	read()
 	for i, a := range got {
-		for _, want := range []string{"update_page", "site", "6s", "UNKNOWN"} {
+		for _, want := range []string{"update_page", "site", "8s", "UNKNOWN"} {
 			if !strings.Contains(a.text, want) {
 				t.Errorf("call %d: %q does not say %q", i, a.text, want)
 			}
 		}
-		if a.took > 9*time.Second { // one after the other the second would take 10.5 s
-			t.Errorf("call %d was answered after %s, with a limit of 6s", i, a.took)
+		if a.took > 11*time.Second { // one after the other the second would take 12 s
+			t.Errorf("call %d was answered after %s, with a limit of 8s", i, a.took)
 		}
 	}
 	var sent, unknown int

@@ -30,6 +30,7 @@ type irig struct {
 
 func newIRig(t *testing.T, cfg Config) *irig {
 	t.Helper()
+	dbtest.Parallel(t)
 	dsn := dbtest.New(t)
 	ctx := context.Background()
 	pool, err := store.Open(ctx, dsn)
@@ -192,6 +193,7 @@ func TestAStaleClaimCannotLaunch(t *testing.T) {
 // A transaction the database undid (a deadlock with another writer, a serialization failure) is not the card's fault and not a failed command: the attempt is given back and the
 // command is applied again (verification 2).
 func TestADeadlockIsInfrastructureNotTheCardsFault(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, code := range []string{"40P01", "40001"} {
 		if !infra(&pgconn.PgError{Code: code}) {
 			t.Errorf("sqlstate %s is the database undoing a transaction: it must be infrastructure", code)

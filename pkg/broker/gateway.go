@@ -156,7 +156,7 @@ func (g *gateway) upstream(ctx context.Context) (*mcp.ClientSession, error) {
 // dialServer is the ONE way the broker connects to a back end: the gateway of a run and the owner's check of a server (CheckServer) both call it, so both present the credential the same way
 // (bearer or basic with the user secret, read from the vault for this call) and leave by the same transport (UpstreamTLS when set). The agent never has the credential.
 func (b *Broker) dialServer(ctx context.Context, sg ServerGrant, runID int64, refused *atomic.Int32) (*mcp.ClientSession, error) {
-	if sg.URL == integrations.BuiltinSSH { // the broker's own server: no network address to hold to the never list (each call's host is)
+	if integrations.IsBuiltinSSH(sg.URL) { // the broker's own server: no network address to hold to the never list (each call's host is)
 		return b.dialSSH(ctx, sg, runID)
 	}
 	if err := refuseNeverHost(ctx, b.Pool, sg.Name, sg.URL); err != nil {
@@ -316,13 +316,20 @@ func (g *gateway) guard(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		// a server of a session that has no access yet serves no tool: the refusal says why and how to ask
 		if cr, ok := req.(*mcp.CallToolRequest); ok && g.sg.Access && method == "tools/call" && cr.Params != nil && !has(cr.Params.Name) {
+			if res, refused := g.refuseCommand(ctx, cr.Params.Name, "write", cr.Params.Arguments); refused { // nobody is asked to Allow for a command the list refuses
+				return res, nil
+			}
 			why, err := accessRefusal(ctx, g.lr.b.Pool, g.lr.grant, g.sg, cr.Params.Name, cr.Params.Arguments)
 			if err == nil && why != "" {
 				g.lr.logRefused(g.sg.Name, cr.Params.Name, why)
 				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "refused: " + why}
 			}
 		}
-		return served(ctx, method, req)
+		res, err := served(ctx, method, req)
+		if err == nil && method == "tools/list" && integrations.IsBuiltinSSH(g.sg.URL) { // read at each list, so a changed list of commands is never shown as it was
+			res = g.lr.b.describeRun(ctx, g.sg.Name, res)
+		}
+		return res, err
 	}
 }
 
@@ -354,6 +361,9 @@ func guardMethods(lr *liveRun, server string, has func(tool string) bool, why fu
 
 func (g *gateway) callHandler(name, class string) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if res, refused := g.refuseCommand(ctx, name, class, req.Params.Arguments); refused { // before the owner is asked and before anything is sent
+			return res, nil
+		}
 		if g.sg.Access { // a session's server: the owner's Allow for this server is the rule, not a hold per call (session.go)
 			why, err := accessRefusal(ctx, g.lr.b.Pool, g.lr.grant, g.sg, name, req.Params.Arguments)
 			if err != nil {
@@ -411,6 +421,9 @@ func (g *gateway) callHandler(name, class string) mcp.ToolHandler {
 		status = "ok"
 		if res.IsError {
 			status = "error"
+		}
+		if integrations.IsBuiltinSSH(g.sg.URL) && res.Meta[sshOutcome] == sshRefused { // only the broker's own server is believed: the list changed after the check above
+			status = "refused"
 		}
 		why := ""
 		if res.IsError { // the back end's own words for the failure

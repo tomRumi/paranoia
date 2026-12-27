@@ -67,7 +67,7 @@ func (s *Targets) Add(ctx context.Context, by int64, project string, in integrat
 	}
 	var out integrations.Target
 	err = s.UoW.Do(ctx, func(ctx context.Context, r integrations.Repos) error {
-		id, err := s.Servers.write(ctx, r, by, ts, true)
+		id, err := s.Servers.write(ctx, r, by, ts, true, false)
 		if err != nil {
 			return err
 		}
@@ -130,7 +130,7 @@ func (s *Targets) Save(ctx context.Context, by int64, project, name string, in i
 	}
 	return s.UoW.Do(ctx, func(ctx context.Context, r integrations.Repos) error {
 		if ownServer {
-			if _, err := s.Servers.write(ctx, r, by, ts, false); err != nil {
+			if _, err := s.Servers.write(ctx, r, by, ts, false, false); err != nil {
 				return err
 			}
 		}

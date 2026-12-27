@@ -192,7 +192,15 @@ func (e *eng) janitorLoop(ctx context.Context) {
 			return
 		case <-time.After(e.cfg.JanitorEvery):
 		}
-		e.janitor(ctx)
+		e.janitorRound(ctx)
+	}
+}
+
+// janitorRound is one round of the janitor: its own looks, then the re-run of cards whose project's image changed.
+func (e *eng) janitorRound(ctx context.Context) {
+	e.janitor(ctx)
+	if err := e.rerunOnNewImage(ctx); err != nil && ctx.Err() == nil {
+		e.lastErr.Store(err.Error())
 	}
 }
 

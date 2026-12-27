@@ -226,3 +226,74 @@ func TestThePanesMessageKeepsItsPageOnlyWhenItIsSent(t *testing.T) {
 		}
 	}
 }
+
+// Over HTTP: a look at alerts takes no message, so reading one on the Chat page does not make it the pane's session, and the button (no session asked for) does not open on one a
+// browser still remembers: the owner's newest open session, else a new one. Asked for by name it is shown.
+func TestTheButtonOpensNoLookAtAlerts(t *testing.T) {
+	ctx := context.Background()
+	pool, err := store.Open(ctx, dbtest.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	hd := t.TempDir()
+	os.WriteFile(filepath.Join(hd, "run"), []byte("#!/bin/sh\n"), 0o755)
+	if _, err := seed.Apply(ctx, pool, "../../../seed", seed.Options{ProjectsDir: "../../../ci/fixtures/projects", HarnessDir: hd, ContractOK: true}); err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := core.HashPassword("a long enough password")
+	owner := dbtest.User(t, ctx, pool, "boss", "owner", hash)
+	var look int64
+	if err := pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, title, created_by, looks_at_alerts) SELECT a.id, 'Alerts: ci', d.id, true FROM ao.agents a, ao.actors d WHERE a.name=$1 AND d.name=$1 RETURNING id`, deputy.Agent).Scan(&look); err != nil {
+		t.Fatal(err)
+	}
+	cs := &pkgchat.Chats{R: &pkgchat.Runner{DB: pool, L: noRuns{}, RunDir: t.TempDir()}}
+	srv := core.New(pool, 1)
+	Register(core.Env{Core: srv, DB: pool}, Deps{Chats: cs, Checks: &deputy.Checks{DB: pool}})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	c := login(t, ts.URL, "boss")
+	base, _ := url.Parse(ts.URL)
+	lookID := strconv.FormatInt(look, 10)
+
+	// get answers with the page and what it made the browser remember ("" nothing)
+	get := func(path string) (body, remembered string) {
+		resp, err := c.Get(ts.URL + path)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s: %v %v", path, resp, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		for _, ck := range resp.Cookies() {
+			if ck.Name == core.PaneAtCookie {
+				remembered = ck.Value
+			}
+		}
+		return string(b), remembered
+	}
+	press := func() (string, string) {
+		c.Jar.SetCookies(base, []*http.Cookie{{Name: core.PaneAtCookie, Value: lookID, Path: "/"}})
+		return get("/chat-pane")
+	}
+	shows := func(body, id string) bool {
+		return strings.Contains(body, `id="pane-chat-form" hx-post="/chat/`+deputy.Agent+`/`+id+`"`)
+	}
+
+	if _, at := get("/chat/" + deputy.Agent + "/" + lookID); at != "" {
+		t.Errorf("reading a look on the Chat page remembered %q", at)
+	}
+	if body, at := press(); !shows(body, "new") || at != newSession {
+		t.Errorf("no session of the owner's own: remembered %q, want a new one:\n%s", at, body)
+	}
+	var own int64
+	if err := pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, created_by) SELECT id, $1 FROM ao.agents WHERE name=$2 RETURNING id`, owner, deputy.Agent).Scan(&own); err != nil {
+		t.Fatal(err)
+	}
+	id := strconv.FormatInt(own, 10)
+	if body, at := press(); !shows(body, id) || at != id {
+		t.Errorf("a session of the owner's own: remembered %q, want %s:\n%s", at, id, body)
+	}
+	if body, _ := get("/chat-pane?chat=" + lookID); !shows(body, lookID) || !strings.Contains(body, "It can be read, not written to") {
+		t.Errorf("a look asked for is not shown read only:\n%s", body)
+	}
+}

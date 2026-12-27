@@ -53,7 +53,7 @@ func parseAutoload(text string) (files []string, sizes []int64, ok bool) {
 
 // readOf is the file a tool line read, when the line is a read tool call (Claude's Read, Pi's read, the fake's read) of an md file or of anything under /skills.
 func readOf(text string) (string, bool) {
-	name, args, _ := strings.Cut(text, " ")
+	name, args, _ := strings.Cut(strings.TrimPrefix(text, "helper: "), " ") // a helper's read is the run's too
 	if !strings.EqualFold(name, "read") {
 		return "", false
 	}
@@ -254,7 +254,7 @@ func (r *R) contextSources(ctx context.Context, id int64) ([]sourceRow, error) {
 		}
 		out = append(out, sourceRow{Path: p, Owner: "AO", Size: r.sizeOf(f, p), Href: href, HrefLabel: label, Note: note})
 	}
-	rows, err := r.DB.Query(ctx, `SELECT seq, kind, text FROM ao.log_lines WHERE run_id=$1 AND ((kind='sys' AND text LIKE 'harness auto-load:%') OR (kind='tool' AND text ILIKE 'read %')) ORDER BY seq LIMIT 1000`, id)
+	rows, err := r.DB.Query(ctx, `SELECT seq, kind, text FROM ao.log_lines WHERE run_id=$1 AND ((kind='sys' AND text LIKE 'harness auto-load:%') OR (kind='tool' AND (text ILIKE 'read %' OR text ILIKE 'helper: read %'))) ORDER BY seq LIMIT 1000`, id)
 	if err != nil {
 		return out, err
 	}

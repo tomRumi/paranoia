@@ -534,7 +534,7 @@ body.dropping .drop,body.dropping #card-comp{box-shadow:inset 0 0 0 1.5px var(--
 /* slice 3: the run page and the Setup page (long digests, hashes and paths must wrap on a phone) */
 .doc .rows>.sr .grow{min-width:0;overflow-wrap:anywhere}.doc .mono{font-family:var(--mono)}
 .logb .lrow2{display:flex;gap:8px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.logb .lrow2 .tm{color:var(--faint);flex:none}.logb .lrow2 .kind{color:var(--muted);flex:none;min-width:56px}
-.logb .lrow2.k-err .tx,.logb .lrow2.k-wait .tx{color:var(--bad)}.logb .lrow2.k-tool .tx{color:var(--info)}
+.logb .lrow2.k-err .tx,.logb .lrow2.k-wait .tx{color:var(--bad)}.logb .lrow2.k-tool .tx{color:var(--info)}.logb .lrow2.k-wait.k-jobs .tx{color:inherit} /* the open background jobs: no fault */
 .ni .ct.dec{margin-left:var(--sp-2);color:var(--high-fg)}
 /* the shared list (web/core/templates/table.html, app.js "tables"): sortable headers, a column moves by drag; on a phone each row stacks as label: value */
 .dt td{height:auto;padding-top:var(--sp-3);padding-bottom:var(--sp-3);vertical-align:top}.dt td.brk,.dt td .mono{overflow-wrap:anywhere} /* a cell wraps between words, never inside one; a column of code-like text (a reason with a path: Class brk) breaks anywhere */
@@ -571,6 +571,7 @@ details.chg{flex:1 1 24rem;min-width:0}
 .doc .gaps{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}.doc .gaps li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .doc .gaps .gap-row{flex-wrap:nowrap;align-items:flex-start}.gap-row>.spill,.gap-row>a{flex:none}.gap-text{flex:1 1 0;min-width:0;overflow-wrap:anywhere}
 pre.code{overflow-x:auto;max-width:100%} /* a recipe or log scrolls sideways inside its own box */
+.deploy-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:20rem;overflow-y:auto;font-size:var(--fs-small);padding:var(--sp-2);border-radius:var(--r-s);background:var(--selected)}
 .slotlbl{flex-wrap:wrap}.slotlbl .slotname{max-width:100%;white-space:normal;overflow:visible} /* a slot's label says "The tool server for <name>": it wraps above its select on a phone */
 @media (max-width:600px){.slotlbl{flex-direction:column;align-items:stretch}.slotlbl .sel{max-width:100%}}
 
@@ -605,8 +606,8 @@ pre.code{overflow-x:auto;max-width:100%} /* a recipe or log scrolls sideways ins
 .tok,.tbl td.tok{flex:none;max-width:100%;overflow-wrap:normal;word-break:normal;white-space:nowrap}
 .row.fit{flex-wrap:wrap}.row.fit>.grow{flex:1 1 12em}.row.fit>.trunc{flex:1 1 12em}
 
-/* The tool server form shows the fields of the kind and sign-in picked (no script: :has). data-for names where a field belongs: net (an HTTP address), stdio, sign (the sign-in box), tool (a token or password), basic (a user name), broker (a Broker login: OAuth or SSH), oauth (its authorization settings). */
-#tool-form:not(:has(#t-kind-stdio:checked)) [data-for~="stdio"],
+/* The tool server form shows the fields of the kind and sign-in picked (no script: :has). data-for names where a field belongs: net (an HTTP address), stdio, ssh (the list of allowed commands), sign (the sign-in box), tool (a token or password), basic (a user name), broker (a Broker login: OAuth or SSH), oauth (its authorization settings). */
+#tool-form:not(:has(#t-kind-stdio:checked)) [data-for~="stdio"],#tool-form:not(:has(#t-kind-ssh:checked)) [data-for~="ssh"],
 #tool-form:has(#t-kind-stdio:checked) :is([data-for~="net"],[data-for~="sign"],[data-for~="tool"],[data-for~="basic"],[data-for~="broker"],[data-for~="oauth"]),
 #tool-form:has(#t-kind-ssh:checked) :is([data-for~="net"],[data-for~="tool"],[data-for~="basic"],[data-for~="oauth"]),
 #tool-form:not(:has(#t-kind-ssh:checked)):not(:has(#t-signin option[value="fixed"]:checked)):not(:has(#t-signin option[value="basic"]:checked)) [data-for~="tool"],

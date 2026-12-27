@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -125,5 +126,61 @@ func TestScreenAnswerSuspect(t *testing.T) {
 		if got := (ScreenAnswer{Outcome: screen.Outcome(o)}).Suspect(); got != want {
 			t.Errorf("%q: %v", o, got)
 		}
+	}
+}
+
+// PAR-245: the answer says by a field whether the text can never be scored; a screen that could not be asked has no such field.
+func TestScreenSaysWhetherTheTextOrTheScreenFailed(t *testing.T) {
+	w := newWorld(t, opts{mode: "rw"})
+	w.serve()
+	status := 200
+	api := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { rw.WriteHeader(status) }))
+	t.Cleanup(api.Close)
+	w.bao.set("agent_orchestrator", "providers/openrouter", map[string]any{"api_key": "sk-or-" + "SCREEN-KEY-0123456789abcdef"})
+	x := func(sql string, a ...any) {
+		t.Helper()
+		if _, err := w.pool.Exec(context.Background(), sql, a...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	x(`INSERT INTO ao.secret_refs(name,bao_path,bao_field,kind,label) VALUES ('providers/openrouter/api_key','agent_orchestrator/providers/openrouter','api_key','provider_key','openrouter')`)
+	x(`INSERT INTO ao.providers(name,wire,base_url,auth,secret_ref_id) SELECT 'openrouter','openai',$1,'bearer',id FROM ao.secret_refs WHERE name='providers/openrouter/api_key'`, api.URL)
+	x(`INSERT INTO ao.providers(name,wire,base_url,auth) VALUES ('keyless','openai',$1,'none')`, api.URL)
+	sock := filepath.Join(t.TempDir(), "admin.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go (&Admin{B: w.b}).Serve(ctx, sock)
+	waitSock(sock)
+	client := AdminClient{Sock: sock}
+	check := func(name, text string, unscorable bool) {
+		t.Helper()
+		a, err := client.Screen(context.Background(), text)
+		if owner := name == "no provider" || name == "no key" || name == "no such provider"; strings.Contains(a.Reason, screen.OwnerActs) != owner {
+			t.Errorf("%s: the reason says the owner has to act: %v, want %v: %q", name, !owner, owner, a.Reason)
+		}
+		if err != nil || a.Outcome != screen.Unscreened || a.Unscorable != unscorable || a.Reason == "" {
+			t.Errorf("%s: %+v %v, want unscreened, unscorable %v", name, a, err, unscorable)
+		}
+	}
+	provider := func(name string) {
+		x(`INSERT INTO ao.settings(key,value) VALUES ('screen_provider',to_jsonb($1::text)) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, name)
+	}
+	check("no provider", "x", false)
+	provider("no-such")
+	check("no such provider", "x", false)
+	provider("keyless")
+	check("no key", "x", false)
+	provider("openrouter")
+	for _, status = range []int{401, 429, 500} {
+		check(fmt.Sprint(status), "x", false)
+	}
+	status = 422
+	check("422 on a short text", "x", true)
+	check("over the size limit", strings.Repeat("a", screenBodyMax), true)
+	check("nothing to score", "", true)
+	x(`UPDATE ao.providers SET base_url='https://127.0.0.1:1/x' WHERE name='openrouter'`)
+	check("clef does not answer", "x", false)
+	if a, err := client.Screen(context.Background(), strings.Repeat("a", screenBodyMax)); err != nil || !strings.Contains(a.Reason, "1 MiB") {
+		t.Errorf("the reason of a text over the limit: %+v %v", a, err)
 	}
 }

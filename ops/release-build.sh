@@ -28,6 +28,7 @@
 #   commit   default: the tip of MAIN_REF. KIND=main when the commit is on MAIN_REF's first-parent line (default refs/remotes/forgejo/main, Forgejo's protected main, fetched first, else
 #            refs/remotes/origin/main, as a plain clone has; neither: refused, naming MAIN_REF),
 #            else KIND=branch. `git archive` of a commit never holds uncommitted changes, so the working tree does not count here (it does in ops/release.sh, which archives HEAD).
+# UPDATE_FROM (in the tree) names the GitHub repository the source came from: AO_UPDATE_FROM, else the clone's origin, when that is https://github.com/<owner>/<repo>; else no file.
 # HMS_REPO: the hms checkout (as ops/release.sh; default ../harness-memory-service); its pin must be in it (git fetch there first); with none (no HMS_REPO and no checkout at the default place), no memory service is built or shipped. RESULT lines on stdout, the rest on stderr.
 # GIT_DIR: the repository the commit is read from, when it is not this script's own checkout (git's own variable; HMS_REPO is read without it). ops/autodeploy.sh, on the box that
 # builds Paranoia, runs this script as root on root's bare mirrors (GIT_DIR, MAIN_REF=refs/heads/main, HMS_REPO, BUILD_HOME=/usr/local/lib/paranoia) with --prove: the box's own
@@ -56,7 +57,12 @@ hms=$(git show "$rev:ops/pins.txt" | sed -n 's/^HMS_COMMIT=//p'); repo=${HMS_REP
 if [ -n "$hms" ] && [ -z "${HMS_REPO:-}" ] && [ ! -d "$repo" ]; then echo "release-build: no harness-memory checkout ($repo; HMS_REPO): this release carries no memory service" >&2; hms=; fi
 [ -z "$hms" ] || env -u GIT_DIR git -C "$repo" cat-file -e "$hms^{commit}" 2>/dev/null || { echo "release-build: the memory service's pin $hms is not in $repo (git fetch there first)" >&2; exit 1; }
 mkdir -p "$out"; t=$(mktemp -d "$out/.rb.XXXXXX"); h=; trap 'chmod -R u+w "$t" 2>/dev/null; rm -rf "$t" ${h:+"$h"}' EXIT; trap 'exit 143' TERM   # a stop (ops/autodeploy.sh's timeout) removes the build and the hand-off too
-{ git archive --format=tar "$rev"; [ -z "$hms" ] || env -u GIT_DIR git -C "$repo" archive --format=tar --prefix=hms-src/ "$hms"; } > "$t/r.tar"
+# UPDATE_FROM: the GitHub repository this release's source came from, which is where an install without a Forgejo read credential updates from (ops/autodeploy-github.sh).
+# AO_UPDATE_FROM, else the clone's origin (with GIT_DIR, that repository's). Only a plain https://github.com address counts: nothing with a login or token in it is ever written.
+from=${AO_UPDATE_FROM:-}; [ -n "$from" ] || from=$(git remote get-url origin 2>/dev/null || true); from=${from%/}; from=${from%.git}
+[[ $from =~ ^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || from=
+[ -z "$from" ] || printf '%s\n' "$from" > "$t/UPDATE_FROM"
+{ git archive --format=tar "$rev"; [ -z "$hms" ] || env -u GIT_DIR git -C "$repo" archive --format=tar --prefix=hms-src/ "$hms"; [ -z "$from" ] || tar -C "$t" --owner=0 --group=0 -cf - UPDATE_FROM; } > "$t/r.tar"
 if [ -z "$SOURCE" ]; then
   mkdir "$t/tree"; tar -x -i -f "$t/r.tar" -C "$t/tree"; rm -f "$t/r.tar"
   # what ops/release-recv.sh writes for a source release, written here instead: the binaries carry the revision, version and day

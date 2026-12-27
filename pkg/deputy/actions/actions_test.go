@@ -38,9 +38,10 @@ type rec struct {
 	fail   error
 	paused []bool
 	keys   []string
-	failOn map[string]error // a method that fails whatever the call
-	edit   []any            // what the last cards.EditBacklog was given: title, body, tags
-	in     dsch.Input       // the last schedule input a fake schedules service was given
+	failOn map[string]error    // a method that fails whatever the call
+	edit   []any               // what the last cards.EditBacklog was given: title, body, tags
+	in     dsch.Input          // the last schedule input a fake schedules service was given
+	recipe actions.ImageRecipe // the saved image recipe the fake images service reads
 
 	allSkills              bool     // the local source gives every run all its skills
 	agentSkills, envSkills []string // the deputy-owner's own list (nil: dsrc/review, own-skill) and the system project environment's
@@ -350,7 +351,7 @@ func (f od) SetWaitOf(_ context.Context, _, _, _ string, _ bool, by contract.Act
 func services(r *rec) (actions.Services, *pv) {
 	p := &pv{r: r}
 	return actions.Services{Workflows: wf{r}, Agents: ag{r}, Environments: en{r}, Projects: pr{r}, Settings: st{r}, Providers: p, ToolServers: ts{r}, SkillSources: sk{r}, Skills: ls{r},
-		Cards: cd{r}, Provision: pn{r}, CodeHosts: ch{r}, Images: im{r}, Deploy: dp{r}, Schedules: sc{r}, Moves: mv{r}, Orders: od{r}}, p
+		Cards: cd{r}, Provision: pn{r}, CodeHosts: ch{r}, Images: im{r}, Deploy: dp{r: r}, Schedules: sc{r}, Moves: mv{r}, Orders: od{r}}, p
 }
 
 // gateway is the registry over the fakes, with the classes in on switched on, and every ping kept.
@@ -413,7 +414,8 @@ var sample = map[string]string{
 	"skills_save":            `{"name":"shop-rules","text":"t"}`,
 	"skill_sources_remove":   `{"name":"s"}`,
 	"memory_connect":         `{}`,
-	"environments_get":       `{"project":"shop"}`, "agents_get": `{"agent":"engineer"}`, "agents_get_common": `{}`, "agents_get_project": `{"project":"shop"}`,
+	"environments_get_image": `{"project":"shop"}`, "environments_build_image": `{"project":"shop","recipe":{"Base":0}}`,
+	"environments_get": `{"project":"shop"}`, "agents_get": `{"agent":"engineer"}`, "agents_get_common": `{}`, "agents_get_project": `{"project":"shop"}`,
 	"cards_edit": `{"card":"SHOP-1","title":"t","body":"b"}`, "cards_set_priority": `{"card":"SHOP-1","priority":"high"}`, "cards_set_steps": `{"card":"SHOP-1","off":[],"reason":"r"}`, "cards_set_list": `{"card":"SHOP-1","list":"later"}`,
 	"cards_close": `{"card":"SHOP-1","why":"unwanted"}`, "cards_reopen": `{"card":"SHOP-1"}`,
 	"cards_add_criteria": `{"card":"SHOP-1","criteria":["one"]}`, "cards_edit_criterion": `{"card":"SHOP-1","id":"A1","text":"two"}`, "cards_delete_criterion": `{"card":"SHOP-1","id":"A1"}`,
@@ -590,7 +592,7 @@ func TestClassesAreTheSwitchesOfThePage(t *testing.T) {
 var pinned = []string{
 	"agents.Agent", "agents.Common", "agents.Create", "agents.Project", "agents.SaveCommon", "agents.SaveConfig", "agents.SaveInstructions", "agents.SaveProject",
 	"cards.AddBacklogCriteria", "cards.BacklogProject", "cards.Close", "cards.DeleteBacklogCriterion", "cards.EditBacklog", "cards.EditBacklogCriterion", "cards.Reopen", "cards.SetList", "cards.SetPriorityBacklog", "cards.SetSteps", "codehosts.CreateRepoForProject", "codehosts.List", "codehosts.PickForProject", "codehosts.Repos",
-	"deploy.Request", "deploy.RequestMemory", "deploy.StatusWords", "images.Builds", "images.Rebuild", "provision.Create", "provision.Templates",
+	"deploy.Request", "deploy.RequestMemory", "deploy.Source", "deploy.StatusWords", "images.Builds", "images.Rebuild", "images.Recipe", "images.SaveAndBuild", "provision.Create", "provision.Templates",
 	"environments.CardLessTools", "environments.Find", "environments.PinImage", "environments.Save",
 	"orders.SaveOrderOf", "orders.SetWaitOf", "projects.Page", "projects.SaveSettings",
 	"providers.Add", "providers.AddModels", "providers.ChangeModel", "providers.Check", "providers.Remove", "providers.SetEnabled",
@@ -603,8 +605,8 @@ var pinned = []string{
 	"workflows.New", "workflows.ProjectWorkflow", "workflows.Workflow", "workflows.Restore", "workflows.Save", "workflows.SaveMoves", "workflows.UpdateFromTemplate", "workflows.VersionGraph",
 }
 
-// policyReads are the pinned methods that only the policy (PolicyOf) and the widening comparison (VersionGraph) call, as no action does.
-var policyReads = []string{"environments.CardLessTools", "cards.BacklogProject", "moves.CardProject", "workflows.VersionGraph", "skillsources.Get"}
+// policyReads are the pinned methods that only the policy (PolicyOf), the widening comparison (VersionGraph) and an update's confirmation lines (deploy.Source) call, as no action does.
+var policyReads = []string{"environments.CardLessTools", "cards.BacklogProject", "moves.CardProject", "workflows.VersionGraph", "skillsources.Get", "deploy.Source"}
 
 // The registry calls exactly the pinned methods, and the service interfaces it is given hold exactly those: no deploy, merge, credential, token, SetKey, SetUnattendedOAuth or
 // SetDeputyMay is there, because none is on the list.
@@ -908,6 +910,8 @@ func TestTheNeverAloneListHasItsOwnAction(t *testing.T) {
 func TestThePolicyRefusesTheSystemProjectWhateverTheKind(t *testing.T) {
 	sys := map[string]string{
 		"environments_get":               `{"project":"paranoia"}`,
+		"environments_get_image":         `{"project":"paranoia"}`,
+		"environments_build_image":       `{"project":"paranoia","recipe":{"Base":0}}`,
 		"environments_save":              `{"project":"paranoia","input":{"base":1}}`,
 		"environments_pin_image":         `{"project":"paranoia","image":"r"}`,
 		"agents_get_project":             `{"project":"paranoia"}`,
@@ -1180,7 +1184,9 @@ var shape = map[string]struct {
 	"updates_image_builds":           {"updates", true},
 	"updates_rebuild_image":          {"updates", false},
 	"updates_request_deploy":         {"updates", false},
+	"environments_build_image":       {"environments", false},
 	"environments_get":               {"environments", true},
+	"environments_get_image":         {"environments", true},
 	"environments_pin_image":         {"environments", false},
 	"environments_save":              {"environments", false},
 	"limits_get":                     {"limits", true},

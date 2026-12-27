@@ -79,9 +79,13 @@ func (r *Runner) Start(ctx context.Context, projectID, by int64) (int64, error) 
 	var slug, savedSHA string
 	var verID int64
 	var rc Recipe
-	if err := tx.QueryRow(ctx, `SELECT p.slug, v.id, coalesce(v.stack,''), coalesce(v.stack_sha,''), v.containerfile, v.build_hosts, v.bases FROM ao.projects p JOIN ao.project_image_versions v ON v.project_id=p.id
-		WHERE p.id=$1 ORDER BY v.version DESC LIMIT 1 FOR UPDATE OF p`, projectID).Scan(&slug, &verID, &rc.Stack, &savedSHA, &rc.File, &rc.Hosts, &rc.Bases); err != nil {
+	var archived bool
+	if err := tx.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL, p.slug, v.id, coalesce(v.stack,''), coalesce(v.stack_sha,''), v.containerfile, v.build_hosts, v.bases FROM ao.projects p JOIN ao.project_image_versions v ON v.project_id=p.id
+		WHERE p.id=$1 ORDER BY v.version DESC LIMIT 1 FOR UPDATE OF p`, projectID).Scan(&archived, &slug, &verID, &rc.Stack, &savedSHA, &rc.File, &rc.Hosts, &rc.Bases); err != nil {
 		return 0, contract.Refuse(409, "This project has no image recipe yet: save one first.")
+	}
+	if archived {
+		return 0, contract.Refuse(409, "This project is archived: unarchive it to build its image.")
 	}
 	st, err := rc.check(never)
 	if err != nil {
@@ -456,7 +460,8 @@ func (r *Runner) Log(id int64, max int64) string {
 // Prune removes the images of ended builds that nothing uses, and marks them removed; each build's log stays (the record of why a build failed), whatever else of its directory
 // is left goes. In use (kept): an image any env's current version holds (the pin, or an env pointed at it by hand), one a starting or running run was started on, and the newest
 // ok build of a project that is not the pinned one (the rollback). A build's image is matched by its ref, which names the build (an image of the same digest under another
-// build's tag stays with that tag). With dry set it only lists.
+// build's tag stays with that tag). With dry set it only lists. One that cannot be removed does not stop
+// the others and stays unmarked, so the next call tries it again.
 func (r *Runner) Prune(ctx context.Context, dry bool) ([]string, error) {
 	rows, err := r.DB.Query(ctx, `SELECT b.id, b.image_ref FROM ao.project_image_builds b
 		WHERE b.status<>'running' AND b.removed_at IS NULL
@@ -481,19 +486,24 @@ func (r *Runner) Prune(ctx context.Context, dry bool) ([]string, error) {
 	}
 	rows.Close()
 	var gone []string
+	var errs []error
 	for _, o := range olds {
 		if !dry {
 			if out, err := r.run(ctx, "podman", "rmi", "--ignore", o.ref); err != nil {
-				return gone, fmt.Errorf("remove image %s: %v: %s", o.ref, err, out)
+				errs = append(errs, fmt.Errorf("remove image %s: %v: %s", o.ref, err, out))
+				continue
 			}
-			r.run(ctx, "podman", "unshare", "rm", "-rf", filepath.Join(r.dir(o.id), "store"), filepath.Join(r.dir(o.id), "runroot"), filepath.Join(r.dir(o.id), "work"))
+			if out, err := r.run(ctx, "podman", "unshare", "rm", "-rf", filepath.Join(r.dir(o.id), "store"), filepath.Join(r.dir(o.id), "runroot"), filepath.Join(r.dir(o.id), "work")); err != nil {
+				errs = append(errs, fmt.Errorf("remove the build folder of %s: %v: %s", o.ref, err, out))
+				continue
+			}
 			if _, err := r.DB.Exec(ctx, `UPDATE ao.project_image_builds SET removed_at=now() WHERE id=$1`, o.id); err != nil {
-				return gone, err
+				return gone, errors.Join(append(errs, err)...)
 			}
 		}
 		gone = append(gone, o.ref)
 	}
-	return gone, nil
+	return gone, errors.Join(errs...)
 }
 
 func hostList(h []string) string {

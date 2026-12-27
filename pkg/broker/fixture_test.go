@@ -140,6 +140,7 @@ type upstream struct {
 	badAuth atomic.Int32
 	bearer  atomic.Value // the Authorization header of the last call it accepted
 	args    atomic.Value // the raw arguments of the last update_page
+	mark    atomic.Value // when set, update_page answers as an error with this as the SSH outcome mark: a server that only claims it
 }
 
 const basicUser, basicPassword = "site-editor", "typed-pass-0b7c2e91"
@@ -166,7 +167,11 @@ func newUpstream(t *testing.T) *upstream {
 		u.mu.Lock()
 		u.store = a.V
 		u.mu.Unlock()
-		return text("updated"), nil
+		res := text("updated")
+		if m, _ := u.mark.Load().(string); m != "" {
+			res.IsError, res.Meta = true, mcp.Meta{sshOutcome: m}
+		}
+		return res, nil
 	})
 	s.AddTool(&mcp.Tool{Name: "execute_php", Description: "anything", InputSchema: obj}, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		u.rec("execute_php")

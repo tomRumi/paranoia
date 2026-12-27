@@ -5,7 +5,8 @@
 # units are laid out whole before the first change, and the one link to the version in use is switched after the database is prepared, then the restart. So a failed step, a stop signal
 # or a killed update ends on the previous version (versions.sh go_back, ops/settle.sh). Nothing is taken from the CI user's tree (LLD 3.2). The broker is its own binary (cmd/ao-broker, R38).
 # AO_INST names the install (ops/instance.sh; empty = production, its paths as always).
-# Last, the health check (LLD 5.1 step 5, 5.2): /healthz is polled for up to 60 s, then the egress proxy must serve this release's helper. Healthy: $APP_HOME/REVISION is written, which is what "deployed" means (ops/instance.sh deployed).
+# Last, the health check (LLD 5.1 step 5, 5.2): /healthz is polled for up to 60 s, then the egress proxy must serve this release's helper. Healthy: root records the revision, which is what "deployed" means (ops/instance.sh deployed).
+# Root writes nothing below the app's home: what goes there is written by the app's account (ops/instance.sh as_app).
 # A failed check puts the previous version back by itself; after a migration the previous binary cannot read it also restores the database from this update's backup, by itself
 # (owner ruling 2026-11-14: no failure waits for a person). Either way it exits 1.
 # Exit 3: stopped before anything was changed (a refusal, or a step before the egress proxy and migrate); exit 4: the new revision runs and is healthy, but its proxy check failed (no rollback).
@@ -39,13 +40,14 @@ on_exit() { local rc=$?; set +e; trap - EXIT; trap '' TERM INT HUP PIPE
   outcome_end "$rc"; [ -z "$E" ] || rm -rf "$E"; exit "$END_RC"; }
 trap on_exit EXIT; trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
 rev=$(cat "$R/REVISION" 2>/dev/null || true)
-prevrev=$(head -c 40 $STATE/deployed.$APP_U 2>/dev/null || head -c 40 $APP_HOME/REVISION 2>/dev/null || true)
+record_or_refuse deploy >/dev/null || { refuse "$RECORD_REFUSAL"; exit 3; }
+prevrev=$(deployed_rev)
 # an update that stopped without a last word is settled first: the backup below is then of a whole version
 if [ -f "$MARK" ]; then
   echo "deploy: an earlier update did not finish: putting its previous version back first"
   bash "$R/ops/settle.sh" full 2>&1 || true
   [ ! -f "$MARK" ] || { refuse "an earlier update did not finish and its previous version could not be put back (above). Fix that cause, then: bash $LIVE/settle.sh full"; exit 3; }
-  prevrev=$(head -c 40 $STATE/deployed.$APP_U 2>/dev/null || head -c 40 $APP_HOME/REVISION 2>/dev/null || true)
+  prevrev=$(deployed_rev)
 fi
 # the running version is kept whole and gone back to under the commit on record: a record that does not name what answers would label it wrongly (the record stays the authority;
 # nothing answering says nothing)
@@ -79,7 +81,9 @@ aorun() { (cd $APP_HOME && sudo -u $APP_U -H env "${AENV[@]}" "$AO" "$@"); }
 # the step image and the builder image (pkg/imagebuild: a build's network is held by the step image, the build runs in the builder, podman in a container) are pulled once, by the
 # app's user, before any card needs them (a pull inside a transition could hang a card); recipes, logs, the build's base store and build contexts live in the builds directory
 for img in "$IMG_ALPINE" "$IMG_BUILDER"; do sudo -u $APP_U -H env XDG_RUNTIME_DIR=/run/user/$(id -u $APP_U) bash -c "cd $APP_HOME && { podman image exists '$img' || podman pull -q '$img'; } >/dev/null" && echo "deploy: image $img present for $APP_U"; done
-install -d -o $APP_U -g $APP_U -m 0700 $APP_HOME/builds
+app_dirs 0700 $APP_HOME/builds || { refuse "$APP_HOME/builds could not be prepared: a link, or a folder of another owner, is in the way"; exit 3; }
+# the switch writes links there: looked at now, before anything is changed
+as_app sh -c '[ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]' sh "$APP_HOME/bin" || { refuse "$APP_HOME/bin is not a folder of $APP_U: a link, or a folder of another owner, is in the way"; exit 3; }
 # ---------- the new version, whole (ops/versions.sh), before anything is changed ----------
 [[ -z $prevrev || $prevrev =~ ^[0-9a-f]{40}$ ]] || { echo "deploy: the recorded revision is not a commit id: $prevrev"; exit 1; }
 STEP="laying out the new version"
@@ -130,9 +134,9 @@ done
 aorun seed --seed-dir $R/seed --never-hosts-file $NEVER
 # skills (slice 4): the seed of the skills repository and of the lists in Config. Both are repeatable.
 aorun skills seed --seed-dir $R/seed
-install -d -o $APP_U -g $APP_U -m 0750 $APP_HOME/git
+app_dirs 0750 $APP_HOME/git
 # the browser's seccomp profile (M5.5): generated from podman's default on this box, so a podman update shows in readiness as a stale profile until this runs again
-install -d -o $APP_U -g $APP_U -m 0755 $APP_HOME/seccomp
+app_dirs 0755 $APP_HOME/seccomp
 aorun admin seccomp-browser
 # the box images (images/tools/images.txt: the git helper's localhost/ao-tools-build:1 and the images of the system's environments) are built here, by the app's user, when one is
 # missing or its recipe changed (`ao box-images build`, pkg/boximages: an image that is there and current is never rebuilt); --record gives the environments that name them the
@@ -188,18 +192,21 @@ systemctl daemon-reload; systemctl enable $U_BRK.service $U_APP.service >/dev/nu
 if [ -n "$MAIN_ONLY" ]; then
   systemctl disable --now paranoia-autodeploy.timer >/dev/null 2>&1 || true   # owner's order 2026-11-14: nothing deploys by itself
   install -d -m 0755 $STATE/deploy
-  # the request directory: the page's requests to root (Update Paranoia; Connect harness-memory), where root's path unit listens. Update Paranoia needs the read credential as well:
-  # the app is told by the file "updates" in that directory, which the app user writes (root writes nothing into a directory the app owns)
-  install -d -o $APP_U -g $APP_U -m 0755 $APP_HOME/run/deploy; systemctl enable --now paranoia-deploy-now.path >/dev/null 2>&1
-  if [ -s /etc/credstore.encrypted/paranoia-forgejo-read.cred ]; then runuser -u $APP_U -- touch $APP_HOME/run/deploy/updates; echo "deploy: update button $(systemctl is-active paranoia-deploy-now.path)"
-  else runuser -u $APP_U -- rm -f $APP_HOME/run/deploy/updates; echo "deploy: update button waits for the read credential (ops/autodeploy-cred.sh < token); requests $(systemctl is-active paranoia-deploy-now.path)"; fi
+  # the request directory: the page's requests to root (Update Paranoia; Connect harness-memory), where root's path unit listens. Update Paranoia needs a source as well, and the
+  # app is told by the file "updates" in that directory, which the app user writes (root writes nothing into a directory the app owns). With the Forgejo read credential it is
+  # empty; without one it holds the GitHub repository of the release (UPDATE_FROM), written below once this release is healthy. Root never reads it: ops/autodeploy.sh looks at
+  # its own release.
+  app_dirs 0755 $APP_HOME/run/deploy; systemctl enable --now paranoia-deploy-now.path >/dev/null 2>&1
+  if [ -s /etc/credstore.encrypted/paranoia-forgejo-read.cred ]; then as_app cp /dev/null $APP_HOME/run/deploy/updates; echo "deploy: update button $(systemctl is-active paranoia-deploy-now.path)"
+  elif [ -s "$R/UPDATE_FROM" ]; then echo "deploy: update button: from $(head -n 1 "$R/UPDATE_FROM"), once this release is healthy"
+  else as_app rm -f $APP_HOME/run/deploy/updates; echo "deploy: update button waits for the read credential (ops/autodeploy-cred.sh < token); requests $(systemctl is-active paranoia-deploy-now.path)"; fi
 fi
 STEP="restarting"; mark_step "$STEP"
 systemctl restart $U_APP.service && echo "deploy: restarted $U_APP.service"
-# the broker restarts only when no run is live (a restart cuts every in-flight stream and tool call, design 2.3); otherwise it keeps the old binary until someone restarts it
-live=$(apg -c "select count(*) from ao.runs where status in ('starting','running')" 2>/dev/null || echo 1)
+# the broker restarts only when no run is live and no call confirmed with Do it is being done (a restart cuts every in-flight stream and tool call, design 2.3); otherwise it keeps the old binary until someone restarts it
+live=$(apg -c "$LIVE_SQL" 2>/dev/null || echo 1)
 if [ "$live" = 0 ] || ! systemctl is-active --quiet $U_BRK.service; then ! mark_mine || mark_set '.broker=true'; systemctl restart $U_BRK.service && echo "deploy: (re)started $U_BRK.service"
-else echo "deploy: $U_BRK.service NOT restarted: $live live run(s) would lose their sockets. Restart it by hand when they are done."; fi
+else echo "deploy: $U_BRK.service NOT restarted: $live live run(s) or confirmed call(s) would be cut. Restart it by hand when they are done."; fi
 # memory (hms, M7.0): needs the broker with the memory address (AO_MEMORY_URL in the env files above; ops/memory/install.sh starts ao-hms.service; the broker reads it at start). The seed makes the shared, agent and project namespaces
 # complete and imports the curated notes as active notes by the owner; it is repeatable and touches no project outside this product's `ao-` names. If the broker was not restarted (a run is live) it says so and does not fail the deploy.
 # `systemctl restart` returns when the broker process has started, not when its admin socket exists: the seed waits for the socket (up to 30 s) instead of racing the broker's start.
@@ -238,6 +245,9 @@ fi
 # the update is over: from here on nothing is put back
 rm -f "$MARK"; DONE_WORDS="The new version runs and is healthy; nothing was put back."
 record_deployed "$rev"; held "$rev"
+if [ -n "$MAIN_ONLY" ] && [ ! -s /etc/credstore.encrypted/paranoia-forgejo-read.cred ] && [ -s "$R/UPDATE_FROM" ]; then
+  as_app tee $APP_HOME/run/deploy/updates < "$R/UPDATE_FROM" >/dev/null || note "the Update page could not be told where this install updates from"
+fi
 if [ "$MEMORY" = yes ] && [ -n "${PARANOIA_MEMORY:-}" ]; then
   install -d -m 0755 "$ETC"; { grep -v '^AO_MEMORY=' "$MARKER" 2>/dev/null || true; echo AO_MEMORY=yes; } > "$MARKER.new"; mv -f "$MARKER.new" "$MARKER"
 fi

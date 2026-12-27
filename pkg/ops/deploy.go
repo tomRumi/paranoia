@@ -40,10 +40,15 @@ type DeployStatus struct {
 	When                          time.Time
 }
 
-// Deploy is the request and the status of an update; DB is where the request's history row goes.
-type Deploy struct{ DB *pgxpool.Pool }
+// Deploy is the request and the status of an update; DB is where the request's history row goes. Version and Revision are what runs (RELEASE_VERSION and the commit), against which a
+// release on GitHub is compared.
+type Deploy struct {
+	DB                *pgxpool.Pool
+	Version, Revision string
+}
 
-// SetUp is whether this instance can update from the page: the box marks it with the file "updates" in the request directory where main's read credential is stored (ops/deploy.sh).
+// SetUp is whether this instance can update from the page: the box marks it with the file "updates" in the request directory (ops/deploy.sh): empty where main's read credential is
+// stored, else holding the GitHub repository the release came from (Source).
 func (Deploy) SetUp() bool {
 	_, err := os.Stat(filepath.Join(filepath.Dir(DeployRequestPath()), "updates"))
 	return err == nil
@@ -90,12 +95,28 @@ func (Deploy) Waiting(st DeployStatus, seen bool) string {
 }
 
 // Request writes the request file (a temporary file in its directory, then a rename, so the box never sees half of it) and the history row, as `by`; who is the login or agent named in the
-// request line. Where updating is not set up it refuses in words and writes nothing.
-func (d Deploy) Request(ctx context.Context, by int64, who string) error {
+// request line. An install from GitHub names the release it asks for (tag and commit, as Newest gave them), and only the newest, newer one is taken; an install from Forgejo names none.
+// Where updating is not set up it refuses in words and writes nothing.
+func (d Deploy) Request(ctx context.Context, by int64, who, tag, commit string) error {
 	if !d.SetUp() {
 		return contract.Refuse(404, "Nothing was requested: updating from this page is not set up on this instance.")
 	}
-	return d.ask(ctx, by, who, "", "deploy.requested", "asked the box to deploy the protected main")
+	if d.Source() == "" {
+		if tag != "" || commit != "" {
+			return contract.Refuse(409, "Nothing was requested: this install deploys the protected main of Forgejo; no release is named.")
+		}
+		return d.ask(ctx, by, who, "", "deploy.requested", "asked the box to deploy the protected main")
+	}
+	r := d.Newest(ctx)
+	switch {
+	case r.Problem != "":
+		return contract.Refuse(502, "Nothing was requested: %s.", r.Problem)
+	case !r.Newer:
+		return contract.Refuse(409, "Nothing was requested: %s is the newest release, and %s runs.", r.Tag, d.Version)
+	case tag != r.Tag || commit != r.Commit:
+		return contract.Refuse(409, "Nothing was requested: the newest release is now %s (commit %s). Name that one, after looking at it.", r.Tag, r.Commit)
+	}
+	return d.ask(ctx, by, who, "release "+tag+" "+commit, "deploy.requested", fmt.Sprintf("asked the box to install release %s (commit %s) from GitHub", tag, commit[:7]))
 }
 
 // RequestMemory asks the box to connect the memory service harness-memory (hms): root installs it from the running release and deploys that release again with memory on
@@ -127,8 +148,9 @@ func (d Deploy) ask(ctx context.Context, by int64, who, kind, action, summary st
 	return err
 }
 
-// StatusWords is the last outcome and any request waiting, in one sentence, for the deputy-owner's answer.
-func (d Deploy) StatusWords(context.Context) (string, error) {
+// StatusWords is the last outcome and any request waiting, in one sentence, for the deputy-owner's answer. On an install from GitHub it names the newest release by tag and commit,
+// never by its text, which is anyone's to write who publishes there.
+func (d Deploy) StatusWords(ctx context.Context) (string, error) {
 	st, seen := d.Status()
 	words := "No update has run yet."
 	if seen {
@@ -139,6 +161,16 @@ func (d Deploy) StatusWords(context.Context) (string, error) {
 	}
 	if !d.SetUp() {
 		words += " Updating from the app is not set up on this instance."
+	}
+	if repo := d.Source(); repo != "" {
+		switch r := d.Newest(ctx); {
+		case r.Problem != "":
+			words += fmt.Sprintf(" This install updates from GitHub (%s), which could not be looked at: %s.", repo, r.Problem)
+		case r.Newer:
+			words += fmt.Sprintf(" This install updates from GitHub (%s). Running %s; the newer release is %s, commit %s: to install it, request a deploy naming that release and commit.", repo, d.Version, r.Tag, r.Commit)
+		default:
+			words += fmt.Sprintf(" This install updates from GitHub (%s). Running %s is the newest (the newest release is %s).", repo, d.Version, r.Tag)
+		}
 	}
 	return words, nil
 }

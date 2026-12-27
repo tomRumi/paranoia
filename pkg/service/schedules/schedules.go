@@ -87,6 +87,9 @@ func (s *Service) Update(ctx context.Context, by contract.ActorID, id int64, in 
 		if err != nil {
 			return err
 		}
+		if cur.Duty == schedules.DutyMemory { // what the app does itself is not said by this text
+			in.Prompt = cur.Prompt
+		}
 		next := cur.NextRunAt
 		if cur.Spec != spec.String() || (in.Enabled && !cur.Enabled) {
 			next = spec.Next(s.now())

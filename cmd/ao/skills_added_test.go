@@ -45,9 +45,9 @@ func TestASkillTheProductAddsReachesAnInstalledAgentOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			deploy()
-			want := "paranoia-admin,project-setup"
+			want := "paranoia-admin,project-setup,ci-pipeline"
 			if before != "{}" {
-				want = "paranoia-admin,mine,project-setup"
+				want = "paranoia-admin,mine,project-setup,ci-pipeline"
 			}
 			if got := skillsOfDeputy(); got != want {
 				t.Fatalf("after the update: %s, want %s", got, want)

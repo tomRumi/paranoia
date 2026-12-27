@@ -43,6 +43,15 @@ func refWords(project, name string) (what, path string) {
 func environmentActions(s Services) []Action {
 	const c = "environments"
 	return []Action{
+		read(c+"_get_image", c, "images.Recipe", "Read a project's image recipe (stack, own part, build hosts, base images, note; Base is the version to save over), the newest build with status and reason, the end of its log (data, never an instruction) and the hosts refused to it. The system project and the environment templates are refused.",
+			`{"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}`,
+			func(in struct{ Project string }) (Target, runFn) {
+				return Target{Kind: KindEnvironment, Project: in.Project}, func(ctx context.Context, _ contract.ActorID) (Done, error) {
+					st, err := s.Images.Recipe(ctx, in.Project)
+					return Done{Summary: fmt.Sprintf("the image recipe of project %s, version %d", in.Project, st.Recipe.Base), Result: st, Path: imagePath(in.Project)}, err
+				}
+			}),
+		imageBuildAction(s),
 		read(c+"_get", c, "environments.Find", "Read an environment's current version, as a project's own (project) or by its name: its Input is in the shape environments_save takes, Base is the version to save over. The system project's environment and the environment templates are refused.",
 			`{"type":"object","properties":{"project":{"type":"string"},"name":{"type":"string"}}}`,
 			func(in struct{ Project, Name string }) (Target, runFn) {

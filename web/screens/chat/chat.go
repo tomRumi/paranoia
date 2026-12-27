@@ -18,6 +18,7 @@ import (
 
 	"agent_orchestrator/pkg/chat"
 	"agent_orchestrator/pkg/deputy"
+	"agent_orchestrator/pkg/deputy/looks"
 	dagents "agent_orchestrator/pkg/domain/agents"
 	"agent_orchestrator/pkg/richtext"
 	schsvc "agent_orchestrator/pkg/service/schedules"
@@ -40,6 +41,8 @@ type Deps struct {
 	Schedules *schsvc.Service
 	// Proposals holds the writes of an attended run for the owner's Do it or Drop (pkg/deputy). nil: no proposals are drawn or decided.
 	Proposals *deputy.Proposals
+	// Changes says in words what a held workflow save would change (pkg/deputy/tools); nil or no lines: the proposal is shown as its call.
+	Changes func(ctx context.Context, p deputy.Proposal) []string
 	// Research is the researcher's workspace of a deputy-owner chat, which the thread's End research button deletes (pkg/chat). nil: no button.
 	Research *chat.Research
 }
@@ -80,6 +83,7 @@ func Register(e core.Env, d Deps) *C {
 	m.HandleFunc("GET /settings/deputy", a(true, c.settings))
 	m.HandleFunc("POST /settings/deputy", a(false, c.settingsSave))
 	m.HandleFunc("POST /settings/deputy/delegation", a(false, c.delegationSave))
+	m.HandleFunc("POST /settings/deputy/alert-hours", a(false, c.alertHoursSave))
 	m.HandleFunc("POST /settings/deputy/after-research", a(false, c.afterResearchSave))
 	m.HandleFunc("POST /settings/deputy/screen", a(false, c.screenSave))
 	m.HandleFunc("POST /settings/deputy/schedules", a(false, c.scheduleCreate))
@@ -254,14 +258,17 @@ func (c *C) threadVM(ctx context.Context, u *core.User, agent string, chatID int
 	for _, m := range vm.Msgs {
 		vm.Pending = vm.Pending || m.Pending
 	}
-	vm.Proposals, vm.Starts = c.proposalsVM(ctx, vm.ChatID), c.startsVM(ctx, vm.ChatID)
+	var running bool
+	vm.Proposals, running = c.proposalsVM(ctx, vm.ChatID)
+	vm.Starts = c.startsVM(ctx, vm.ChatID)
 	vm.CanEndResearch = c.Research != nil && u.CanDecide() && c.Research.Live(ctx, vm.ChatID)
 	if err := c.markStop(ctx, &vm); err != nil {
 		return vm, err
 	}
 	var moving bool
 	vm.Notes, moving = c.notesVM(ctx, vm.ChatID)
-	vm.Pending = vm.Pending || moving
+	// a confirmed call has its own line and is polled for in every session, a schedule's too
+	vm.Pending = vm.Pending || moving || running
 	return vm, nil
 }
 
@@ -279,26 +286,6 @@ func (c *C) sidebar(ctx context.Context, u *core.User, vm *ThreadVM) error {
 	return err
 }
 
-// markStop puts Stop beside the last message still waiting; with none waiting, a research still running gets its own line. A schedule's session has no Stop.
-func (c *C) markStop(ctx context.Context, vm *ThreadVM) error {
-	s := vm.List.Shown()
-	if s == nil || s.Schedule {
-		return nil
-	}
-	for i := len(vm.Msgs) - 1; i >= 0; i-- {
-		if vm.Msgs[i].Pending {
-			vm.Msgs[i].Stop = true
-			return nil
-		}
-	}
-	busy, err := c.Chats.Busy(ctx, vm.ChatID)
-	vm.Busy, vm.Pending = busy, vm.Pending || busy
-	if busy && err == nil {
-		vm.Researching, err = c.Chats.Researching(ctx, vm.ChatID)
-	}
-	return err
-}
-
 func (c *C) page(w http.ResponseWriter, r *http.Request, u *core.User) {
 	agent, chatID, ok := c.target(w, r, u)
 	if !ok {
@@ -308,8 +295,8 @@ func (c *C) page(w http.ResponseWriter, r *http.Request, u *core.User) {
 	if err != nil {
 		vm.Error = err.Error()
 	}
-	if agent == deputy.Agent && vm.ChatID != 0 {
-		remember(w, r, vm.ChatID) // the pane shows the session opened last, here or there
+	if agent == deputy.Agent && vm.ChatID != 0 && !vm.List.Look() {
+		remember(w, r, vm.ChatID) // the pane shows the session opened last, here or there; a look at alerts takes no message, so reading one is not opening it
 	}
 	c.Core.Render(w, r, u, 200, Page(c.tpl, vm))
 }
@@ -527,6 +514,8 @@ func (c *C) checkAll(w http.ResponseWriter, r *http.Request, u *core.User) {
 // SettingVM is the setting page.
 type SettingVM struct {
 	On, CanEdit   bool
+	Hours         int    // between looks at one open problem
+	Err           string // why a save was refused
 	Saved         bool
 	Since         string // the watcher checks cards done since then; older ones wait for Check all
 	Off           []OffVM
@@ -555,7 +544,11 @@ func Offs(slugs []string) []OffVM {
 }
 
 func (c *C) settings(w http.ResponseWriter, r *http.Request, u *core.User) {
-	vm := SettingVM{CanEdit: u.CanDecide(), Saved: r.URL.Query().Get("saved") == "1"}
+	c.showSettings(w, r, u, http.StatusOK, "")
+}
+
+func (c *C) showSettings(w http.ResponseWriter, r *http.Request, u *core.User, status int, refused string) {
+	vm := SettingVM{CanEdit: u.CanDecide(), Saved: r.URL.Query().Get("saved") == "1", Err: refused, Hours: looks.Hours(r.Context(), c.DB)}
 	var raw []byte
 	c.DB.QueryRow(r.Context(), `SELECT value FROM ao.settings WHERE key=$1`, deputy.Setting).Scan(&raw)
 	json.Unmarshal(raw, &vm.On)
@@ -567,7 +560,7 @@ func (c *C) settings(w http.ResponseWriter, r *http.Request, u *core.User) {
 	vm.AfterResearch = c.afterResearch(r.Context())
 	vm.Schedules = c.schedulesVM(r.Context(), u.CanDecide())
 	vm.Screen = c.screenVM(r.Context())
-	c.Core.Render(w, r, u, 200, core.Page{Title: "Deputy-owner", Crumbs: []core.Crumb{{Label: "Settings"}, {Label: "Deputy-owner"}}, Body: c.render("settings", vm)})
+	c.Core.Render(w, r, u, status, core.Page{Title: "Deputy-owner", Crumbs: []core.Crumb{{Label: "Settings"}, {Label: "Deputy-owner"}}, Body: c.render("settings", vm)})
 }
 
 const tplText = `
@@ -579,8 +572,9 @@ const tplText = `
 {{define "check"}}<div class="sec" id="deputy-check"><h3>Deputy-owner check</h3>{{if .Verdict}}<div class="row"><span class="badge spill {{.Pill}}" id="check-verdict" data-verdict="{{.Verdict}}">{{.VerdictText}}</span>{{if .Recorded}}<span class="xs mu">{{.Recorded}}{{if gt .Attempt 1}} · attempt {{.Attempt}}{{end}}{{if .FromChat}} · from chat{{end}}</span>{{end}}</div>{{if .Summary}}<div class="sm chat-sum">{{.Summary}}</div>{{end}}{{if .EvidenceLines}}<div class="xs mu chat-ev">{{range $i, $l := .EvidenceLines}}{{if $i}}<br>{{end}}{{$l}}{{end}}</div>{{end}}{{else if .Claim}}<div class="sm" id="check-pending">{{st "running" 12}} The deputy-owner recorded pass: pending, not a verdict yet. It is stored as pass once the proxy log shows the check run's request to the site.</div>{{else if .RunID}}<div class="sm">{{if or (eq .RunStatus "starting") (eq .RunStatus "running")}}{{st "running" 12}} The deputy-owner is checking.{{else}}No verdict yet; the check run ended {{.RunStatus}}.{{end}}</div>{{else if .Off}}<div class="sm mu" id="check-env-off">{{.Off}}.</div>{{else if and .Started .Unattended}}<div class="sm mu" id="check-queued">Queued: it starts when a check slot is free (at most two run at once).</div>{{else if .Started}}<div class="sm mu" id="check-queued">Queued; unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so it waits for Check now.</div>{{else if .Unattended}}<div class="sm mu">The deputy-owner checks this card shortly, or when the owner asks (Check all) if it was done before the checks were installed.</div>{{else}}<div class="sm mu" id="check-off">Unattended checks are off (<a class="link" href="/settings/deputy">allow_unattended_oauth</a>), so this card waits for Check now.</div>{{end}}{{if .RunID}}<a class="xs link" href="/runs/{{.RunID}}">Run R-{{.RunID}}: what it opened and read</a>{{end}}{{if and .CanAct .Done (not .Off) (ne .Verdict "pass") (or (not .Started) .Verdict (and (not .RunID) (not .Unattended)))}}<form method="post" action="/deputy/check/{{.Key}}"><button class="btn btn-sm btn-outline-secondary" id="check-now">{{if .Verdict}}Check again{{else}}Check now{{end}}</button></form>{{end}}</div>{{end}}
 
 {{define "settings"}}<div class="p-3 p-md-4 mx-auto w-100" style="max-width:48rem"><div class="d-flex align-items-center gap-2 mb-3"><h1 class="h4 m-0">Deputy-owner</h1>{{help "What the deputy-owner may do on its own. Each switch is off until you turn it on; the history names the deputy-owner for every action it takes."}}</div>
-<div class="table-responsive"><table class="table align-middle stk" id="deputy-switches"><thead><tr><th scope="col">Switch</th><th scope="col">What it does</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead><tbody>
-<tr><td class="fw-semibold text-nowrap">allow_unattended_oauth</td><td class="small text-body-secondary">On: when a card reaches Done, the deputy-owner checks it on its own, on the owner's subscription (OAuth). Off: a card waits for Check now.</td><td><span class="badge spill {{if .On}}ok{{else}}mu{{end}}" id="unattended-state">{{if .On}}On{{else}}Off{{end}}</span></td><td class="text-end">{{if .CanEdit}}<form method="post" action="/settings/deputy"><input type="hidden" name="on" value="{{if .On}}0{{else}}1{{end}}"><button class="btn btn-sm btn-outline-secondary" id="unattended-toggle">{{if .On}}Turn off{{else}}Turn on{{end}}</button></form>{{end}}</td></tr>
+{{with .Err}}<div class="alert alert-danger py-2 small" role="alert">{{.}}</div>{{end}}<div class="table-responsive"><table class="table align-middle stk" id="deputy-switches"><thead><tr><th scope="col">Switch</th><th scope="col">What it does</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead><tbody>
+<tr><td class="fw-semibold text-nowrap">allow_unattended_oauth</td><td class="small text-body-secondary">On: when a card reaches Done, the deputy-owner checks it on its own, and an open alert wakes the deputy-owner to look, on the owner's subscription (OAuth). Off: a card waits for Check now, and an alert wakes nobody.</td><td><span class="badge spill {{if .On}}ok{{else}}mu{{end}}" id="unattended-state">{{if .On}}On{{else}}Off{{end}}</span></td><td class="text-end">{{if .CanEdit}}<form method="post" action="/settings/deputy"><input type="hidden" name="on" value="{{if .On}}0{{else}}1{{end}}"><button class="btn btn-sm btn-outline-secondary" id="unattended-toggle">{{if .On}}Turn off{{else}}Turn on{{end}}</button></form>{{end}}</td></tr>
+<tr><td class="fw-semibold text-nowrap">Alert looks</td><td class="small text-body-secondary">An open alert wakes the deputy-owner, who looks, repairs what the switches below allow and says what it found under the alert on Health. The same open problem wakes it at most once in this many hours (1 to 168).</td><td>{{.Hours}} h</td><td class="text-end">{{if .CanEdit}}<form method="post" action="/settings/deputy/alert-hours" class="d-inline-flex gap-2 align-items-center"><input class="form-control form-control-sm" type="number" inputmode="numeric" name="hours" value="{{.Hours}}" required aria-label="Hours between looks at one problem" style="width:5rem"><button class="btn btn-sm btn-outline-secondary" id="alert-hours-save">Save</button></form>{{end}}</td></tr>
 {{range .Delegation}}<tr data-class="{{.Name}}"><td class="fw-semibold">May change: {{.Title}}</td><td class="small text-body-secondary">{{if .On}}On: the deputy-owner may {{.Words}}, as itself, in the history under its name, and you are told by phone after each action.{{else}}Off: the deputy-owner may not {{.Words}}.{{end}}{{if .Except}} Whatever the switch, it never touches {{.Except}}.{{end}}</td><td><span class="badge spill {{if .On}}ok{{else}}mu{{end}}" id="delegate-{{.Name}}-state">{{if .On}}On{{else}}Off{{end}}</span></td><td class="text-end">{{if $.CanEdit}}<form method="post" action="/settings/deputy/delegation"><input type="hidden" name="class" value="{{.Name}}"><input type="hidden" name="on" value="{{if .On}}0{{else}}1{{end}}"><button class="btn btn-sm btn-outline-secondary" id="delegate-{{.Name}}">{{if .On}}Turn off{{else}}Turn on{{end}}</button></form>{{end}}</td></tr>{{end}}
 {{if .Since}}<tr><td class="fw-semibold">Checked on their own</td><td colspan="3" class="small text-body-secondary">Cards done since {{.Since}}, at most two at once. Cards done before then are checked when you ask (Check all on the chat page).</td></tr>{{end}}
 {{range .Off}}<tr data-off="{{.Slug}}"><td class="fw-semibold">{{.Slug}}</td><td class="small text-body-secondary">{{.Line}}.</td><td></td><td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="/projects/{{.Slug}}/settings">Project settings</a></td></tr>{{end}}</tbody></table></div>

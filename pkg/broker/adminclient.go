@@ -51,7 +51,7 @@ func (c AdminClient) postFor(ctx context.Context, path string, in any, cap time.
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != 200 {
 		keep := 400
-		if strings.HasPrefix(path, "/connector/") { // a connector's reason reaches the engineer whole, as long as the runner keeps it
+		if strings.HasPrefix(path, "/connector/") || path == "/proposal/run" { // a connector's reason reaches the engineer whole, as long as the runner keeps it; a confirmed call's reaches the owner
 			keep = 4000
 		}
 		return nil, &AdminError{Status: resp.StatusCode, Path: path, Body: cut.Short(string(bytes.TrimSpace(b)), keep)}
@@ -127,6 +127,12 @@ func (c AdminClient) MemoryEnsure(ctx context.Context, ns, scope string) error {
 // MemoryCall runs one hms tool as the namespace's admin or read token.
 func (c AdminClient) MemoryCall(ctx context.Context, ns string, kind memory.Kind, tool string, args map[string]any) (string, error) {
 	b, err := c.post(ctx, "/memory/call", map[string]any{"namespace": ns, "kind": string(kind), "tool": tool, "args": args})
+	return string(b), err
+}
+
+// MemoryCurate runs the memory service's `curate -pending` (max notes) or `-submit` (answer) for one project's namespace and answers what it printed (POST /memory/curate).
+func (c AdminClient) MemoryCurate(ctx context.Context, ns, verb string, max int, answer string) (string, error) {
+	b, err := c.postFor(ctx, "/memory/curate", map[string]any{"namespace": ns, "verb": verb, "max": max, "answer": answer}, CurateTimeout+time.Minute)
 	return string(b), err
 }
 

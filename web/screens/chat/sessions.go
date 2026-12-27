@@ -18,6 +18,7 @@ type SessionVM struct {
 	Title       string // the name its user gave it
 	On          bool
 	Schedule    bool // a schedule owns it: it has no actions
+	Look        bool // the deputy-owner opened it for alerts: it is read, and has no actions
 	Archived    bool
 	Why         string // when and why it ended
 	Deletes     string // when it is deleted
@@ -57,7 +58,7 @@ func (c *C) registerSessions(m *http.ServeMux, a func(bool, func(http.ResponseWr
 }
 
 func day(at string, s chat.Session) SessionVM {
-	v := SessionVM{ID: s.ID, Label: s.Label, Title: s.Title, Date: s.At.UTC().Format("2006-01-02"), Schedule: s.Schedule, Archived: s.EndedAt != nil, Ending: strings.Join(s.Ending, ", "), Project: s.Project}
+	v := SessionVM{ID: s.ID, Label: s.Label, Title: s.Title, Date: s.At.UTC().Format("2006-01-02"), Schedule: s.Schedule, Look: s.Look, Archived: s.EndedAt != nil, Ending: strings.Join(s.Ending, ", "), Project: s.Project}
 	if s.EndedAt == nil {
 		return v
 	}
@@ -117,12 +118,23 @@ func (l ListVM) Shown() *SessionVM {
 	return nil
 }
 
+// Look: the page shows a session the deputy-owner opened for alerts.
+func (l ListVM) Look() bool {
+	s := l.Shown()
+	return s != nil && s.Look
+}
+
+// owned: the change was refused because the session is not the user's to change.
+func owned(err error) bool {
+	return errors.Is(err, chat.ErrNotYours) || errors.Is(err, chat.ErrSchedule) || errors.Is(err, chat.ErrLook)
+}
+
 // refuse answers for a change that was not made: another's session is not there.
 func refuse(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, chat.ErrNotYours):
 		http.NotFound(w, r)
-	case errors.Is(err, chat.ErrSchedule):
+	case errors.Is(err, chat.ErrSchedule), errors.Is(err, chat.ErrLook):
 		http.Error(w, err.Error(), http.StatusForbidden)
 	default:
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -249,6 +261,8 @@ func (c *C) session(ctx context.Context, u *core.User, agent string, chatID int6
 		return SessionVM{}, chat.ErrNotYours
 	case s.Schedule:
 		return SessionVM{}, chat.ErrSchedule
+	case s.Look:
+		return SessionVM{}, chat.ErrLook
 	}
 	return *s, nil
 }
@@ -306,7 +320,7 @@ func (c *C) delete(w http.ResponseWriter, r *http.Request, u *core.User) {
 	}
 	on := current(r)
 	if err := c.Chats.Delete(r.Context(), chatID, u.ID); err != nil {
-		if errors.Is(err, chat.ErrNotYours) || errors.Is(err, chat.ErrSchedule) {
+		if owned(err) {
 			refuse(w, r, err)
 			return
 		}
@@ -335,7 +349,7 @@ func (c *C) stop(w http.ResponseWriter, r *http.Request, u *core.User) {
 		return
 	}
 	err := c.Chats.Stop(r.Context(), chatID, u.ID)
-	if errors.Is(err, chat.ErrNotYours) || errors.Is(err, chat.ErrSchedule) {
+	if owned(err) {
 		refuse(w, r, err)
 		return
 	}
@@ -351,7 +365,7 @@ func (c *C) end(w http.ResponseWriter, r *http.Request, u *core.User) {
 		return
 	}
 	err := c.Chats.End(r.Context(), chatID, u.ID)
-	if errors.Is(err, chat.ErrNotYours) || errors.Is(err, chat.ErrSchedule) {
+	if owned(err) {
 		refuse(w, r, err)
 		return
 	}
@@ -363,10 +377,10 @@ const sessionTplText = `
 
 {{define "sessions"}}<div class="cs" id="sessions"{{if .OOB}} hx-swap-oob="true"{{end}}>{{range .Live}}{{template "session_row" (row $ .)}}{{end}}<a class="btn btn-sm btn-outline-secondary cs-new" id="new-session" href="/chat/{{.Agent}}/new">New session</a>{{if .Archived}}<details class="cs-arch" id="archived"{{if .Unfolded}} open{{end}}><summary>Archived ({{len .Archived}})</summary>{{range .Archived}}{{template "session_row" (row $ .)}}{{end}}</details>{{end}}</div>{{end}}
 
-{{define "session_row"}}<div class="cs-row{{if .On}} on{{end}}" data-session="{{.ID}}"><a class="cs-i" href="/chat/{{.Agent}}/{{.ID}}"{{if .On}} aria-current="page"{{end}}><span class="cs-t"><span class="cs-l">{{.Label}}</span><small>{{.Date}}</small></span>{{with .Project}}<small class="cs-why">About project {{.}}</small>{{end}}{{if .Schedule}}<small class="cs-why">Made by a schedule, which owns it</small>{{end}}{{if .Why}}<small class="cs-why">{{.Why}}{{if .Deletes}}. {{.Deletes}}{{end}}</small>{{end}}</a>{{if not .Schedule}}<div class="dropdown"><button type="button" class="cs-m" id="session-menu-{{.ID}}" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-expanded="false" aria-label="Actions for session {{.Label}}"{{if .TakeFocus}} autofocus{{end}}>{{ic "more"}}</button><ul class="dropdown-menu"><li><button type="button" class="dropdown-item" data-rename aria-label="Rename session {{.Label}}" hx-get="/chat/{{.Agent}}/{{.ID}}/rename?on={{.Current}}" hx-target="closest .cs-row" hx-swap="outerHTML">Rename</button></li><li><button type="button" class="dropdown-item text-danger" aria-label="Delete session {{.Label}}" data-bs-toggle="modal" data-bs-target="#session-modal" hx-get="/chat/{{.Agent}}/{{.ID}}/delete?on={{.Current}}" hx-target="#session-modal-content">Delete</button></li></ul></div>{{end}}</div>{{end}}
+{{define "session_row"}}<div class="cs-row{{if .On}} on{{end}}" data-session="{{.ID}}"><a class="cs-i" href="/chat/{{.Agent}}/{{.ID}}"{{if .On}} aria-current="page"{{end}}><span class="cs-t"><span class="cs-l">{{.Label}}</span><small>{{.Date}}</small></span>{{with .Project}}<small class="cs-why">About project {{.}}</small>{{end}}{{if .Schedule}}<small class="cs-why">Made by a schedule, which owns it</small>{{end}}{{if .Look}}<small class="cs-why">Opened for alerts by the deputy-owner</small>{{end}}{{if .Why}}<small class="cs-why">{{.Why}}{{if .Deletes}}. {{.Deletes}}{{end}}</small>{{end}}</a>{{if not (or .Schedule .Look)}}<div class="dropdown"><button type="button" class="cs-m" id="session-menu-{{.ID}}" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-expanded="false" aria-label="Actions for session {{.Label}}"{{if .TakeFocus}} autofocus{{end}}>{{ic "more"}}</button><ul class="dropdown-menu"><li><button type="button" class="dropdown-item" data-rename aria-label="Rename session {{.Label}}" hx-get="/chat/{{.Agent}}/{{.ID}}/rename?on={{.Current}}" hx-target="closest .cs-row" hx-swap="outerHTML">Rename</button></li><li><button type="button" class="dropdown-item text-danger" aria-label="Delete session {{.Label}}" data-bs-toggle="modal" data-bs-target="#session-modal" hx-get="/chat/{{.Agent}}/{{.ID}}/delete?on={{.Current}}" hx-target="#session-modal-content">Delete</button></li></ul></div>{{end}}</div>{{end}}
 
 {{define "rename"}}<form class="cs-row cs-ren" data-session="{{.ID}}" hx-post="/chat/{{.Agent}}/{{.ID}}/rename" hx-target="#sessions" hx-swap="outerHTML"><input type="hidden" name="on" value="{{.Current}}"><input class="form-control form-control-sm" id="session-title" name="title" value="{{.Title}}" maxlength="80" placeholder="{{.Label}}" aria-label="Name of session {{.Label}}" autocomplete="off" autofocus><button class="btn btn-sm btn-primary">Save</button><button type="button" class="btn btn-sm btn-outline-secondary" data-cancel hx-get="/chat/{{.Agent}}/sessions?on={{.Current}}&focus={{.ID}}" hx-target="#sessions" hx-swap="outerHTML">Cancel</button></form>{{end}}
 
-{{define "delete_question"}}<div class="modal-header"><h1 class="modal-title fs-5" id="session-modal-title">Delete session “{{.Label}}”?</h1><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div><div class="modal-body small"><p class="mb-2">Deleted now, and not to be undone here: its messages, answers and pictures, its research questions and answers, the agent’s workspace of this session, and the logs, transcripts, given messages, evidence and tool calls of its runs.</p><p class="mb-2">Stays: the record of each run (agent, model, times, cost, status), and any card, memory note, check result or History line it made.</p><p class="mb-0">The workspace, the run folders and the pictures go to the trash at the next clean-up and are wiped after 14 days. Backups made before now hold the session until they drop out: {{.Daily}} daily and {{.Weekly}} weekly copies are kept, and the {{.Deploy}} newest made at a deploy.</p></div><div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><form method="post" action="/chat/{{.Agent}}/{{.ID}}/delete"><input type="hidden" name="on" value="{{.Current}}"><button class="btn btn-danger" id="delete-session">Delete session</button></form></div>{{end}}
+{{define "delete_question"}}<div class="modal-header"><h1 class="modal-title fs-5" id="session-modal-title">Delete session “{{.Label}}”?</h1><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div><div class="modal-body small"><p class="mb-2">Deleted now, and not to be undone here: its messages, answers and pictures, its research questions and answers, the agent’s workspace of this session, and the logs, transcripts, given messages, evidence and tool calls of its runs.</p><p class="mb-2">Stays: the record of each run (agent, model, times, cost, status), and any card, memory note, check result or History line it made.</p><p class="mb-0">The workspace, the run folders and the pictures go to the trash at the next clean-up and are wiped after 14 days, or sooner when the disk is nearly full, but never within the first 24 hours. Backups made before now hold the session until they drop out: {{.Daily}} daily and {{.Weekly}} weekly copies are kept, and the {{.Deploy}} newest made at a deploy.</p></div><div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><form method="post" action="/chat/{{.Agent}}/{{.ID}}/delete"><input type="hidden" name="on" value="{{.Current}}"><button class="btn btn-danger" id="delete-session">Delete session</button></form></div>{{end}}
 
 `

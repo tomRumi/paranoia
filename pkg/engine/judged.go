@@ -248,8 +248,11 @@ func (e *eng) sendBackUnseen(x Tx, c *card, g *graph.Graph, n *graph.Node, key s
 		return err
 	}
 	e.wakeQueue(x, c)
+	back := graph.Edge{From: n.ID, To: to, Kind: graph.Back}
+	c.sendingBack("unseen", back.RoundKey())
 	e.hist(x, 0, "gate", "publish.unseen", c, 0, n.Cfg.Name+": "+why+". Nothing was merged.")
-	if err := e.applyEdge(x, c, g, graph.Edge{From: n.ID, To: to, Kind: graph.Back}, why); err != nil {
+	c.back = ""
+	if err := e.applyEdge(x, c, g, back, why); err != nil {
 		return err
 	}
 	x.X(`UPDATE ao.effects SET status='failed', output=(coalesce(output,'{}')-'turn'-'head')||$2, ended_at=now() WHERE key=$1`, key, b)

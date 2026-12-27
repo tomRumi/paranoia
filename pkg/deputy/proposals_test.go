@@ -6,8 +6,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"agent_orchestrator/pkg/chat"
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/deputy"
 )
 
@@ -186,5 +188,130 @@ func TestDoItFinishesWhenTheRequestIsCancelled(t *testing.T) {
 	f.pool.QueryRow(ctx, `SELECT body FROM ao.messages WHERE chat_id=$1 AND role='system'`, chatID).Scan(&line)
 	if st != "done" || !strings.Contains(line, "done anyway") {
 		t.Errorf("status %q, thread %q", st, line)
+	}
+}
+
+// What became of a confirmed call is said as it is: unknown is never "it did not happen", and neither is a server's refusal.
+func TestTheThreadSaysWhatBecameOfAConfirmedCall(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	chatID, run := f.heldChat(t, "oc")
+	owner := f.owner()
+	for _, c := range []struct {
+		name, want string
+		exec       func(context.Context, deputy.Proposal) (string, error)
+	}{
+		{"unknown", "The outcome is UNKNOWN", func(context.Context, deputy.Proposal) (string, error) {
+			return "", contract.Unknown("the connection to site was lost")
+		}},
+		{"answered", "It was sent, and site answered with an error: no", func(context.Context, deputy.Proposal) (string, error) {
+			return "", contract.Answered("site answered with an error: no")
+		}},
+		{"not made", "It did not happen: no such server", func(context.Context, deputy.Proposal) (string, error) { return "", errors.New("no such server") }},
+		{"panic", "The outcome is UNKNOWN", func(context.Context, deputy.Proposal) (string, error) { panic("boom") }},
+		{"over the limit", "did not end within 200ms (the tool call time limit", func(c context.Context, _ deputy.Proposal) (string, error) {
+			<-c.Done()
+			return "", c.Err()
+		}},
+	} {
+		ps := &deputy.Proposals{DB: f.pool, Exec: c.exec, Limit: 200 * time.Millisecond}
+		id, err := ps.Propose(ctx, run, deputy.SourceDeputy, "act", "", json.RawMessage(`{"action":"x"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ps.Start(ctx, id, chatID, owner); err != nil {
+			t.Fatal(err)
+		}
+		ps.Wait()
+		var st, line string
+		f.pool.QueryRow(ctx, `SELECT status FROM ao.proposals WHERE id=$1`, id).Scan(&st)
+		f.pool.QueryRow(ctx, `SELECT body FROM ao.messages WHERE chat_id=$1 AND role='system' ORDER BY id DESC LIMIT 1`, chatID).Scan(&line)
+		if st != "failed" || !strings.Contains(line, c.want) || c.name != "not made" && strings.Contains(line, "did not happen") {
+			t.Errorf("%s: %s %q", c.name, st, line)
+		}
+	}
+}
+
+// Start returns at once, and the call is listed as being done until it ends; a database that refuses the record is asked again.
+func TestAStartedCallIsRunningUntilItsOutcomeIsRecorded(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	chatID, run := f.heldChat(t, "st")
+	owner := f.owner()
+	release := make(chan struct{})
+	ps := &deputy.Proposals{DB: f.pool, Exec: func(context.Context, deputy.Proposal) (string, error) { <-release; return "made", nil }}
+	for _, q := range []string{
+		`CREATE SEQUENCE ao.refuse_once`,
+		`CREATE FUNCTION ao.refuse_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status='done' AND nextval('ao.refuse_once')=1 THEN RAISE EXCEPTION 'the database says no'; END IF; RETURN NEW; END $$`,
+		`CREATE TRIGGER refuse_once BEFORE UPDATE ON ao.proposals FOR EACH ROW EXECUTE FUNCTION ao.refuse_once()`,
+	} {
+		if _, err := f.pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, _ := ps.Propose(ctx, run, deputy.SourceDeputy, "act", "", json.RawMessage(`{"action":"x"}`))
+	if err := ps.Start(ctx, id, chatID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ps.Running(ctx, chatID); err != nil || len(r) != 1 || r[0].At.IsZero() {
+		t.Fatalf("running %v %v", r, err)
+	}
+	if err := ps.Start(ctx, id, chatID, owner); err == nil {
+		t.Fatal("a second Do it")
+	}
+	close(release)
+	ps.Wait()
+	var st, lines string
+	f.pool.QueryRow(ctx, `SELECT status FROM ao.proposals WHERE id=$1`, id).Scan(&st)
+	f.pool.QueryRow(ctx, `SELECT string_agg(body, '|') FROM ao.messages WHERE chat_id=$1 AND role='system'`, chatID).Scan(&lines)
+	if st != "done" || strings.Count(lines, "Done. Result: made") != 1 {
+		t.Errorf("%s %q", st, lines)
+	}
+}
+
+// heldChat is a session of the deputy-owner with one run whose writes are held.
+func (f *fixture) heldChat(t *testing.T, key string) (chatID, run int64) {
+	t.Helper()
+	ctx := context.Background()
+	if err := f.pool.QueryRow(ctx, `INSERT INTO ao.chats(agent_id, created_by) SELECT id, $1 FROM ao.agents WHERE name='deputy-owner' RETURNING id`, f.owner()).Scan(&chatID); err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := f.checks.R.Insert(ctx, chat.Turn{Kind: "chat", RunKey: "chat:" + key + ":1", Agent: "deputy-owner", Mode: "rw", Workspace: "chat-" + key, ChatID: chatID, Message: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pool.Exec(ctx, `UPDATE ao.runs SET open_egress=true WHERE id=$1`, run)
+	return chatID, run
+}
+
+// A result the database would refuse (a zero byte, as `find -print0` writes; bytes that are not UTF-8) is cleaned, so the call ends and its result is kept.
+func TestAResultTheDatabaseWouldRefuseIsStillRecorded(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	chatID, run := f.heldChat(t, "nul")
+	for _, c := range []struct {
+		err          error
+		status, want string
+	}{
+		{nil, "done", "a.txtb.txt�"},
+		{contract.Answered("site answered with an error: a.txt\x00b.txt\xff"), "failed", "a.txtb.txt�"},
+	} {
+		ps := &deputy.Proposals{DB: f.pool, Retry: time.Second, Exec: func(context.Context, deputy.Proposal) (string, error) {
+			if c.err != nil {
+				return "", c.err
+			}
+			return "a.txt\x00b.txt\xff", nil
+		}}
+		id, _ := ps.Propose(ctx, run, deputy.SourceDeputy, "act", "", json.RawMessage(`{"action":"x"}`))
+		if err := ps.Start(ctx, id, chatID, f.owner()); err != nil {
+			t.Fatal(err)
+		}
+		ps.Wait()
+		var st, result, line string
+		f.pool.QueryRow(ctx, `SELECT status, result FROM ao.proposals WHERE id=$1`, id).Scan(&st, &result)
+		f.pool.QueryRow(ctx, `SELECT body FROM ao.messages WHERE chat_id=$1 AND role='system' ORDER BY id DESC LIMIT 1`, chatID).Scan(&line)
+		if st != c.status || !strings.Contains(result, c.want) || !strings.Contains(line, c.want) {
+			t.Errorf("%s %q %q", st, result, line)
+		}
 	}
 }

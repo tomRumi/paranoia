@@ -382,3 +382,19 @@ func TestAWokenTurnWaitsForTheModelsLimit(t *testing.T) {
 		})
 	}
 }
+
+// While the factory is paused a block wakes nobody and nothing is filed in the owner's name; after the pause it wakes as usual.
+func TestAPauseHoldsTheWake(t *testing.T) {
+	w := newWoken(t)
+	w.exec(`INSERT INTO ao.settings(key, value) VALUES ('paused','true') ON CONFLICT (key) DO UPDATE SET value='true'`)
+	c := w.blocked("held")
+	w.tickTurns()
+	if w.turns != 0 || w.decisions(c) != 0 {
+		t.Fatalf("paused: turns %d, decisions %d", w.turns, w.decisions(c))
+	}
+	w.exec(`UPDATE ao.settings SET value='false' WHERE key='paused'`)
+	w.tickTurns()
+	if w.turns == 0 {
+		t.Error("no turn after the pause")
+	}
+}

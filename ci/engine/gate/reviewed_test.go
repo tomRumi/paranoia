@@ -9,6 +9,7 @@ import (
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/engine"
 	"agent_orchestrator/pkg/engine/fakes"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // PAR-174: a code project publishes only what was reviewed and tested. n8 is Implement, n16 Publish, n20 Live check.
@@ -38,6 +39,7 @@ func unseenHead(w *World, id int64) string {
 }
 
 func TestACommitPushedAfterTheTestIsNotMerged(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, ci := range map[string]string{"green checks": "success", "running checks": "pending", "red checks": "failure"} {
 		t.Run(name, func(t *testing.T) {
 			w, host, id := codeCard(t, Options{})
@@ -114,6 +116,7 @@ func TestTheOwnerPublishesWithoutAnotherRound(t *testing.T) {
 }
 
 func TestTheLiveCheckRunsOnlyWithASite(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, c := range map[string]struct {
 		evidence map[string]string
 		runs     bool
@@ -180,6 +183,7 @@ func (m mergeAnswer) Call(ctx context.Context, project, verb string, in any) ([]
 }
 
 func TestOnlyAnUnjudgedHeadIsNotedAtAMerge(t *testing.T) {
+	dbtest.Parallel(t)
 	for name, head := range map[string]string{"a merge commit": "", "merged by hand at another head": "by-hand"} {
 		t.Run(name, func(t *testing.T) {
 			w, _, id := codeCard(t, Options{})

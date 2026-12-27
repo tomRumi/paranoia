@@ -16,6 +16,7 @@ import (
 	"agent_orchestrator/pkg/connector"
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/gitsync"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // heldCI is the real connector on a host with no CI runner: while hold is set, the checks read as still running, so the first card stays at Publish long enough to be seen holding
@@ -44,6 +45,7 @@ func (h heldCI) Call(ctx context.Context, project, verb string, in any) ([]byte,
 // PAR-132 against a real Forgejo: two approved cards whose branches both lack the newest main are published one after the other. Run by ci/features/publish/queue-forgejo.sh,
 // which makes the throwaway Forgejo and the empty repository (no workflows, no branch protection).
 func TestTwoApprovedCardsArePublishedOnARealForgejo(t *testing.T) {
+	dbtest.Parallel(t)
 	url, repo, tok := os.Getenv("AO_TEST_QUEUE_FORGEJO_URL"), os.Getenv("AO_TEST_QUEUE_FORGEJO_REPO"), os.Getenv("AO_TEST_QUEUE_FORGEJO_TOKEN")
 	if url == "" || repo == "" || tok == "" {
 		t.Skip("no scratch Forgejo (ci/features/publish/queue-forgejo.sh)")

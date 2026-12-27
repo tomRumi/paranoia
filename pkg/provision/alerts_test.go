@@ -55,12 +55,12 @@ func TestArchiveClosesTheProjectsAlerts(t *testing.T) {
 func TestDeleteClosesTheProjectsAlerts(t *testing.T) {
 	ctx, pool, by, demo := alertRig(t)
 	p := &purger{failAt: "memory"}
-	if _, err := provision.Delete(ctx, pool, p, "demo", "demo", by); err == nil {
+	if _, err := provision.Delete(ctx, pool, p, nil, "demo", "demo", by); err == nil {
 		t.Fatal("the failing purge step did not stop the delete")
 	}
 	closedRight(t, ctx, pool, demo)
 	p.failAt = ""
-	if _, err := provision.Delete(ctx, pool, p, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(ctx, pool, p, nil, "demo", "demo", by); err != nil {
 		t.Fatal(err)
 	}
 	closedRight(t, ctx, pool, demo)
@@ -72,7 +72,7 @@ func TestDeleteOfAnArchivedProjectClosesItsAlerts(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE ao.projects SET archived_at=now() WHERE id=$1`, demo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provision.Delete(ctx, pool, &purger{}, "demo", "demo", by); err != nil {
+	if _, err := provision.Delete(ctx, pool, &purger{}, nil, "demo", "demo", by); err != nil {
 		t.Fatal(err)
 	}
 	closedRight(t, ctx, pool, demo)

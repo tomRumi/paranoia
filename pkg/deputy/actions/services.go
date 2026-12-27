@@ -157,15 +157,49 @@ type ImageBuild struct {
 	Status, Reason, Ref string
 }
 
-// ImagesAPI is what the project's Image page does: start a build of the saved recipe (an ok build pins itself) and list the builds. A project is named by its slug; the system project has no image page.
+// ImageRecipe is a project's image recipe as the Image page holds it: a stack and the project's own part on it, or (no stack) a whole Containerfile as that part. Base is the version it
+// was read at, 0 while none is saved.
+type ImageRecipe struct {
+	Base       int
+	Stack      string
+	OwnPart    string
+	BuildHosts []string
+	BaseImages []string
+	Note       string
+}
+
+// ImageState is the Image page as it stands: the recipe (the default stack with nothing of its own while none is saved), the newest build (nil: none), the end of its log, the hosts
+// the proxy refused it, and the stacks this release ships.
+type ImageState struct {
+	Recipe       ImageRecipe
+	Build        *ImageBuild
+	LogEnd       string
+	RefusedHosts []string
+	Stacks       []string
+}
+
+// ImageSaved is what a save and build came to: the recipe version, and the build it started. Problem says why no build runs although the recipe is saved.
+type ImageSaved struct {
+	Version int
+	Build   int64
+	Status  string
+	Problem string
+}
+
+// ImagesAPI is what the project's Image page does: read the recipe and the newest build, save the recipe and build it, start a build of the saved one (an ok build pins itself) and
+// list the builds. A project is named by its slug; the system project has no image page.
 type ImagesAPI interface {
+	Recipe(ctx context.Context, project string) (ImageState, error)
+	SaveAndBuild(ctx context.Context, by int64, project string, rc ImageRecipe) (ImageSaved, error)
 	Rebuild(ctx context.Context, by int64, project string) (int64, error)
 	Builds(ctx context.Context, project string) ([]ImageBuild, error)
 }
 
-// DeployAPI is Settings, Update Paranoia (pkg/ops Deploy): ask the box to deploy the protected main, and read the last outcome in words. The box backs up, checks health and restores by itself.
+// DeployAPI is Settings, Update Paranoia (pkg/ops Deploy): ask the box to deploy the protected main, or the newer release of the GitHub repository (Source) the install came from, and
+// read the last outcome in words. The box backs up, checks health and restores by itself.
 type DeployAPI interface {
-	Request(ctx context.Context, by int64, who string) error
+	Request(ctx context.Context, by int64, who, release, commit string) error
+	Source() string
 	StatusWords(ctx context.Context) (string, error)
 	// RequestMemory is the Memory page's Connect harness-memory: the box installs the memory service from the running release and deploys it again with memory on.
 	RequestMemory(ctx context.Context, by int64, who string) error

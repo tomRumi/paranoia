@@ -35,6 +35,14 @@ sudo -u $HMS_U env HMS_HOME=$HMS_DIR $ROOTBIN/hms init </dev/null   # repeatable
 [ $fresh = no ] || [ -z "${HMS_WIKI:-}" ] || sudo -u $HMS_U env HMS_HOME=$HMS_DIR $ROOTBIN/hms rescan </dev/null
 render "$R/ops/units/ao-hms.service" > /etc/systemd/system/$U_HMS.service.new
 if cmp -s /etc/systemd/system/$U_HMS.service.new /etc/systemd/system/$U_HMS.service; then rm -f /etc/systemd/system/$U_HMS.service.new; else chmod 0644 /etc/systemd/system/$U_HMS.service.new; mv /etc/systemd/system/$U_HMS.service.new /etc/systemd/system/$U_HMS.service; hms_changed=yes; fi
+# the curation socket (PAR-232): `hms curate` for the broker, run as hms's user by systemd, one process a request
+install -o root -g root -m 0755 "$R/ops/memory/ao-hms-curate" $ROOTBIN/ao-hms-curate.new && mv -f $ROOTBIN/ao-hms-curate.new $ROOTBIN/ao-hms-curate
+curate_changed=no
+for u in socket @.service; do
+  f=/etc/systemd/system/$U_HMS-curate$([ $u = socket ] && echo .socket || echo @.service); t=ao-hms-curate$([ $u = socket ] && echo .socket || echo @.service)
+  render "$R/ops/units/$t" > "$f.new"
+  if cmp -s "$f.new" "$f"; then rm -f "$f.new"; else chmod 0644 "$f.new"; mv "$f.new" "$f"; curate_changed=yes; fi
+done
 # memory-rag's token writer, if an older revision installed it
 if [ -z "$N" ] && [ -f /etc/systemd/system/ao-memory-token.socket ]; then
   systemctl disable --now ao-memory-token.socket >/dev/null 2>&1 || true
@@ -49,4 +57,6 @@ fi
 # restarted only when its binary or unit changed or it is not running: a second install changes nothing
 systemctl daemon-reload; systemctl enable $U_HMS.service >/dev/null 2>&1
 if [ "${hms_changed:-}" = yes ] || [ "$bin_changed" = yes ] || ! systemctl is-active --quiet $U_HMS.service; then systemctl restart $U_HMS.service; echo "RESULT hms_restarted=yes"; else echo "RESULT hms_restarted=no"; fi
+systemctl enable $U_HMS-curate.socket >/dev/null 2>&1
+if [ $curate_changed = yes ] || ! systemctl is-active --quiet $U_HMS-curate.socket; then systemctl restart $U_HMS-curate.socket; fi
 echo "memory install: ok (hms on $URL, token directory $TOKDIR)"

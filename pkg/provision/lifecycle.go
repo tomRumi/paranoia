@@ -29,12 +29,12 @@ type Purger interface {
 
 // Purged is what a delete removed outside the database, per step, in words ("" when there was nothing).
 type Purged struct {
-	Repo, Memory, Vault string
+	Repo, Memory, Vault, Git string
 }
 
-// busySQL counts what of project $1 is under way: a run starting or running, or a card the engine has claimed (a transition in flight may start a run). Archive and delete
+// busySQL counts what of project $1 is under way: a run starting or running (a memory curation run of it too, though it runs in the system project), or a card the engine has claimed (a transition in flight may start a run). Archive and delete
 // wait for both.
-const busySQL = `SELECT (SELECT count(*) FROM ao.runs WHERE project_id=$1 AND status IN ('starting','running')),
+const busySQL = `SELECT (SELECT count(*) FROM ao.runs WHERE status IN ('starting','running') AND (project_id=$1 OR chat_id IN (SELECT id FROM ao.chats WHERE curates_project=$1))),
 	(SELECT count(*) FROM ao.cards WHERE project_id=$1 AND coalesce(claimed_until,'-infinity') > now()),
 	(SELECT count(*) FROM ao.runs rr JOIN ao.runs c ON rr.run_key LIKE 'research:' || c.id || ':%' JOIN ao.chats ch ON ch.id=c.chat_id WHERE ch.project_id=$1 AND rr.status IN ('starting','running')),
 	(SELECT count(*) FROM ao.card_research q JOIN ao.cards k ON k.id=q.card_id WHERE k.project_id=$1 AND q.state IN ('asked','running'))
@@ -162,9 +162,9 @@ func deleteRows(ctx context.Context, tx pgx.Tx, pid int64) error {
 	return nil
 }
 
-// forgetSessions forgets and deletes the project's sessions.
+// forgetSessions forgets and deletes the project's sessions, those that curated its memory too: the fence on their text goes with their row.
 func forgetSessions(ctx context.Context, tx pgx.Tx, pid int64) error {
-	rows, err := tx.Query(ctx, `SELECT id FROM ao.chats WHERE project_id=$1 ORDER BY id FOR UPDATE`, pid)
+	rows, err := tx.Query(ctx, `SELECT id FROM ao.chats WHERE project_id=$1 OR curates_project=$1 ORDER BY id FOR UPDATE`, pid)
 	if err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func forgetSessions(ctx context.Context, tx pgx.Tx, pid int64) error {
 		}
 	}
 	// now, while what the forgotten runs point at is still there: unsetting their chat_id later in the cascade rechecks every key of a row this transaction changed
-	_, err = tx.Exec(ctx, `DELETE FROM ao.chats WHERE project_id=$1`, pid)
+	_, err = tx.Exec(ctx, `DELETE FROM ao.chats WHERE project_id=$1 OR curates_project=$1`, pid)
 	return err
 }
 
@@ -196,11 +196,11 @@ func closeAlerts(ctx context.Context, tx pgx.Tx, pid int64, slug, what string, b
 }
 
 // Delete removes the project for good, once confirm is its slug and nothing of it is under way. It archives the project (so nothing starts), then asks the broker for each
-// purge step (PurgeSteps) that is not recorded as done, recording each result in project_provision (the page shows it); then, in one transaction, it deletes every row the
+// purge step (PurgeSteps) that is not recorded as done and moves the git copies on this server aside (retireGit), recording each result in project_provision (the page shows it); then, in one transaction, it deletes every row the
 // project owns (migration 0722: cards, runs, the workflow copy, the environment and its versions, ...) and the secret_refs rows of its vault paths. The history journal keeps
 // its rows plus one "project.deleted" line that lists what went. A step that fails stops the delete with its words; the same call finishes it later. It runs to its end even
 // when the caller goes away (a closed browser tab): a delete cut between its steps is the case the records exist for, not one to make likely.
-func Delete(ctx context.Context, db *pgxpool.Pool, purge Purger, slug, confirm string, by int64) (Purged, error) {
+func Delete(ctx context.Context, db *pgxpool.Pool, purge Purger, git GitCopies, slug, confirm string, by int64) (Purged, error) {
 	ctx = context.WithoutCancel(ctx)
 	var out Purged
 	if confirm != slug {
@@ -213,30 +213,15 @@ func Delete(ctx context.Context, db *pgxpool.Pool, purge Purger, slug, confirm s
 	if err != nil {
 		return out, err
 	}
-	said := map[string]string{}
-	for _, step := range PurgeSteps {
-		var done bool
-		var detail string
-		db.QueryRow(ctx, `SELECT status='ok', detail FROM ao.project_provision WHERE project_id=$1 AND step=$2`, id, "purge_"+step).Scan(&done, &detail)
-		if done {
-			said[step] = detail
-			continue
-		}
-		words, err := purge.PurgeStep(ctx, slug, step)
-		status, rec := "ok", words
-		if err != nil {
-			status, rec = "failed", err.Error()
-		}
-		if _, werr := db.Exec(ctx, `INSERT INTO ao.project_provision(project_id, step, status, detail, at) VALUES ($1,$2,$3,$4,now())
-			ON CONFLICT (project_id, step) DO UPDATE SET status=EXCLUDED.status, detail=EXCLUDED.detail, at=now()`, id, "purge_"+step, status, rec); werr != nil && err == nil {
-			return out, fmt.Errorf("the delete of %s did its %s step but could not record it (%v); delete it again to finish", slug, step, werr)
-		}
-		if err != nil {
-			return out, fmt.Errorf("the delete of %s stopped at its %s step (%v); what came before is removed, and the project stays archived. Delete it again to finish", slug, step, err)
-		}
-		said[step] = words
+	said, err := purgeSteps(ctx, db, purge, id, slug)
+	if err != nil {
+		return out, err
 	}
-	out = Purged{Repo: said["repo"], Memory: said["memory"], Vault: said["vault"]}
+	gitSaid, err := retireGit(ctx, db, id, slug, git)
+	if err != nil {
+		return out, fmt.Errorf("the delete of %s stopped at its git copy (%v); what came before is removed, and the project stays archived. Delete it again to finish", slug, err)
+	}
+	out = Purged{Repo: said["repo"], Memory: said["memory"], Vault: said["vault"], Git: gitSaid}
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return out, err
@@ -250,6 +235,9 @@ func Delete(ctx context.Context, db *pgxpool.Pool, purge Purger, slug, confirm s
 		return out, store.ErrInput("The project " + slug + " is not archived any more; nothing more was deleted.")
 	}
 	if err := notBusy(ctx, tx, p, slug, "delete it"); err != nil {
+		return out, err
+	}
+	if err := notBuilding(ctx, tx, p.id, slug); err != nil {
 		return out, err
 	}
 	if _, err := tx.Exec(ctx, `SELECT set_config('ao.purge_project', $1, true)`, fmt.Sprint(p.id)); err != nil {
@@ -274,11 +262,86 @@ func Delete(ctx context.Context, db *pgxpool.Pool, purge Purger, slug, confirm s
 		return out, err
 	}
 	summary := "project " + slug + " deleted: its cards, runs, workflow copy, environment and secret declarations; repository: " + orNone(out.Repo) +
-		"; memory: " + orNone(out.Memory) + "; vault: " + orNone(out.Vault)
+		"; memory: " + orNone(out.Memory) + "; vault: " + orNone(out.Vault) + "; git copy on this server: " + out.Git
 	if _, err := tx.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, project_id, summary) VALUES ($1,'config','project.deleted',$2,$3)`, by, p.id, summary); err != nil {
 		return out, err
 	}
 	return out, tx.Commit(ctx)
+}
+
+// purgeSteps runs the broker's steps of the delete, each recorded; one recorded ok is not run again. It answers what each step said.
+func purgeSteps(ctx context.Context, db *pgxpool.Pool, purge Purger, id int64, slug string) (map[string]string, error) {
+	said := map[string]string{}
+	for _, step := range PurgeSteps {
+		var done bool
+		var detail string
+		db.QueryRow(ctx, `SELECT status='ok', detail FROM ao.project_provision WHERE project_id=$1 AND step=$2`, id, "purge_"+step).Scan(&done, &detail)
+		if done {
+			said[step] = detail
+			continue
+		}
+		words, err := purge.PurgeStep(ctx, slug, step)
+		status, rec := "ok", words
+		if err != nil {
+			status, rec = "failed", err.Error()
+		}
+		if _, werr := db.Exec(ctx, `INSERT INTO ao.project_provision(project_id, step, status, detail, at) VALUES ($1,$2,$3,$4,now())
+			ON CONFLICT (project_id, step) DO UPDATE SET status=EXCLUDED.status, detail=EXCLUDED.detail, at=now()`, id, "purge_"+step, status, rec); werr != nil && err == nil {
+			return nil, fmt.Errorf("the delete of %s did its %s step but could not record it (%v); delete it again to finish", slug, step, werr)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the delete of %s stopped at its %s step (%v); what came before is removed, and the project stays archived. Delete it again to finish", slug, step, err)
+		}
+		said[step] = words
+	}
+	return said, nil
+}
+
+// notBuilding refuses while an image of the project is being built: the build would load an image nothing names any more.
+func notBuilding(ctx context.Context, tx pgx.Tx, project int64, slug string) error {
+	var building bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.project_image_builds WHERE project_id=$1 AND status='running')`, project).Scan(&building); err != nil {
+		return err
+	}
+	if building {
+		return store.ErrInput("An image of " + slug + " is being built. Delete it again when the build has ended.")
+	}
+	return nil
+}
+
+// GitCopies moves a project's git copies on this server out of the way (gitsync.Store).
+type GitCopies interface {
+	Retire(ctx context.Context, project string) (moved bool, err error)
+}
+
+// retireGit is the delete's step for the git copy. It runs on every delete, a step recorded ok too: the delete's last part can still refuse, and a fetch of the view copy that was under
+// way can have made the copy again.
+func retireGit(ctx context.Context, db *pgxpool.Pool, project int64, slug string, git GitCopies) (string, error) {
+	var before string
+	err := db.QueryRow(ctx, `SELECT coalesce(detail,'') FROM ao.project_provision WHERE project_id=$1 AND step='purge_git' AND status='ok'`, project).Scan(&before)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	status, detail, moved := "ok", "no git store on this install", false
+	var failed error
+	if git != nil {
+		moved, failed = git.Retire(ctx, slug)
+		switch {
+		case failed != nil:
+			status, detail = "failed", failed.Error()
+		case moved:
+			detail = "moved aside, removed at the next clean-up"
+		case before != "":
+			detail = before
+		default:
+			detail = "none on this server"
+		}
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO ao.project_provision(project_id, step, status, detail) VALUES ($1,'purge_git',$2,$3)
+		ON CONFLICT (project_id, step) DO UPDATE SET status=EXCLUDED.status, detail=EXCLUDED.detail, at=now()`, project, status, detail); err != nil {
+		return "", err
+	}
+	return detail, failed
 }
 
 // archiveForDelete archives the project (when it is not already) with the delete's own checks, before anything is removed: nothing of it under way, and no secret of it used
@@ -294,6 +357,9 @@ func archiveForDelete(ctx context.Context, db *pgxpool.Pool, slug string, by int
 		return 0, err
 	}
 	if err := notBusy(ctx, tx, p, slug, "delete it"); err != nil {
+		return 0, err
+	}
+	if err := notBuilding(ctx, tx, p.id, slug); err != nil {
 		return 0, err
 	}
 	if err := ownServersGo(ctx, tx, p.id, slug, by); err != nil {

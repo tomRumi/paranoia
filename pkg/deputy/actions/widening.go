@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"agent_orchestrator/pkg/contract"
@@ -71,7 +72,12 @@ func readSaveMoves(_ context.Context, in struct {
 	Role   string
 	Ticked []string
 }) (proposedSave, error) {
-	return proposedSave{in.Slug, in.Base, func(cur dwf.Workflow) (*graph.Graph, error) { return withMoves(cur.G, in.Role, in.Ticked) }}, nil
+	return proposedSave{in.Slug, in.Base, func(cur dwf.Workflow) (*graph.Graph, error) {
+		if cur.G == nil || strings.TrimSpace(in.Role) == "" {
+			return nil, nil // the save refuses it in its own words
+		}
+		return graph.WithMoves(cur.G, strings.TrimSpace(in.Role), in.Ticked)
+	}}, nil
 }
 
 func (s Services) readRestore(ctx context.Context, in struct {
@@ -97,26 +103,33 @@ func (s Services) readUpdate(ctx context.Context, in struct {
 	}}, err
 }
 
-// widening adds Widens to a workflow save. read gets the input the action has already decoded strictly.
+// widening adds Widens and Changes to a workflow save. read gets the input the action has already decoded strictly.
 func widening[T any](a Action, s Services, read func(ctx context.Context, in T) (proposedSave, error)) Action {
-	a.Widens = func(ctx context.Context, raw json.RawMessage) (string, error) {
+	// compare is the workflow the save is made over and the graph it would write; next nil: the save refuses it in its own words. A save that is made over another version than the
+	// one in force is refused with 409.
+	compare := func(ctx context.Context, raw json.RawMessage) (slug string, cur dwf.Workflow, next *graph.Graph, err error) {
 		var in T
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return "", err
+		if err = json.Unmarshal(raw, &in); err != nil {
+			return
 		}
 		p, err := read(ctx, in)
 		if err != nil {
-			return "", err
+			return
 		}
-		cur, err := s.Workflows.Workflow(ctx, p.slug)
-		if err != nil {
-			return "", err
+		slug = p.slug
+		if cur, err = s.Workflows.Workflow(ctx, p.slug); err != nil {
+			return
 		}
 		// The comparison holds only for the version the save is made over: were that another, a change in between could make the save a widening nobody compared.
 		if p.base != cur.VersionID {
-			return "", contract.Refuse(409, "not saved: workflow %s is at base %d, not %d. Read it again (workflows_get) and save over that.", p.slug, cur.VersionID, p.base)
+			err = contract.Refuse(409, "not saved: workflow %s is at base %d, not %d. Read it again (workflows_get) and save over that.", p.slug, cur.VersionID, p.base)
+			return
 		}
-		next, err := p.next(cur)
+		next, err = p.next(cur)
+		return
+	}
+	a.Widens = func(ctx context.Context, raw json.RawMessage) (string, error) {
+		slug, cur, next, err := compare(ctx, raw)
 		if err != nil || next == nil {
 			return "", err
 		}
@@ -124,36 +137,33 @@ func widening[T any](a Action, s Services, read func(ctx context.Context, in T) 
 		if len(w) == 0 {
 			return "", nil
 		}
-		return "In workflow " + p.slug + " this would mean: " + strings.Join(w, "; ") + ".", nil
+		return "In workflow " + slug + " this would mean: " + strings.Join(w, "; ") + ".", nil
+	}
+	a.Changes = func(ctx context.Context, raw json.RawMessage) ([]string, error) {
+		slug, cur, next, err := compare(ctx, raw)
+		var stale contract.Refusal
+		switch {
+		case errors.As(err, &stale) && stale.Code == 409:
+			return []string{"The workflow was saved again since this was proposed: Do it will be refused (" + stale.Text + ")"}, nil
+		case err != nil:
+			return nil, err
+		case next == nil || cur.G == nil:
+			return []string{"Do it will be refused: this save names no graph that can be written over workflow " + slug + "."}, nil
+		}
+		d := graph.Diff(cur.G, next)
+		if len(d) == 0 {
+			return []string{"Workflow " + slug + " stays as it is: the graph is the same as the one in force."}, nil
+		}
+		return append([]string{"Workflow " + slug + " would change:"}, d...), nil
 	}
 	return a
 }
 
-// withMoves is the graph SaveMoves would write for the deputy-owner: its row replaced by the ticked "from>to" cells.
-func withMoves(g *graph.Graph, role string, ticked []string) (*graph.Graph, error) {
-	if g == nil || strings.TrimSpace(role) != deputyRole {
+// Changes is what the named workflow save on this input would change, in words, whatever the switches say: it is read for the owner, who confirms it. nil for every other action.
+func (g *Gateway) Changes(ctx context.Context, name string, in json.RawMessage) ([]string, error) {
+	a, ok := g.find(name)
+	if !ok || a.Changes == nil {
 		return nil, nil
 	}
-	b, err := g.MarshalIndent()
-	if err != nil {
-		return nil, err
-	}
-	next, err := graph.Parse(b)
-	if err != nil {
-		return nil, err
-	}
-	row := [][2]string{}
-	for _, t := range ticked {
-		from, to, ok := strings.Cut(t, ">")
-		_, a := next.StageByKey(from)
-		_, z := next.StageByKey(to)
-		if ok && a && z && from != to {
-			row = append(row, [2]string{from, to})
-		}
-	}
-	if next.Moves == nil {
-		next.Moves = map[string][][2]string{}
-	}
-	next.Moves[deputyRole] = row
-	return next, nil
+	return a.Changes(ctx, in)
 }

@@ -9,6 +9,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -34,7 +35,11 @@ func (a *Admin) screenCall(w http.ResponseWriter, r *http.Request) {
 		Text string `json:"text"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, screenBodyMax)).Decode(&in); err != nil {
-		http.Error(w, "the body must be one JSON object with the text", http.StatusBadRequest)
+		msg := "the body must be one JSON object with the text"
+		if over := new(http.MaxBytesError); errors.As(err, &over) {
+			msg = "the text is over the screen's size limit of 1 MiB"
+		}
+		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
 	if in.Text == "" {
@@ -63,7 +68,7 @@ func (a *Admin) screenText(ctx context.Context, text string) ScreenAnswer {
 	case backend != "clef":
 		return un(fmt.Sprintf("the scorer %q is not known", backend), threshold)
 	case provider == "":
-		return un("no provider is chosen for the scorer (Settings, Deputy-owner)", threshold)
+		return un("no scoring provider is chosen"+screenOwner, threshold)
 	}
 	sc, err := a.clefFor(ctx, provider)
 	if err != nil {
@@ -71,20 +76,22 @@ func (a *Admin) screenText(ctx context.Context, text string) ScreenAnswer {
 	}
 	res := screen.Evaluate(ctx, sc, text, threshold)
 	return ScreenAnswer{Outcome: res.Outcome, Score: res.Score.Value, Breakdown: res.Score.Breakdown, Provider: res.Score.Provider, Cost: res.Score.Cost,
-		LatencyMS: res.Score.Latency.Milliseconds(), Reason: res.Reason, Threshold: threshold}
+		LatencyMS: res.Score.Latency.Milliseconds(), Reason: res.Reason, Unscorable: res.Unscorable, Threshold: threshold}
 }
+
+const screenOwner = ": " + screen.OwnerActs + " choose a scoring provider with a key, or switch the screen off (Settings, Deputy-owner)"
 
 // clefFor is the clef scorer for the named provider: its base URL, its key from the vault (recorded as a use by the broker), and the model route's transport.
 func (a *Admin) clefFor(ctx context.Context, provider string) (screen.Clef, error) {
 	var auth, base string
 	var ref *int64
 	if err := a.B.Pool.QueryRow(ctx, `SELECT auth, base_url, secret_ref_id FROM ao.providers WHERE name=$1 AND removed_at IS NULL`, provider).Scan(&auth, &base, &ref); err != nil {
-		return screen.Clef{}, fmt.Errorf("there is no model provider %q", provider)
+		return screen.Clef{}, fmt.Errorf("there is no model provider %q"+screenOwner, provider)
 	}
 	u, err := url.Parse(base)
 	switch {
 	case auth != string(integrations.AuthBearer) || ref == nil:
-		return screen.Clef{}, fmt.Errorf("the provider %s has no bearer key the scorer can use", provider)
+		return screen.Clef{}, fmt.Errorf("the provider %s has no bearer key the scorer can use"+screenOwner, provider)
 	case err != nil || u.Host == "" || (u.Scheme != "https" && !(a.B.ModelPrivateOK && u.Scheme == "http")):
 		return screen.Clef{}, fmt.Errorf("the base URL of provider %s is not usable: the scorer needs an https address", provider)
 	}
@@ -95,10 +102,14 @@ func (a *Admin) clefFor(ctx context.Context, provider string) (screen.Clef, erro
 	return screen.Clef{Key: key, BaseURL: base, Client: &http.Client{Timeout: 60 * time.Second, Transport: modelTransport(a.B.UpstreamTLS, a.B.ModelPrivateOK)}}, nil
 }
 
-// Screen asks the broker to score a text (POST /screen). A broker that does not answer is an error here, which the caller must show as unscreened too.
+// Screen asks the broker to score a text (POST /screen). A 400 refuses the text itself: an unscreened, unscorable answer. A broker that does not answer is an error here, which the
+// caller must show as unscreened too.
 func (c AdminClient) Screen(ctx context.Context, text string) (ScreenAnswer, error) {
 	b, err := c.postFor(ctx, "/screen", map[string]string{"text": text}, 90*time.Second)
 	var ans ScreenAnswer
+	if refused := (*AdminError)(nil); errors.As(err, &refused) && refused.Status == http.StatusBadRequest {
+		return ScreenAnswer{Outcome: screen.Unscreened, Unscorable: true, Reason: refused.Body}, nil
+	}
 	if err != nil {
 		return ans, err
 	}

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# The memory service's own curation for the broker (PAR-232): `hms curate -pending` and `-submit` work beside a running server but are no MCP tools, and only the service's user may
+# touch its home. ao-hms-curate.socket (the broker's user alone may connect) starts this once per connection as that user; standard input and output are the connection.
+#   request:  "pending <namespace> <max notes>\n"  or  "submit <namespace> <bytes>\n" and then that many bytes of the answer
+#   reply:    "<exit code> <bytes of stdout>\n", stdout, stderr
+# $1: the hms program. Nothing from the request reaches a command line but a checked namespace and number.
+set -euo pipefail
+export LC_ALL=C
+HMS=$1
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+refuse() { printf '2 0\n%s\n' "ao-hms-curate: $1"; exit 0; }
+IFS=' ' read -r -t 30 verb ns n rest || refuse "no request"
+[ -z "${rest:-}" ] && [[ ${ns:-} =~ ^ao-p-[a-z0-9-]+$ ]] && [ ${#ns} -le 40 ] && [[ ${n:-} =~ ^[1-9][0-9]{0,6}$ ]] || refuse "the request cannot be read"
+rc=0
+case "$verb" in
+  pending)
+    [ "$n" -le 40 ] || refuse "at most 40 notes"
+    timeout 14m "$HMS" curate -pending -p "$ns" -max "$n" </dev/null >"$d/out" 2>"$d/err" || rc=$? ;;
+  submit)
+    [ "$n" -le 1048576 ] || refuse "the answer is over 1 MiB"
+    timeout 60 head -c "$n" >"$d/in" || refuse "the answer did not arrive"
+    [ "$(stat -c %s "$d/in")" = "$n" ] || refuse "the answer is shorter than announced"
+    timeout 14m "$HMS" curate -submit "$d/in" -p "$ns" </dev/null >"$d/out" 2>"$d/err" || rc=$? ;;
+  *) refuse "unknown request" ;;
+esac
+printf '%s %s\n' "$rc" "$(stat -c %s "$d/out")"
+cat "$d/out"
+head -c 4000 "$d/err"

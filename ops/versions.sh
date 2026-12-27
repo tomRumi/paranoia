@@ -8,7 +8,6 @@ CUR=$LIVE/current VERS=$LIVE/versions MARK=$LIVE/mark
 LOCK_MIGRATE=727001   # pkg/db: the advisory lock `ao migrate` holds
 NOT_BACK= MARK_VOID=
 
-on_layout() { grep -qs "^ExecStart=$CUR/" "$UNITDIR/$U_APP.service"; }
 cur_name() { local t; t=$(readlink "$CUR" 2>/dev/null || true); echo "${t##*/}"; }
 boot_id() { cat /proc/sys/kernel/random/boot_id 2>/dev/null || true; }
 pid_start() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }
@@ -96,6 +95,8 @@ ver_lay_out() {
   ver_harness_rows "$V" || return 1
   install -m 0755 "$R/bin/ao-broker" "$V/broker/bin/ao-broker" || return 1
   bash "$R/ops/install-connectors.sh" $TESTMODS "$2" "$V/broker/connectors" $BRK_U || return 1
+  # the owner's own connectors, recorded: the nightly backup names one that has gone missing (ops/backup-parts.sh)
+  if [ -n "$2" ]; then ( . "$R/ops/backup-parts.sh" && own_connectors "$2" "$R" | record_connectors "$OWN_CONNECTORS" ) || return 1; fi
   prevc=$CUR/broker/connectors; [ -d "$prevc" ] || prevc=$BRK_HOME/connectors
   ver_connectors_keep "$prevc" || return 1
   cp "$1/app.env" "$1/broker.env" "$V/etc/" && chmod 0644 "$V"/etc/*.env || return 1
@@ -140,17 +141,24 @@ settle_unit() {
 ver_units() { local u; for u in $U_APP $U_BRK; do cp "$1/units/$u.service" "$UNITDIR/$u.service.new" || return 1; if put_new "$UNITDIR/$u.service" 0644; then echo "deploy: $UNITDIR/$u.service rendered anew"; fi; done; systemctl daemon-reload; }
 # link_paths: the paths the install had before whole versions lead into the current one
 link_paths() {
-  local b
-  for b in ao sockfwd skills.sh gitsync.sh config-commit.sh; do [ ! -e "$CUR/app/bin/$b" ] || link_to "$CUR/app/bin/$b" "$APP_HOME/bin/$b" || return 1; done
+  local b app=0
+  # (the five below the app's home are written as its account; one that fails there does not keep root's own links from following)
+  for b in ao sockfwd skills.sh gitsync.sh config-commit.sh; do
+    [ ! -e "$CUR/app/bin/$b" ] || as_app sh -c 'rm -rf "$2.new"; ln -sT "$1" "$2.new" && mv -fT "$2.new" "$2"' sh "$CUR/app/bin/$b" "$APP_HOME/bin/$b" || app=1
+  done
   link_to "$CUR/broker/bin/ao-broker" "$BRK_HOME/bin/ao-broker" && link_to "$CUR/etc/app.env" "$ETC/app.env" && link_to "$CUR/etc/broker.env" "$ETC/broker.env" || return 1
   if [ -f "$CUR/hms" ]; then install -d -m 0755 "$ROOTBIN" && link_to "$CUR/hms" "$ROOTBIN/hms"
   elif [ -L "$ROOTBIN/hms" ] && [ ! -e "$ROOTBIN/hms" ]; then rm -f "$ROOTBIN/hms"; fi
+  [ $app = 0 ] || { echo "deploy: the links in $APP_HOME/bin could not be written as $APP_U: a link, or a folder of another owner, is in the way"; return 1; }
 }
 ver_switch() { # <version name>
   local old; old=$(cur_name)
   sync; link_to "versions/$1" "$CUR" && sync || return 1
   [ -z "$old" ] || [ "$old" = "$1" ] || echo "$old" > "$LIVE/previous"
 }
+# what a restart of the broker must not cut: live runs, and calls the owner confirmed with Do it that are still being done (they are no run); a row a dead app left behind stops
+# counting after a day. ops/autodeploy.sh, which sources nothing, holds the same text.
+LIVE_SQL="select (select count(*) from ao.runs where status in ('starting','running')) + (select count(*) from ao.proposals where status='running' and decided_at > now() - interval '1 day')"
 # ver_clean: the current and the previous version stay; older ones go only when no run is live (a warm container or a broker left running may hold one)
 ver_clean() {
   local d keep prev live
@@ -180,10 +188,11 @@ healthy() {
   UNHEALTHY=$1
   echo "deploy: NOT healthy after 60 s. Expected revision $1; the last /healthz answer: ${body:-none (no answer on 127.0.0.1:$APP_PORT)}"; return 1
 }
-# record_deployed <rev>: what runs, as root's own record (/var/lib/paranoia/deployed, one line per $APP_HOME), never the app's copy, which the app user can rewrite;
-# the app's $APP_HOME/REVISION is written by the app user (root writes nothing into a directory the app owns)
-record_deployed() { install -d -m 0755 $STATE; printf '%s\n' "$1" > $STATE/deployed.$APP_U.new && mv -f $STATE/deployed.$APP_U.new $STATE/deployed.$APP_U
-  printf '%s\n' "$1" | runuser -u $APP_U -- sh -c 'cat > "$1/REVISION.new" && mv -f "$1/REVISION.new" "$1/REVISION"' sh "$APP_HOME"; }
+# record_deployed <rev>: what runs, as root's own record (/var/lib/paranoia/deployed.<app's user>), the only one an update reads. $APP_HOME/REVISION is a copy for releases from
+# before this rule, written by the app's account; that it cannot be written changes nothing.
+record_deployed() { install -d -m 0755 $STATE; printf '%s\n' "$1" > $STATE/deployed.$APP_U.new && mv -f $STATE/deployed.$APP_U.new $STATE/deployed.$APP_U || return 1
+  as_app sh -c 'rm -f "$1/REVISION.new" && printf "%s\n" "$2" > "$1/REVISION.new" && mv -fT "$1/REVISION.new" "$1/REVISION"' sh "$APP_HOME" "$1" \
+    || echo "deploy: the app's own copy of the record (REVISION in its home) could not be written; root's record is written"; }
 
 # ---------- the way back ----------
 # harness_restore: the rows that existed before say again what they said; a row added since stays, not current where an old one was
@@ -238,7 +247,7 @@ put_back() {
   [ $rc = 1 ] && [ "$(mk restored)" != true ] || harness_restore || { rc=1; not_back "the harness records"; }
   ver_units "$CUR" || not_back "the system units"
   link_paths || not_back "the links at the old paths"
-  if [ ! -f "$CUR/hms" ] && [ -e "$ROOTBIN/hms" ]; then rm -f "$ROOTBIN/hms"; systemctl disable --now $U_HMS.service >/dev/null 2>&1 || not_back "the memory service"; fi
+  if [ ! -f "$CUR/hms" ] && [ -e "$ROOTBIN/hms" ]; then rm -f "$ROOTBIN/hms"; systemctl disable --now $U_HMS.service >/dev/null 2>&1 || not_back "the memory service"; systemctl disable --now $U_HMS-curate.socket >/dev/null 2>&1 || true; fi
   return $rc
 }
 # mark_usable: the install still is what the mark describes. Else (an older release was deployed over it, say) it is set aside and nothing is restored.

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +126,11 @@ func TestBoxAStackedBuildFindsWhatTheHarnessesNeed(t *testing.T) {
 	c, err := imagebuild.CheckOf(ctx, pool, digest)
 	if s, _ := imagebuild.StackNamed(stack); err != nil || c == nil || len(c.Probed) != 6 || len(c.Missing) != 0 || stackSHA != s.SHA {
 		t.Fatalf("the build's check %+v (%v) and its stack %q (want all 6 found, %s)", c, err, stackSHA, s.SHA)
+	}
+	// with its row gone the image and its folder are leftovers, in the words podman really lists them; dry: other tests' images are named too and none is removed
+	pool.Exec(ctx, `DELETE FROM ao.project_image_builds WHERE id=$1`, id)
+	left, err := r.Orphans(ctx, 0, true)
+	if all := strings.Join(left, "\n"); err != nil || !strings.Contains(all, ref) || !strings.Contains(all, "build folder "+strconv.FormatInt(id, 10)) {
+		t.Fatalf("the leftovers: %v\n%s", err, all)
 	}
 }

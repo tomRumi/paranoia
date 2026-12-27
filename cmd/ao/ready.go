@@ -59,15 +59,27 @@ func skillsMissing(pool *pgxpool.Pool) func(context.Context, []string, []string)
 }
 
 func diskUsedPercent(path string) (int, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	used, total, err := diskUsage(path)
+	if err != nil {
 		return 0, err
 	}
-	if st.Blocks == 0 {
-		return 0, fmt.Errorf("%s reports no blocks", path)
-	}
-	return int(100 * (st.Blocks - st.Bavail) / st.Blocks), nil
+	return usedPercent(used, total), nil
 }
+
+// diskUsage is the used and the whole size in bytes of the disk that holds path.
+func diskUsage(path string) (used, total uint64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0, err
+	}
+	if st.Blocks == 0 {
+		return 0, 0, fmt.Errorf("%s reports no blocks", path)
+	}
+	return (st.Blocks - st.Bavail) * uint64(st.Bsize), st.Blocks * uint64(st.Bsize), nil
+}
+
+// usedPercent is rounded down, for the alert and the clean-up alike.
+func usedPercent(used, total uint64) int { return int(100 * used / total) }
 
 // vaultUnsealed asks OpenBao's own unauthenticated health endpoint (GET /v1/sys/health: 200 active, 429 standby, 503 sealed): the app holds no vault identity and needs none for this.
 func vaultUnsealed(ctx context.Context) error {

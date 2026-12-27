@@ -9,26 +9,28 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/cut"
 	"agent_orchestrator/pkg/hold"
 	"agent_orchestrator/pkg/memory"
 	"agent_orchestrator/pkg/screen"
+	"agent_orchestrator/pkg/store"
 )
 
 const (
 	agent    = "deputy-owner"
 	batchMax = 20 // the notes one deciding run is given
-	tries    = 2  // passes of the screen, and runs of the deputy-owner, before a note is dropped
+	tries    = 2  // scorings of a text that cannot be scored, and runs of the deputy-owner, before a note is dropped
 	shown    = 200
+	maxPause = time.Hour // the longest wait after decision runs that could not start
 )
 
 // Loop is what the decision of memory notes is done with.
@@ -40,14 +42,25 @@ type Loop struct {
 	Notes func(ctx context.Context, ns string) ([]memory.Note, error)
 	// Send writes a kept note to memory, as the run that wrote it (the broker's RunProposal).
 	Send func(ctx context.Context, id int64) (string, error)
+	Kept func(ctx context.Context, slug, answer string) error // told of a kept note the service took (verify)
 	// Fire runs one turn of a chat to its end (chat.Chats.Fire).
 	Fire func(ctx context.Context, chat, by int64, key, text string) error
 	// Unattended says whether the deputy-owner may start a run nobody asked for (deputy.Checks.Unattended).
 	Unattended func(ctx context.Context) (bool, error)
-	// Pause is the wait after a decision run that decided nothing.
+	// Pause is the wait after a decision run that decided nothing. It doubles for each further run in a row whose model never ran, at most maxPause.
 	Pause time.Duration
+	Now   func() time.Time // nil: the clock
 
-	after map[int64]time.Time // batch -> not before
+	after       map[int64]time.Time     // batch -> not before
+	failed      map[int64]time.Duration // batch -> the pause after its last run, when that one never ran
+	screenAsked map[int64]askedScreen   // the notes the screen could not be asked about (screen.go)
+}
+
+func (l *Loop) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
 }
 
 // Watch passes every interval until ctx ends.
@@ -122,75 +135,6 @@ func (l *Loop) ids(ctx context.Context, q string, args ...any) ([]int64, error) 
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
-// words are the decoded strings of a note's arguments, which is what is screened: not the JSON around them, whose escapes could hide what a text says.
-func words(v any, out *[]string) {
-	switch x := v.(type) {
-	case string:
-		*out = append(*out, x)
-	case []any:
-		for _, e := range x {
-			words(e, out)
-		}
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			*out = append(*out, k)
-			words(x[k], out)
-		}
-	}
-}
-
-func (l *Loop) screenNew(ctx context.Context) error {
-	ids, err := l.ids(ctx, `SELECT id FROM ao.proposals WHERE kind='note' AND status='queued' AND screen='' ORDER BY id`)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, id := range ids {
-		errs = append(errs, l.screenOne(ctx, id))
-	}
-	return errors.Join(errs...)
-}
-
-func (l *Loop) screenOne(ctx context.Context, id int64) error {
-	var raw []byte
-	if err := l.DB.QueryRow(ctx, `SELECT args FROM ao.proposals WHERE id=$1`, id).Scan(&raw); errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	var args map[string]any
-	if json.Unmarshal(raw, &args) != nil {
-		_, err := l.DB.Exec(ctx, `UPDATE ao.proposals SET status='dropped', screen='unscreened', result='its arguments are no JSON object' WHERE id=$1 AND status='queued'`, id)
-		return err
-	}
-	var text []string
-	words(args, &text)
-	a, err := l.Screen(ctx, strings.Join(text, "\n"))
-	if err != nil {
-		a = screen.Answer{Outcome: screen.Unscreened, Reason: err.Error()}
-	}
-	switch {
-	case a.Outcome == screen.Off:
-		_, err = l.DB.Exec(ctx, `UPDATE ao.proposals SET screen='off' WHERE id=$1 AND status='queued'`, id)
-	case a.Outcome == screen.Scored:
-		_, err = l.DB.Exec(ctx, `UPDATE ao.proposals SET screen='clean', screen_score=$2 WHERE id=$1 AND status='queued'`, id, a.Score)
-	case a.Outcome == screen.Flagged:
-		_, err = l.DB.Exec(ctx, `UPDATE ao.proposals SET status='dropped', screen='flagged', screen_score=$2, result=$3 WHERE id=$1 AND status='queued'`,
-			id, a.Score, fmt.Sprintf("clef marked it suspect (score %.2f)", a.Score))
-	default: // not scored: once more on the next pass, then it is dropped, never passed on
-		_, err = l.DB.Exec(ctx, `UPDATE ao.proposals SET screen_tries=screen_tries+1,
-				status=CASE WHEN screen_tries+1>=$2 THEN 'dropped' ELSE status END, screen=CASE WHEN screen_tries+1>=$2 THEN 'unscreened' ELSE screen END,
-				result=CASE WHEN screen_tries+1>=$2 THEN $3 ELSE result END WHERE id=$1 AND status='queued'`,
-			id, tries, "clef could not screen it ("+oneLine(a.Reason)+"); see Settings, Deputy-owner")
-	}
-	return err
-}
-
 // form puts the screened notes of a session, whose writing turn has ended, into batches.
 func (l *Loop) form(ctx context.Context) error {
 	for {
@@ -213,11 +157,14 @@ func (l *Loop) waits(ctx context.Context) (string, error) {
 	if !ok {
 		return "the deputy-owner's model is on a subscription login and unattended runs on it are switched off (Settings, Deputy-owner)", nil
 	}
+	if store.Paused(ctx, l.DB) {
+		return "the factory is paused", nil
+	}
 	provider, h, err := hold.OfAgent(ctx, l.DB, agent)
 	if err != nil {
 		return "", err
 	}
-	now := time.Now()
+	now := l.now()
 	if h.Holds(now) {
 		return "the limit of the deputy-owner's model is reached", hold.Seen(ctx, l.DB, provider, now)
 	}
@@ -226,7 +173,7 @@ func (l *Loop) waits(ctx context.Context) (string, error) {
 
 // decide gives the undecided notes of one batch to a run of the deputy-owner of their own, in a fresh chat marked decides_notes, and counts what the run left undecided.
 func (l *Loop) decide(ctx context.Context, batch int64) error {
-	if time.Now().Before(l.after[batch]) {
+	if l.now().Before(l.after[batch]) {
 		return nil
 	}
 	var session int64
@@ -326,10 +273,18 @@ func (l *Loop) settle(ctx context.Context, chat int64, fallback string) error {
 		return err
 	}
 	if l.after == nil {
-		l.after = map[int64]time.Time{}
+		l.after, l.failed = map[int64]time.Time{}, map[int64]time.Duration{}
 	}
-	for _, b := range batches {
-		l.after[b] = time.Now().Add(l.Pause)
+	slices.Sort(batches)
+	for _, b := range slices.Compact(batches) { // one row for each note came back: the pause doubles once for a batch
+		pause := l.Pause
+		if ran {
+			delete(l.failed, b)
+		} else {
+			pause = min(max(l.Pause, 2*l.failed[b]), maxPause)
+			l.failed[b] = pause
+		}
+		l.after[b] = l.now().Add(pause)
 		if why != "" {
 			if err := l.wait(ctx, b, why); err != nil {
 				return err
@@ -473,14 +428,14 @@ func (l *Loop) sendKept(ctx context.Context) error {
 		status, result := "done", out
 		if err != nil {
 			status, result = "failed", "not written: "+err.Error()
-			var lost *url.Error
-			if strings.Contains(err.Error(), "UNKNOWN") || errors.As(err, &lost) || errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, contract.ErrOutcomeUnknown) || errors.Is(err, context.DeadlineExceeded) {
 				result = "it may or may not have arrived: " + err.Error()
 			}
 		}
-		if _, err := l.DB.Exec(bg, `UPDATE ao.proposals SET status=$2, result=$3 WHERE id=$1`, id, status, result); err != nil {
+		if _, err := l.DB.Exec(bg, `UPDATE ao.proposals SET status=$2, result=$3 WHERE id=$1`, id, status, cut.Text(result)); err != nil {
 			errs = append(errs, err) // the next pass says it may or may not have arrived
 		}
+		errs = append(errs, l.verify(bg, id, status, out))
 	}
 	return errors.Join(errs...)
 }

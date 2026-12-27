@@ -61,6 +61,7 @@ func RunContract(t *testing.T, open func(t *testing.T) Backend) {
 		{"CredentialsUsedBy", credentialsUsedBy},
 		{"ToolServersSaveGetList", toolServersSaveGetList},
 		{"ToolServersSeedLeavesAPersonsRow", toolServersSeedLeavesAPersonsRow},
+		{"ToolServersCommands", toolServersCommands},
 		{"ToolServersScope", toolServersScope},
 		{"ToolServersChoices", toolServersChoices},
 		{"ToolServersUsedByCheckDrop", toolServersUsedByCheckDrop},

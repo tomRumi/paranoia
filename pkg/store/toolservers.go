@@ -23,7 +23,7 @@ type toolServerRepo repos
 func ReposOn(q DBTX) integrations.Repos { return repos{q: q} }
 
 const toolServerCols = `SELECT m.id, m.name, m.transport, coalesce(m.url,''), coalesce(m.command,'{}'), coalesce(m.project_id,0), coalesce(p.slug,''),
-	coalesce(rw.name,''), m.auth_scheme, coalesce(us.name,''), coalesce(m.cred_path,''), coalesce(m.cred_field,''), coalesce(m.tools,'{}'), m.all_runs, m.keeps, m.note, m.oauth_auth_url, m.oauth_scopes,
+	coalesce(rw.name,''), m.auth_scheme, coalesce(us.name,''), coalesce(m.cred_path,''), coalesce(m.cred_field,''), coalesce(m.tools,'{}'), m.all_runs, m.keeps, m.note, m.oauth_auth_url, m.oauth_scopes, m.ssh_commands,
 	coalesce(ag.name,''), (a.id IS NULL OR (a.name='system' AND a.kind='system')), CASE WHEN a.id IS NULL OR (a.name='system' AND a.kind='system') THEN 'seed' ELSE a.name END,
 	m.last_check_at, coalesce(m.last_check_ok,false), coalesce(m.last_check_text,''), m.last_check_class, m.last_check_detail,
 	coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM ao.mcp_tools t WHERE t.server_id=m.id),'{}'),
@@ -37,11 +37,14 @@ func scanToolServer(row pgx.Row) (integrations.ToolServer, error) {
 	var at *time.Time
 	var seen, classes []string
 	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.URL, &s.Command, &s.Scope.ProjectID, &s.Scope.Project, &s.Auth.Cred, &scheme, &user, &path, &field, &s.Tools,
-		&s.AllRuns, &s.Keeps, &s.Note, &s.Auth.AuthURL, &s.Auth.Scopes, &s.OwnerAgent, &s.Seeded, &s.By, &at, &s.LastCheck.OK, &s.LastCheck.Text, &s.LastCheck.Class, &s.LastCheck.Detail, &seen, &classes); err != nil {
+		&s.AllRuns, &s.Keeps, &s.Note, &s.Auth.AuthURL, &s.Auth.Scopes, &s.Commands, &s.OwnerAgent, &s.Seeded, &s.By, &at, &s.LastCheck.OK, &s.LastCheck.Text, &s.LastCheck.Class, &s.LastCheck.Detail, &seen, &classes); err != nil {
 		return s, err
 	}
 	if at != nil {
 		s.LastCheck.At = *at
+	}
+	if s.URL == integrations.BuiltinSSHListed {
+		s.URL = integrations.BuiltinSSH
 	}
 	switch {
 	case s.Transport == integrations.TransportStdio:
@@ -220,9 +223,32 @@ func (t toolServerRepo) Save(ctx context.Context, w integrations.ToolServerSave)
 	}
 	s := w.Server
 	s.Name, s.URL = strings.TrimSpace(s.Name), strings.TrimSpace(s.URL)
+	if s.URL == integrations.BuiltinSSHListed {
+		s.URL = integrations.BuiltinSSH
+	}
 	w.Server = s
 	if err := w.Validate(); err != nil {
 		return 0, false, err
+	}
+	if w.SetCommands && len(s.Commands) > 0 {
+		if !s.Builtin() {
+			return 0, false, contract.Refuse(422, "A list of allowed commands is for an SSH server alone.")
+		}
+		if err := integrations.CheckCommandList(s.Commands); err != nil {
+			return 0, false, err
+		}
+	} else if !w.SetCommands && s.Transport == integrations.TransportHTTP && !s.Builtin() {
+		var listed bool
+		err := q.QueryRow(ctx, `SELECT ssh_commands IS NOT NULL FROM ao.mcp_servers WHERE name=$1 AND removed_at IS NULL`, s.Name).Scan(&listed)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, false, err
+		}
+		if listed && !w.Person {
+			return 0, false, nil
+		}
+		if listed {
+			return 0, false, contract.Refuse(409, "The server %q is an SSH server that runs only a list of allowed commands; it does not become another kind of server by this save. Choose \"Any command\" on its page under Tool servers first.", s.Name)
+		}
 	}
 	var strategy, require, tools any // nil: not said (a new row gets the default, an existing row keeps what it has); tools nil = all
 	if w.ROStrategy != "" {
@@ -306,15 +332,20 @@ func (t toolServerRepo) saveHTTP(ctx context.Context, q DBTX, w integrations.Too
 			scheme = s.Auth.Kind
 		}
 	}
-	err = q.QueryRow(ctx, `INSERT INTO ao.mcp_servers(name, transport, url, ro_strategy, require_tools, tools, rw_secret_ref_id, cred_path, cred_field, all_runs, keeps, note, written_by, auth_scheme, user_secret_ref_id, project_id, oauth_auth_url, oauth_scopes)
-			VALUES ($1,'http',$2,coalesce($3::text,'gateway_allowlist'),coalesce($4::text[],'{}'),$5,$6,$7,$8,$9,$10,$11,$12,coalesce($14::text,'bearer'),$15,$16,$18,$19)
-			ON CONFLICT (name) WHERE removed_at IS NULL DO UPDATE SET url=EXCLUDED.url, ro_strategy=coalesce($3::text, ao.mcp_servers.ro_strategy), require_tools=coalesce($4::text[], ao.mcp_servers.require_tools), tools=EXCLUDED.tools,
+	url, commands := s.URL, []string(nil)
+	if w.SetCommands && len(s.Commands) > 0 {
+		url, commands = integrations.BuiltinSSHListed, s.Commands
+	}
+	err = q.QueryRow(ctx, `INSERT INTO ao.mcp_servers(name, transport, url, ro_strategy, require_tools, tools, rw_secret_ref_id, cred_path, cred_field, all_runs, keeps, note, written_by, auth_scheme, user_secret_ref_id, project_id, oauth_auth_url, oauth_scopes, ssh_commands)
+			VALUES ($1,'http',$2,coalesce($3::text,'gateway_allowlist'),coalesce($4::text[],'{}'),$5,$6,$7,$8,$9,$10,$11,$12,coalesce($14::text,'bearer'),$15,$16,$18,$19,$21)
+			ON CONFLICT (name) WHERE removed_at IS NULL DO UPDATE SET url=CASE WHEN NOT $20::bool AND ao.mcp_servers.ssh_commands IS NOT NULL THEN ao.mcp_servers.url ELSE EXCLUDED.url END,
+			  ssh_commands=CASE WHEN $20::bool THEN EXCLUDED.ssh_commands ELSE ao.mcp_servers.ssh_commands END, ro_strategy=coalesce($3::text, ao.mcp_servers.ro_strategy), require_tools=coalesce($4::text[], ao.mcp_servers.require_tools), tools=EXCLUDED.tools,
 			  rw_secret_ref_id=EXCLUDED.rw_secret_ref_id, ro_secret_ref_id=CASE WHEN $7::text IS NOT NULL THEN NULL ELSE ao.mcp_servers.ro_secret_ref_id END, cred_path=EXCLUDED.cred_path, cred_field=EXCLUDED.cred_field, all_runs=EXCLUDED.all_runs, keeps=EXCLUDED.keeps, note=EXCLUDED.note, written_by=EXCLUDED.written_by,
 			  auth_scheme=coalesce($14::text, ao.mcp_servers.auth_scheme), user_secret_ref_id=CASE WHEN $14::text IS NULL THEN ao.mcp_servers.user_secret_ref_id ELSE $15 END,
 			  project_id=CASE WHEN $17 THEN ao.mcp_servers.project_id ELSE $16 END,
 			  oauth_auth_url=CASE WHEN $14::text IS NULL THEN ao.mcp_servers.oauth_auth_url ELSE $18 END, oauth_scopes=CASE WHEN $14::text IS NULL THEN ao.mcp_servers.oauth_scopes ELSE $19 END
 			  WHERE ao.mcp_servers.transport='http' AND ($13 OR ao.mcp_servers.written_by IS NULL OR ao.mcp_servers.written_by=$12)
-			RETURNING id`, s.Name, s.URL, strategy, require, tools, rw, path, field, s.AllRuns, s.Keeps, s.Note, w.By, w.Person, scheme, user, project, w.KeepScope, s.Auth.AuthURL, s.Auth.Scopes).Scan(&id)
+			RETURNING id`, s.Name, url, strategy, require, tools, rw, path, field, s.AllRuns, s.Keeps, s.Note, w.By, w.Person, scheme, user, project, w.KeepScope, s.Auth.AuthURL, s.Auth.Scopes, w.SetCommands, commands).Scan(&id)
 	return id, err
 }
 

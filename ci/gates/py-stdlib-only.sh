@@ -30,6 +30,9 @@ connectors/github/connector
 connectors/openrouter/connector
 seed/connectors/fake/connector
 seed/connectors/fake-provider/connector'
+# SHIPPED: full paths the owner has let stand that are not Paranoia's own code: shipped text that projects copy into their CI and Paranoia never runs (owner, 2026-12-26, PAR-228).
+# The import check applies to them as to every file.
+SHIPPED='seed/shared/skills/ci-pipeline/templates/select.py'
 STD=$PWD/ci/gates/py-stdlib.txt; ALLOW=$PWD/ci/gates/py-stdlib-only.allow
 # imports FILE... : "file:line:module" for each top-level module a file imports, on any line: each statement of a ";" chain, indented or not, and __import__("m") or
 # importlib.import_module("m"). A dynamic import whose name is not a string literal is "<dynamic>", which no list holds. Relative imports (this package's own) are left out.
@@ -123,7 +126,7 @@ printf '%s\n' "${py[@]}" | localmods > "$T/repo-local.txt"
 res=$(foreign "$STD" "$T/repo-local.txt" "${py[@]}" | split_allowed "$ALLOW" || true)
 man=$(printf '%s\n' "${all[@]}" | manifests)
 rc=0
-fl=$(printf '%s\n' "${py[@]}" | unknown "$KNOWN")
+fl=$(printf '%s\n' "${py[@]}" | unknown "$KNOWN"$'\n'"$SHIPPED")
 new=$(grep '^NEW ' <<<"$fl" | cut -c5- || true); gone=$(grep '^GONE ' <<<"$fl" | cut -c6- || true)
 [ -z "$new" ] || { echo "py-stdlib-only: a new Python file (no new Python: write it in Go; the list in this gate may only shrink):"; echo "$new"; rc=1; }
 [ -z "$gone" ] || { echo "py-stdlib-only: the list of known Python files names a file that is gone (remove its line):"; echo "$gone"; rc=1; }

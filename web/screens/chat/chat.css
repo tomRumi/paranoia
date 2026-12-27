@@ -30,6 +30,7 @@
 .chat-proposal{align-self:stretch;min-width:0;max-width:100%;margin:6px 0;padding:10px 12px;border-radius:8px;box-shadow:0 0 0 1px var(--border2);background:var(--hover)}
 .chat-proposal pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;min-width:0;max-width:100%;max-height:24rem;overflow:auto;margin:4px 0 8px}
 .chat-proposal details>summary{cursor:pointer}
+.chat-prop-changes{margin:var(--sp-1) 0 var(--sp-2);padding-left:var(--sp-5);overflow-wrap:anywhere}
 /* a research question or answer (slice 10): read like an agent's answer, set off by a rule on its left, its line breaks kept */
 .mr{display:flex;flex-direction:column;gap:6px;line-height:1.375;overflow-wrap:anywhere;border-left:3px solid var(--border2);padding:2px 0 2px 12px}
 .form-control.screen-th{width:6rem}

@@ -171,7 +171,7 @@ func startEngine(appCtx context.Context, pool *pgxpool.Pool, srv *core.Server) (
 		gs.Remote = gitRemote(pool)
 		deps.Branches = gs
 	}
-	deps.Sweep = (&cleaner{pool: pool, w: in.walls, runDir: in.runDir, git: gitStore(), chat: newWalls(pool, in.runDir, in.name+"-chat")}).sweep // the app's own cleanup: on a cadence and when a card is Done (cleanup.go)
+	deps.Sweep = (&cleaner{pool: pool, w: in.walls, runDir: in.runDir, git: gitStore(), files: in.files, builds: envOr("AO_BUILD_DIR", "/srv/ao_app/builds"), chat: newWalls(pool, in.runDir, in.name+"-chat")}).sweep // the app's own cleanup: on a cadence and when a card is Done (cleanup.go)
 	eng, err := engine.New(pool, deps, engine.Config{Instance: in.name})
 	if err != nil {
 		return nil, err
@@ -225,6 +225,9 @@ func registerScreens(appCtx context.Context, in *instance) {
 	envscreen.Register(envscreen.Deps{Core: srv, Env: envService})
 	projectsDeps := projects.LiveDeps(srv, pool, adm, envOr("AO_BAO_MOUNT", "agent_orchestrator"), in.catalog)
 	projectsDeps.Env = envService
+	if gs := gitStore(); gs != nil {
+		projectsDeps.Git = gs
+	}
 	projectsDeps.Targets = targets
 	projectsDeps.Runs = &deputyruns.Runs{DB: pool, Engine: in.eng}
 	projects.Register(projectsDeps)
@@ -245,7 +248,7 @@ func registerScreens(appCtx context.Context, in *instance) {
 	startChat(appCtx, env, in.name, actions.Services{ // v1-b-deputy (cmd/ao/chat.go): the deputy-owner's gateway calls the same services the pages above do
 		Workflows: wfService, Agents: agents, Environments: envService, Projects: &prsvc.Service{UoW: pb.Unit(), Connectors: pb},
 		Settings: &stsvc.Service{UoW: store.SettingsUnit{DB: pool}}, Providers: provs, ToolServers: tools, SkillSources: srcs, Skills: local,
-		Cards: env.Cards.(*store.Cards), Provision: deputyProvision{projectsDeps.Prov, pool}, CodeHosts: hosts, Images: deputyImages{pool, imgRun}, Deploy: ops.Deploy{DB: pool},
+		Cards: env.Cards.(*store.Cards), Provision: deputyProvision{projectsDeps.Prov, pool}, CodeHosts: hosts, Images: newDeputyImages(pool, imgRun), Deploy: ops.Deploy{DB: pool, Version: version, Revision: revision},
 		Moves: deputymoves.Cards{Engine: in.eng, Pool: pool}, Orders: &deputyruns.Runs{DB: pool}}, chatKeeper{DB: pool, Creds: creds, Tools: tools})
 	workflows.Register(workflows.Deps{Core: srv, Svc: wfService}) // v1-c-workflows
 	startOps(appCtx, env, in.walls)                               // v1-b-alerts (cmd/ao/ops.go)

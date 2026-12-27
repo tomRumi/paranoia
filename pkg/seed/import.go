@@ -80,25 +80,26 @@ func apply(ctx context.Context, pool *pgxpool.Pool, files map[string][]byte, ont
 			return Outcome{}, err
 		}
 	}
-	return Outcome{Added: im.addedNames, Left: im.leftNames, Rows: im.added, LeftRows: im.left, ForSeed: im.forSeed, Retired: im.retired}, nil
+	return Outcome{Added: im.addedNames, Left: im.leftNames, Rows: im.added, LeftRows: im.left, ForSeed: im.forSeed, Retired: im.retired, ListDiffers: im.listDiffers}, nil
 }
 
 type importer struct {
-	ctx        context.Context
-	tx         pgx.Tx
-	c          *configexport.Config
-	onto       bool // ImportOnto: a box in use, no fresh-install refusal
-	by         int64
-	sys        int64            // the seed's actor: the author of a version the files mark as the seed's
-	newProject map[string]int64 // slug -> id of a project this import made
-	newAgent   map[string]int64
-	srvScope   map[int64]string // server id -> the slug of the project it is the own server of, set once the projects exist (serverScopes)
-	added      int
-	left       int
-	forSeed    []string // references to servers that are not in the files (the install's), left out
-	retired    []Newer  // workflows written although they break a newer rule (Outcome.Retired)
-	addedNames []string // the entities added and left, by name (Outcome)
-	leftNames  []string
+	ctx         context.Context
+	tx          pgx.Tx
+	c           *configexport.Config
+	listDiffers []string
+	onto        bool // ImportOnto: a box in use, no fresh-install refusal
+	by          int64
+	sys         int64            // the seed's actor: the author of a version the files mark as the seed's
+	newProject  map[string]int64 // slug -> id of a project this import made
+	newAgent    map[string]int64
+	srvScope    map[int64]string // server id -> the slug of the project it is the own server of, set once the projects exist (serverScopes)
+	added       int
+	left        int
+	forSeed     []string // references to servers that are not in the files (the install's), left out
+	retired     []Newer  // workflows written although they break a newer rule (Outcome.Retired)
+	addedNames  []string // the entities added and left, by name (Outcome)
+	leftNames   []string
 }
 
 // insert runs an INSERT ... ON CONFLICT DO NOTHING RETURNING id and says the new id, or 0 when the row existed; what names the entity in the Outcome ("" for a part of one).
@@ -330,13 +331,16 @@ func (im *importer) servers() error {
 			return fmt.Errorf("mcp server %s: %w", name, err)
 		}
 		by, _ := im.author(s.Seed)
-		id, err := im.insert("MCP server "+name, `INSERT INTO ao.mcp_servers(name,transport,url,command,rw_secret_ref_id,ro_secret_ref_id,user_secret_ref_id,ro_strategy,require_tools,auth_scheme,probe,tools,cred_path,cred_field,all_runs,keeps,note,agent_id,written_by,oauth_auth_url,oauth_scopes)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`,
-			name, s.Transport, s.URL, s.Command, ids[0], ids[1], ids[2], s.ROStrategy, nz(s.RequireTools), s.AuthScheme, nz(s.Probe), s.Tools, s.CredPath, s.CredField, s.AllRuns, s.Keeps, s.Note, ag, by, s.OAuthAuthURL, s.OAuthScopes)
+		id, err := im.insert("MCP server "+name, `INSERT INTO ao.mcp_servers(name,transport,url,command,rw_secret_ref_id,ro_secret_ref_id,user_secret_ref_id,ro_strategy,require_tools,auth_scheme,probe,tools,cred_path,cred_field,all_runs,keeps,note,agent_id,written_by,oauth_auth_url,oauth_scopes,ssh_commands)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (name) WHERE removed_at IS NULL DO NOTHING RETURNING id`,
+			name, s.Transport, s.URL, s.Command, ids[0], ids[1], ids[2], s.ROStrategy, nz(s.RequireTools), s.AuthScheme, nz(s.Probe), s.Tools, s.CredPath, s.CredField, s.AllRuns, s.Keeps, s.Note, ag, by, s.OAuthAuthURL, s.OAuthScopes, s.SSHCommands)
 		if err != nil {
 			return fmt.Errorf("mcp server %s: %w", name, err)
 		}
 		if id == 0 {
+			if err := im.compareList(name, s.SSHCommands); err != nil {
+				return fmt.Errorf("mcp server %s: %w", name, err)
+			}
 			continue
 		}
 		if s.Project != nil && *s.Project != "" {
@@ -353,6 +357,25 @@ func (im *importer) servers() error {
 		}
 	}
 	return nil
+}
+
+// compareList names an SSH server that stays as it is although the file holds another list of allowed commands for it.
+func (im *importer) compareList(name string, file []string) error {
+	var here []string
+	if err := im.tx.QueryRow(im.ctx, `SELECT ssh_commands FROM ao.mcp_servers WHERE name=$1 AND removed_at IS NULL`, name).Scan(&here); err != nil {
+		return err
+	}
+	if !slices.Equal(here, file) {
+		im.listDiffers = append(im.listDiffers, name+" (here "+commandCount(here)+", in the file "+commandCount(file)+")")
+	}
+	return nil
+}
+
+func commandCount(list []string) string {
+	if list == nil {
+		return "any command"
+	}
+	return fmt.Sprintf("a list of %d", len(list))
 }
 
 // serverScopes makes each server this import added the own server of the project its file names (mcp_servers.project_id, migration 0727): the servers are written

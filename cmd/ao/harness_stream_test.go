@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,5 +82,78 @@ func TestAModelTheProviderDoesNotKnowIsSaidSo(t *testing.T) {
 `, "")
 	if unknown {
 		t.Fatal("a subagent's error counted as the run's")
+	}
+}
+
+// PAR-58: the counts of a run, on streams recorded from claude 2.1.311 against a local server (background work and a subagent: two result events, 410 output tokens served in 4 calls)
+// and cut to the fields the glue reads. `before` is what the CLI's session file held when the run started; "" is no session file.
+func countStream(t *testing.T, stream, before string) string {
+	t.Helper()
+	for _, bin := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skip(bin + " is not installed")
+		}
+	}
+	d := t.TempDir()
+	raw, session := filepath.Join(d, "stream.jsonl"), filepath.Join(d, "session.jsonl")
+	os.WriteFile(raw, []byte(stream), 0o644)
+	if before != "" {
+		os.WriteFile(session, []byte(before), 0o644)
+	}
+	c := exec.Command("bash", "-c", `. ../../harness/claude/stream.sh; report_json end_turn done m "" 1 "$(cost_base "$SESSION")" | jq -c '[.input_tokens,.output_tokens,.cache_tokens,.model_calls]'`)
+	c.Env = append(os.Environ(), "RAW="+raw, "SESSION="+session)
+	out, err := c.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func usage(in, out, read, written int) string {
+	return fmt.Sprintf(`{"inputTokens":%d,"outputTokens":%d,"cacheReadInputTokens":%d,"cacheCreationInputTokens":%d,"costUSD":0.1}`, in, out, read, written)
+}
+
+func TestTheCountsOfARunAreItsShareOfTheSession(t *testing.T) {
+	msg := func(id, parent, model string) string {
+		return `{"type":"assistant","parent_tool_use_id":` + parent + `,"message":{"id":"` + id + `","model":"` + model + `","content":[]}}` + "\n"
+	}
+	result := func(subtype, models string) string {
+		return `{"type":"result","subtype":"` + subtype + `","usage":{"input_tokens":10,"output_tokens":104},"modelUsage":{` + models + `}}` + "\n"
+	}
+	stream := msg("msg_1", "null", "a") + msg("msg_1", "null", "a") + msg("msg_2", `"toolu_1"`, "b") +
+		result("success", `"a":`+usage(20, 204, 2000, 200)+`,"b":`+usage(10, 102, 1000, 100)) +
+		msg("msg_3", "null", "a") + msg("msg_4", "null", "a") + msg("x", "null", "<synthetic>") +
+		result("success", `"a":`+usage(30, 308, 3000, 300)+`,"b":`+usage(10, 102, 1000, 100))
+	saved := func(models string) string {
+		return `{"type":"cost-state","modelUsage":{` + models + `}}` + "\n"
+	}
+	earlier := saved(`"a":`+usage(1, 1, 1, 1)) + `{"type":"user","message":{"content":"\"type\":\"cost-state\""}}` + "\n" + saved(`"a":`+usage(10, 100, 1000, 100))
+	for _, c := range []struct{ name, stream, before, want string }{
+		{"a new session, with a subagent and work in the background", stream, "", "[4440,410,4000,4]"},
+		{"a resumed session: the last saved line is taken off", stream, earlier, "[3330,310,3000,4]"},
+		{"a resumed session that saved nothing (its run was killed)", stream, `{"type":"user"}` + "\n", "[4440,410,4000,4]"},
+		{"a run stopped at its turn cap has a result and counts", msg("msg_1", "null", "a") + result("error_max_turns", `"a":`+usage(10, 101, 1000, 100)), "", "[1110,101,1000,1]"},
+		{"no result: unknown, not zero", msg("msg_1", "null", "a"), "", "[null,null,null,null]"},
+		{"the saved line cannot be read", stream, `{"type":"cost-state","modelUsage":{"a":` + "\n", "[null,null,null,null]"},
+		{"the saved line holds more than the result", stream, saved(`"a":` + usage(999, 999, 9999, 999)), "[null,null,null,null]"},
+		{"a result without modelUsage", `{"type":"result","subtype":"success","usage":{"output_tokens":5}}` + "\n", "", "[null,null,null,null]"},
+	} {
+		if got := countStream(t, c.stream, c.before); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAPiRunCountsItsAnswers(t *testing.T) {
+	const script = `cmd="$(grep -E '^  jq -s --arg sid' "$RUN_SCRIPT")"; sid=s model=m capped= ended=end_turn last= SESSION_NOTE= turns_work=1 RAW="$IN"; eval "${cmd% > /outbox/*}" | jq -c '[.input_tokens,.output_tokens,.cache_tokens,.model_calls]'`
+	answer := func(in, out, read, write int) string {
+		return fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","usage":{"input":%d,"output":%d,"cacheRead":%d,"cacheWrite":%d}}}`, in, out, read, write) + "\n"
+	}
+	user := `{"type":"message_end","message":{"role":"user"}}` + "\n"
+	if got := harnessJQ(t, "../../harness/pi/run", script, user+answer(10, 101, 1000, 100)+answer(20, 102, 2000, 0)+answer(0, 0, 0, 0)); got != "[3130,203,3000,2]" {
+		t.Errorf("two answers and a failed one: %s", got)
+	}
+	if got := harnessJQ(t, "../../harness/pi/run", script, user+answer(0, 0, 0, 0)); got != "[null,null,null,null]" {
+		t.Errorf("no answer: unknown, not zero: %s", got)
 	}
 }

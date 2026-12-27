@@ -343,8 +343,8 @@ func TestANudgeSurvivesARunThatNeverStarted(t *testing.T) {
 func TestTheRunsCountsComeFromTheHarnessReportAndABadReportBreaksNothing(t *testing.T) {
 	r := newRig(t, engine.Config{})
 	reports := []string{
-		`{"turns":7,"input_tokens":1200,"output_tokens":300,"cache_tokens":900,"stop_reason":"end_turn"}`,
-		`{"turns":"many","input_tokens":1e40,"output_tokens":-5,"cache_tokens":null,"stop_reason":["x"]}`,
+		`{"turns":7,"input_tokens":1200,"output_tokens":300,"cache_tokens":900,"model_calls":5,"stop_reason":"end_turn"}`,
+		`{"turns":"many","input_tokens":1e40,"output_tokens":-5,"cache_tokens":null,"model_calls":3000000000,"stop_reason":["x"]}`,
 	}
 	var n int32
 	r.fl.Script = func(contract.WakeSpec) fakes.Behaviour {
@@ -355,12 +355,12 @@ func TestTheRunsCountsComeFromTheHarnessReportAndABadReportBreaksNothing(t *test
 	a, b := r.card("demo", "counts"), r.card("demo", "bad counts")
 	r.move(a, "build")
 	r.waitState(a, "waiting_gate", 15*time.Second)
-	if got := r.count(`SELECT count(*) FROM ao.runs WHERE card_id=$1 AND turns=7 AND input_tokens=1200 AND output_tokens=300 AND cache_tokens=900 AND stop_reason='end_turn'`, a); got != 1 {
+	if got := r.count(`SELECT count(*) FROM ao.runs WHERE card_id=$1 AND turns=7 AND input_tokens=1200 AND output_tokens=300 AND cache_tokens=900 AND model_calls=5 AND stop_reason='end_turn'`, a); got != 1 {
 		t.Fatalf("the counts of the harness's report are on the run row: %d", got)
 	}
 	r.move(b, "build")
 	r.waitState(b, "waiting_gate", 15*time.Second)
-	if got := r.count(`SELECT count(*) FROM ao.runs WHERE card_id=$1 AND status='ok' AND turns=0 AND input_tokens=0 AND output_tokens=0 AND cache_tokens=0 AND stop_reason IS NULL`, b); got != 1 {
+	if got := r.count(`SELECT count(*) FROM ao.runs WHERE card_id=$1 AND status='ok' AND turns=0 AND input_tokens=0 AND output_tokens=0 AND cache_tokens=0 AND model_calls=0 AND stop_reason IS NULL`, b); got != 1 {
 		t.Fatalf("a report with the wrong types ends the run all the same and stores nothing from it: %d", got)
 	}
 }

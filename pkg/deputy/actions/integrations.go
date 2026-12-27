@@ -121,8 +121,8 @@ func toolServerActions(s Services) []Action {
 					return Done{Summary: fmt.Sprintf("%d tool server(s)", len(l)), Result: l}, err
 				}
 			}),
-		act("tool_servers_save", c, "toolservers.Save", "Add (new: true) or edit a tool server. The server replaces the whole row: what it leaves out is cleared (read it first with tool_servers_get). Its sign-in names a credential the owner declared; it never holds a secret value. A server the deputy-owner's own runs get (in the system environment's Extra or slots, every run's, an agent's own), a seeded one and one scoped to the system project are refused.",
-			`{"type":"object","properties":{"server":{"type":"object","description":"field names as written here: Name, Transport (http|stdio), URL, Command, Scope, Auth {Kind, Cred, User, Path}, Tools, Classes, AllRuns, Keeps, Note"},"new":{"type":"boolean"}},"required":["server"]}`,
+		act("tool_servers_save", c, "toolservers.Save", "Add (new: true) or edit a tool server. The server replaces the whole row: what it leaves out is cleared (read it first with tool_servers_get). Its sign-in names a credential the owner declared; it never holds a secret value. A server the deputy-owner's own runs get (in the system environment's Extra or slots, every run's, an agent's own), a seeded one and one scoped to the system project are refused. Commands (an SSH server's list of allowed commands) is the owner's alone: hand back what tool_servers_get gave or leave it out; a listed server keeps its address and credential and is not removed.",
+			`{"type":"object","properties":{"server":{"type":"object","description":"field names as written here: Name, Transport (http|stdio), URL, Command, Scope, Auth {Kind, Cred, User, Path}, Tools, Classes, AllRuns, Keeps, Note, Commands"},"new":{"type":"boolean"}},"required":["server"]}`,
 			func(in struct {
 				Server integrations.ToolServer
 				New    bool
@@ -131,6 +131,9 @@ func toolServerActions(s Services) []Action {
 				t.Project = in.Server.Scope.Project
 				t.Owned = inputReachesDeputy(in.Server)
 				return t, func(ctx context.Context, by contract.ActorID) (Done, error) {
+					if err := holdListOnSave(ctx, s.ToolServers, in.Server); err != nil {
+						return Done{}, err
+					}
 					err := s.ToolServers.Save(ctx, int64(by), in.Server, in.New)
 					return Done{Summary: "saved tool server " + in.Server.Name, Path: svc.ToolServerHref(in.Server.Name)}, err
 				}
@@ -138,6 +141,9 @@ func toolServerActions(s Services) []Action {
 		act("tool_servers_remove", c, "toolservers.Remove", "Remove a tool server: each environment that lists it gets a next version without it. Refused while a project slot names it (the owner picks another server in the Remove dialog) or a run is using it.", schemaName,
 			func(in nameIn) (Target, runFn) {
 				return server(in.Name), func(ctx context.Context, by contract.ActorID) (Done, error) {
+					if err := holdListOnRemove(ctx, s.ToolServers, in.Name); err != nil {
+						return Done{}, err
+					}
 					err := s.ToolServers.Remove(ctx, int64(by), in.Name)
 					return Done{Summary: "removed tool server " + in.Name, Path: "/integrations/tools"}, err
 				}

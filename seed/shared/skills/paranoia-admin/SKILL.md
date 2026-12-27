@@ -60,6 +60,10 @@ Paranoia works without a memory service. The memory service is harness-memory (h
 - The box installs it from the running release and deploys that release again. It waits while any agent run is live (your own turn counts). Read the outcome with `updates_deploy_status`, or on Resources → Memory.
 - If the page says the box takes no requests from the page, root must run `ops/memory/attach.sh` of the running release.
 
+## The weekly review and the report
+- **Weekly review** is a scheduled task of the deputy-owner that ships with Paranoia, under **Settings → Deputy-owner → Scheduled tasks**: **Turn off**, **Remove** and **Edit Weekly review** (its prompt and schedule). Before going back to an older release, turn it off.
+- **Runs → Report** ends with **Findings** (what sent work back in the last 28 days, once per reason, with its cards and proposal) and **Did the proposals help?** (each finished proposal's figure before and after, and the days passed of 28). The card a proposal made names its evidence cards and the figure.
+
 ## Backups
 
 - **When:** every night at 03:20 UTC, a root job on the box (`paranoia-backup.timer`, script `ops/nightly-backup.sh`).
@@ -81,14 +85,10 @@ Paranoia works without a memory service. The memory service is harness-memory (h
   Use an S3 user with read and write on that one bucket, not a cloud API token. Turn bucket versioning on, so a compromised box cannot erase the off-box history.
 - **The repository password:** made by the first run, at vault path `agent_orchestrator/services/backup`, field `restic_password`. The owner must keep a copy outside the box: after losing the box, a restore is impossible without it.
 - **Outcome:** `/var/lib/paranoia/backup/ao.json` (`ok`, `step`, `error`, `snapshot`, `offsite`). A failed run raises the alert "The nightly backup failed at step …". No run finishing in 26 h raises "No nightly backup has finished in 26 h".
-- **Restore:** root on a box with restic does this; the agents never do.
-  1. `restic -r <repository> snapshots`, then `restic restore <id> --target <dir>`.
-  2. The databases come back with `pg_restore`, from the `.dump` files under the `stage` folder.
-  3. The vault comes back with `bao operator raft snapshot restore`. It opens only with the vault's seal key, which is not in the backup: the owner keeps the key block that the installer showed once.
-  4. The code host's tree is copied back as it is.
-
-  No restore drill has been run yet.
-- **Not in it:** the vault's seal key and admin logins, the repository password above (it is only in the vault), the projects' git repositories (`/srv/ao_app/git`), artifacts and the skills repository. A rebuild from the nightly backup alone has not been tested end to end, so never tell the owner that it is enough by itself (`docs/install.md`, section 6).
+- **In it besides the list above:** the projects' git repositories, cards' files, the skills repository, the owner's own connectors, and the vault's seal key and root logins. The repository password and the storage's access therefore open every secret in the vault: the owner keeps the password in two places away from the server.
+- **Restore:** root does this on an empty server with a release; the agents never do. One command, `ops/restore.sh`, with the password and the storage's access. The agents start paused (Settings → Limits), and the storage is only read until the owner runs `ops/restore.sh accept`. Steps and options: `docs/install.md`, section 6.
+- **Not in it:** run folders and unfinished workspaces, the server's address on the tailnet, and the notification server's logins.
+- A snapshot that lacks a needed part raises the backup alert, which names the part.
 
 ## Alerts and the phone
 
@@ -102,6 +102,7 @@ Paranoia works without a memory service. The memory service is harness-memory (h
   - failed system units;
   - the box check (below).
 - **Health → Settings → Notifications and phone**, section **Push to phone**: one box per cause. Unticking stops that cause's pushes; the alert still shows on Health.
+- **An alert wakes the deputy-owner** (`pkg/deputy/looks`): one turn in a session of its own looks at the open alerts, repairs what the switches under **Settings → Deputy-owner** allow, and writes under each alert on **Health** what it found and did, with a link to the run and the session. Alerts about the deputy-owner's own checks, runs and schedules wake nobody. The same open problem wakes it at most once per **Alert looks** hours (6 unless changed). On a subscription it needs **allow_unattended_oauth** on; the Alerts box says when it is off. It acknowledges nothing, so the phone gets every alert.
 - **When the app is down:** a watchdog outside the app checks it every minute and pushes through the broker. If the broker is down as well, nothing can reach the phone.
 - A failed deploy reaches the phone from the deploy itself, not from an alert.
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/domain/config"
@@ -20,6 +22,27 @@ func (c *C) settingsSave(w http.ResponseWriter, r *http.Request, u *core.User) {
 	switch err := c.Settings.SetUnattendedOAuth(r.Context(), contract.ActorID(u.ID), r.FormValue("on") == "1"); {
 	case errors.As(err, &ref):
 		http.Error(w, ref.Text, ref.Code)
+	case err != nil:
+		http.Error(w, err.Error(), 500)
+	default:
+		http.Redirect(w, r, "/settings/deputy?saved=1", http.StatusSeeOther)
+	}
+}
+
+// alertHoursSave sets the hours between looks at one problem. The owner only; a value outside the range is refused in words on the page.
+func (c *C) alertHoursSave(w http.ResponseWriter, r *http.Request, u *core.User) {
+	if !u.CanDecide() {
+		http.Error(w, "Only the owner changes this setting.", http.StatusForbidden)
+		return
+	}
+	hours, err := strconv.Atoi(strings.TrimSpace(r.FormValue("hours")))
+	if err != nil {
+		hours = 0 // not a number: refused with the range
+	}
+	var ref contract.Refusal
+	switch err := c.Settings.SetAlertLookHours(r.Context(), contract.ActorID(u.ID), hours); {
+	case errors.As(err, &ref):
+		c.showSettings(w, r, u, ref.Code, ref.Text)
 	case err != nil:
 		http.Error(w, err.Error(), 500)
 	default:

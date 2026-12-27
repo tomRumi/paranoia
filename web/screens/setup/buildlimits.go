@@ -24,7 +24,7 @@ func (s *S) showLimits(w http.ResponseWriter, r *http.Request, u *core.User, sta
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	s.page(w, r, u, status, "Limits", []core.Crumb{{Label: "Settings", Href: "/settings/limits"}, {Label: "Limits"}}, "limits", map[string]any{"Paused": p.Paused, "NoProgress": p.NoProgress, "NoProgressUnreadable": p.NoProgressUnreadable, "Horizon": p.Horizon,
+	s.page(w, r, u, status, "Limits", []core.Crumb{{Label: "Settings", Href: "/settings/limits"}, {Label: "Limits"}}, "limits", map[string]any{"UpdateRepo": s.deploy().Source(), "Paused": p.Paused, "NoProgress": p.NoProgress, "NoProgressUnreadable": p.NoProgressUnreadable, "Horizon": p.Horizon,
 		"Build": p.Build, "BuildProblem": p.BuildProblem, "Never": p.Never, "NeverUnreadable": p.NeverUnreadable, "Rows": p.Rows, "Refusal": refusal, "Ok": ok})
 }
 

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -168,5 +169,41 @@ func TestAnAttendedRunsReadActionsAreNotHeld(t *testing.T) {
 	}
 	if out, err := s.Call(context.Background(), 7, "act", `{"action":"things_set"}`); err != nil || out != deputy.HeldWords || held != 1 || ran != 1 {
 		t.Errorf("the write action: %q %v (held %d, ran %d)", out, err, held, ran)
+	}
+}
+
+// A held workflow save has its change in words for the thread; a comparison that cannot be made says so, and another proposal has none.
+func TestAHeldSaveSaysItsChange(t *testing.T) {
+	var fail error
+	g := &actions.Gateway{Actions: []actions.Action{{Name: "workflows_save", Changes: func(_ context.Context, in json.RawMessage) ([]string, error) {
+		return []string{"changes " + string(in)}, fail
+	}}}}
+	s := New(Deps{Actions: g}, "tok")
+	p := deputy.Proposal{Source: deputy.SourceDeputy, Name: "act", Args: json.RawMessage(`{"action":"workflows_save","input":{"slug":"w"}}`)}
+	if got := s.Changes(context.Background(), p); len(got) != 1 || got[0] != `changes {"slug":"w"}` {
+		t.Errorf("%q", got)
+	}
+	fail = errors.New("down")
+	if got := s.Changes(context.Background(), p); len(got) != 1 || !strings.Contains(got[0], "could not be worked out") {
+		t.Errorf("%q", got)
+	}
+	p.Source = deputy.SourceToolServer
+	if got := s.Changes(context.Background(), p); got != nil {
+		t.Errorf("%q", got)
+	}
+}
+
+// A workflow save longer than a tool server's call may be (8,000 bytes) is held whole.
+func TestALongWorkflowSaveCanBeProposed(t *testing.T) {
+	g := &actions.Gateway{Actions: []actions.Action{{Name: "workflows_save"}}}
+	var got []byte
+	hold := func(_ context.Context, _ int64, _, _, _ string, args json.RawMessage) (int64, error) {
+		got = args
+		return 1, nil
+	}
+	s := New(Deps{Who: attendedRun, Hold: hold, Actions: g}, "tok")
+	args := `{"action":"workflows_save","input":{"slug":"w","note":"` + strings.Repeat("x", 120_000) + `"}}`
+	if out, err := s.Call(context.Background(), 7, "act", args); err != nil || out != deputy.HeldWords || string(got) != args {
+		t.Fatalf("%q %v, %d bytes held", out, err, len(got))
 	}
 }

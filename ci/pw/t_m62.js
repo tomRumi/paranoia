@@ -7,7 +7,7 @@
 const L=require('./lib.js');const fs=require('fs');const B=L.B;
 const ask=async line=>{try{fs.unlinkSync(L.OUT+'/m62.done')}catch(e){}fs.writeFileSync(L.OUT+'/m62.req',line);
   for(let i=0;i<200;i++){if(fs.existsSync(L.OUT+'/m62.done')){fs.unlinkSync(L.OUT+'/m62.done');return}await L.sleep(300)}throw new Error('the driver did not answer: '+line)};
-(async()=>{const b=await L.launch();
+(async()=>{const member=L.member();const b=await L.launch();
 const octx=await b.newContext({viewport:{width:1440,height:900}});const op=await octx.newPage();
 const errs=[];op.on('pageerror',e=>errs.push(e.message));
 await L.login(op);await L.left(op);
@@ -56,7 +56,7 @@ const b1=await send('Live check fails, keep');await approve(b1);
 L.ok('b) a failed Live check files "restore or keep" in the Inbox',await openItem(b1,'the Live check failed'));
 L.ok('b) with the buttons restore and keep',await button('restore').count()===1&&await button('keep').count()===1);
 const mctx=await b.newContext({viewport:{width:1440,height:900}});const mp=await mctx.newPage();
-const lr=await L.login(mp,process.env.MEMBER_PASSWORD,process.env.MEMBER_LOGIN);L.ok('member: signs in',lr.status()<400);
+const lr=await L.login(mp,...member);L.ok('member: signs in',lr.status()<400);
 await mp.goto(B+'/inbox');await mp.click(`.ili:has-text("${b1}")`);await mp.waitForSelector('#not-owner');
 L.ok('member: the question shows no buttons, only that the owner answers',await mp.locator('.pane button').count()===0&&/Only the owner/.test(await mp.textContent('#not-owner')));
 await button('keep').click();await L.sleep(1500);

@@ -154,7 +154,7 @@ downloaded for Go. The install prints one `install: [time +s] <phase>` line per 
 
 - **The vault's keys, once.** The run that made the OpenBao vault prints a block marked `PARANOIA VAULT KEYS: SHOWN ONCE` with the recovery key and the static seal key. Store
   both off the machine. Later runs print `RESULT keys=shown at <time>`. The recovery key stays in `/root/openbao/init.json` (root only) and the seal key in
-  `/etc/credstore.encrypted/openbao-static-key.cred` (it decrypts on this host only). A restore on a new machine needs the seal key (`--restore ... <seal key file>`). The keys go
+  `/etc/credstore.encrypted/openbao-static-key.cred` (it decrypts on this host only). A restore from the nightly backup needs none of them (section 6): the backup holds the seal key. The keys go
   to the console and not to a page, so no process but root ever holds them. If the output was logged to a file, delete that file once the keys are stored.
 - `RESULT first_run=`: one line saying what to do with the address below. The install makes a one-time token (`ao admin first-run-token`; only its hash is stored).
 - `RESULT access_url=`: the one address the owner opens (the line holds only the URL; the way to reach it is said on the `install:` line above it), and for `--access local` the SSH tunnel to it. On a fresh install it ends in `/first-run?token=...`: the page asks for a password twice, creates the owner account, signs the owner in and spends the token (it works once and expires after 24 hours). Once an owner exists the link never works again and `access_url` is the plain address. For a lost password the CLI stays: `ao admin set-password owner`.
@@ -164,8 +164,21 @@ A second run of the same release changes nothing: it says what is there (`deploy
 ## 4. Upgrade
 Receive the new release as in section 3, then run its `ops/install.sh` (no options needed: the choices are recorded). On a product install, a release that is not the deployed
 one is deployed by `ops/deploy.sh`, whose first step is the backup (`ops/backup.sh`: the `ao` schema with `pg_dump -Fc`, both binaries, the revision, into `/root/fn-backup/`,
-the 10 newest sets kept). The install prints `RESULT upgrade=<old>-><new> backup=<dump>` and `RESULT rollback=`. On a dev box an upgrade is `ops/deploy.sh` (or Settings,
+the 10 newest sets kept; a file under one of those names is always whole, and a run that fails or is stopped leaves none). The install prints `RESULT upgrade=<old>-><new> backup=<dump>` and `RESULT rollback=`. On a dev box an upgrade is `ops/deploy.sh` (or Settings,
 Update), as before.
+
+**An install built from a release on GitHub updates with one press.** A release built from a clone of `https://github.com/<owner>/<repo>` records that address
+(`UPDATE_FROM`), and its Settings, Update Paranoia page asks GitHub for the newest release: it shows the running version, the newer one with the release's text, or
+that GitHub could not be asked. The page holds no token. A press makes root ask GitHub again, fetch the source, build it on this server (`ops/release-build.sh`, no
+harness is run), and deploy it with `ops/deploy.sh` (backup first, the previous version back when it fails).
+
+- **The press gives that repository's code full rights on this server.** Whoever can publish a release there is trusted with the machine. Nothing is fetched without a press.
+- Root installs only what GitHub calls its newest release, the one the page showed (tag and commit), on the repository's `main` and newer than what runs.
+- It needs `git`, `jq`, about 3 GB free in `/var/tmp` and the network access section 2 lists for the machine that builds.
+- The memory service is built from `<owner>/harness-memory` on GitHub at the release's pin; another address: `AO_HMS_SRC_URL=<url>` in the install's `instance.env`. If that source cannot be
+  fetched and the service is connected, nothing is installed.
+- GitHub answers about 60 unauthenticated requests an hour for one address; at the limit the request waits and starts by itself.
+- **An install of 2.4 has no such page yet:** update it once by hand, with the steps above, from a clone of the release's tag. Every later release is one press.
 
 **An install with the memory service connected needs a release that carries it.** Build that release with a checkout of harness-memory:
 `HMS_REPO=<checkout of harness-memory> ops/release-build.sh <out dir>`. The build's `RESULT memory_service=` line says `included` or `missing`. A release without it is refused
@@ -177,6 +190,11 @@ through `current`, so the switch and the way back each replace that one link. Th
 disk space for another version is refused before anything is changed (exit 3). So is an install whose record of what runs names another revision than `/healthz` answers, unless the current
 version's own `REVISION` is what answers: then the record is put right and the update goes on. Otherwise the refusal names the command that sets the record. A harness is carried into the new version only when its record names a tree inside the version's harness trees or the
 install's own harness directory; any other is left out and said on the terminal, and its record stays as it was.
+
+**What runs is root's own record,** `/var/lib/paranoia/deployed.ao_app` (an instance: `deployed.ao_app_<name>`). `REVISION` in the app's home is only a copy: no update reads
+what it says, so deleting or changing it skips no backup. An install that has that file and no record is refused before anything is changed; the refusal names the one command
+that writes the record. Everything below the app's home is written as the app's account, so an update never follows a link planted there with root's rights; where such a link
+is in the way, the update stops or says what it could not write.
 
 An update that stops or fails says what it found, on the terminal and, for production, on Settings, Update Paranoia: "nothing was deployed" when it stopped before the first
 change; otherwise the step, the revision that answers now, whether the database was restored (and from what time on writes are lost) and any part that could not be put back.
@@ -199,38 +217,55 @@ change; otherwise the step, the revision that answers now, whether the database 
   one. Read the head of each migration above the old release's schema (`migrations/`, the comment and its `-- down:` lines). From 2.4 back to 2.3: run the `-- down:` lines of 0760, or
   cards that were closed count as Qualified again; and put back a version of each workflow without steps decided per card and without "Made by" (0764), or the old engine cannot read it. The way
   back an update takes by itself needs none of this: nothing was used yet.
+- **From 2.5 back to 2.4, once 2.5 has been in use:** first turn the tasks "Weekly review" and "Curate memory" off (Settings → Deputy-owner): 2.4 would run both as plain prompts. Run the
+  `-- down:` lines of 0768 after the old release is deployed: without them the deputy-owner's query tool can read the text of memory notes in curation sessions. 2.4 also takes a note the
+  deputy-owner verified for one of yours. An SSH server with a list of allowed commands does not work in 2.4 at all; the down lines of 0771 turn it into one that takes any command, so remove
+  its key first. The older vault layout lets the broker read the backup password again, and a backup made by 2.5 holds the vault's seal key. The way back an update takes by itself needs none of this.
 - **Which migrations are additive.** Each migration file from 0720 on says so in its first line (`-- compat: additive` or `-- compat: breaking`, gate
   `ci/gates/migration-compat.sh`). A previous binary starts on what an additive migration adds and does not read it; the head of the file says what to undo when it has been used. A config export made by a newer release can hold files or keys an older release's import refuses: export again after
   rolling back. How each integration is set up in the GUI: `docs/integrations.md`.
 
 ## 6. Restore on a new machine
-What to take on the old machine, as root (each step only reads the live install):
-- `ops/backup.sh` (the `ao` schema with `pg_dump -Fc`, both binaries, the revision, into `/root/fn-backup/`). By hand, `AO_BACKUP_KEEP=11` keeps it from pruning a set
-  (the next deploy prunes back to 10).
-- A raft snapshot of the vault with the backup AppRole (`/root/openbao/backup-role-id`, `backup-secret-id`; the secret on stdin): `bao operator raft snapshot save <file>`.
-- `ops/config-export-live.sh` (the config files, read only by grant).
-- The static seal key (32 bytes: the `PARANOIA VAULT KEYS` block, or `systemd-creds decrypt --name=static-key <cred> -` on the old host), the vault's `admin-role-id` and
-  `admin-secret-id`, and its seal key id (`current_key_id` in its `openbao.hcl`; `ao-static-1` for a vault the installer made).
+The nightly backup and its password alone rebuild an install: sign-in, projects, cards, secrets, the repositories (the code host's and the projects'), cards' files, skills,
+your own connectors and the memory notes.
 
-**The nightly backup is not enough by itself.** `ops/nightly-backup.sh` (every night, kept on this disk and, once you add the credential `backup-offsite`, off the machine) holds both
-databases and the database roles, a sealed snapshot of the vault, Forgejo's data and config, `/etc/ao_app` and the memory notes. It does not hold:
-- what opens the vault snapshot: the seal key, its key id, and the vault's `admin-role-id` and `admin-secret-id`. Without the seal key the snapshot cannot be opened;
-- the password of the backup itself: it is in the vault (`agent_orchestrator/services/backup`, field `restic_password`), so it is lost with the machine;
-- the projects' git repositories (`/srv/ao_app/git`), artifacts and the skills repository.
+### Before the server is lost
+- **Give the backup a place off the machine:** the credential `backup-offsite` (**Resources → Credentials**; fields `repository`, `access_key_id`, `secret_access_key`). Without it the
+  only copy is on the disk that a restore is there to replace.
+- **Keep the backup password in two places away from the server.** The first nightly run makes it. Read it as root:
+  ```
+  sudo bash -c 'export BAO_ADDR=http://127.0.0.1:8200; BAO_TOKEN=$(bao write -field=token auth/approle/login role_id=@/root/openbao/backup-role-id \
+    secret_id=@/root/openbao/backup-secret-id) bao kv get -field=restic_password agent_orchestrator/services/backup; echo'
+  ```
+  The backup holds the vault and what opens it, so **this password and the storage's access open every secret in the vault**. Keep them as you keep the vault's keys.
+- Keep the storage's repository address and access keys with it.
 
-Keep the first two off the machine from the start. `ops/install.sh --restore` does not read the nightly backup: take the vault snapshot and the dumps out of it with `restic restore`, make
-the config directory with `ops/config-export-live.sh` while the old machine still runs, and restore Forgejo by hand. A rebuild from the nightly backup alone has not been tested end to end.
+### The restore
+On an empty server with a fresh OS, put a release on it (section 3, `release-recv.sh`; the same version as the old server ran, or a newer one), then as root:
+```
+sudo bash /usr/local/lib/paranoia/<commit>/ops/restore.sh
+```
+It asks for the repository, the password and the storage's access. It installs Paranoia with the old server's choices and puts the data back. If it stops, the same command goes on
+from there. It refuses, before it changes anything, a server that has an install, a snapshot with a part missing (it names the newest whole one) and a release older than the one that ran.
 
-On the new machine, a fresh OS, after `release-recv.sh`:
-1. `ops/install.sh --restore <config dir> <snapshot> <seal key file> --bao-admin <dir> [--seal-key-id <id>]`: the vault is restored into the new OpenBao (a restore goes into a
-   fresh install only) and the config is imported. A workflow saved before an evidence kind was retired is imported as it is, and the import says so: its gate
-   cannot pass until Update from template (no run can attach that kind any more).
-2. Card history (cards, runs, history, users) is in the dump only: stop the app and broker (`systemctl stop ao ao-broker`), then the dump restore of section 5, then this
-   release's `ops/deploy.sh` (it migrates a dump of an older release forward).
-3. The users and their password hashes come with the dump, so sign in with the old password (no first-run link is made: an owner exists).
+Options:
+- `--credentials <file>`: instead of the questions, a file of root's with mode 600 and the lines `repository=`, `password=`, `access_key_id=`, `secret_access_key=`.
+- `--snapshot <id>`: this snapshot instead of the newest. Once the installing has begun, a run that stopped goes on with the same snapshot; for another one take another empty server.
+- `--access local|tailscale`: not the access the old server had.
+- `--tailscale-authkey <file>`: joins the new server to the tailnet. Without it, a server that is on no tailnet is restored with local access.
+- `--ci-key <file>`: the CI user's public key, needed when the old install was a dev box.
 
-Not in any of these: hms memory (`/srv/ao_hms`), the skills repository (`/srv/ao_app/skills`, the import says "skills were not restored"), the projects' git repositories
-(`/srv/ao_app/git`), artifacts, `/etc/ao_app` (rendered again by the deploy, but `never-hosts` is the owner's) and Forgejo's data.
+### After it
+The restore ends with what came back, what did not and what is left to do.
+- **The agents start paused.** Look around, then turn Pause off (**Settings → Limits**). Turn it off on **one server only**: two that use the same model logins sign each other out.
+- **Accept the server.** Until then the nightly backup stays on this disk, and nothing in the storage is written or deleted:
+  ```
+  sudo bash /usr/local/lib/paranoia/<commit>/ops/restore.sh accept
+  ```
+  The next nightly backup then saves to the storage again.
+- **By hand:** the server's address and name on the tailnet, addresses stored under Settings that still name the old server, and the logins of your phone for the new notification server.
+- **Project images** that are not on the new server are built in the background (`journalctl -u paranoia-rebuild-images`); an image without a recipe is named at the end.
+- **Not in the backup:** run folders and unfinished workspaces, so what a run had not finished is lost.
 
 ## 7. A public address (not supported)
 The installer never opens Paranoia to the internet, and no release is tested that way. If you want a public address all the same, you need both of these, on the same machine:

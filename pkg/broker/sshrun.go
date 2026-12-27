@@ -11,9 +11,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"agent_orchestrator/pkg/contract"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -148,7 +150,14 @@ func sshRun(ctx context.Context, key, knownHosts []byte, host, dial, user, comma
 	out := &boundedOutput{max: lim.MaxOutput, over: cancel}
 	so, se := &boundedStream{b: out}, &boundedStream{b: out}
 	sess.Stdout, sess.Stderr = so, se
-	runErr := sess.Run(command)
+	runErr := sess.Start(command)
+	if runErr != nil {
+		if ctx.Err() == nil && strings.HasPrefix(runErr.Error(), "ssh: command ") { // the server said no to the request: nothing runs
+			return res, fmt.Errorf("the command on %s was not started: the server refused it", addr)
+		}
+	} else {
+		runErr = sess.Wait()
+	}
 	res.Stdout, res.Stderr = so.buf.String(), se.buf.String()
 	out.mu.Lock()
 	res.Truncated = out.tripped
@@ -166,5 +175,5 @@ func sshRun(ctx context.Context, key, knownHosts []byte, host, dial, user, comma
 		res.ExitCode = ee.ExitStatus()
 		return res, nil
 	}
-	return res, fmt.Errorf("the command on %s did not finish: %w", addr, runErr)
+	return res, contract.Unknown(fmt.Sprintf("the command on %s did not finish: %s", addr, runErr))
 }

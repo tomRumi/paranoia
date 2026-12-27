@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"agent_orchestrator/pkg/engine/fakes"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // PAR-207: every failed job reaches the engineer with the end of its log, and a log that cannot be read is tried again before the engineer goes on without it.
@@ -100,6 +101,7 @@ func redAt(t *testing.T, publish bool, set func(*fakes.CodeHost)) (*World, *fake
 }
 
 func TestALogThatCannotBeReadOnceCostsNoRound(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, publish := range []bool{false, true} {
 		t.Run(fmt.Sprintf("publish %v", publish), func(t *testing.T) {
 			w, _, id, node := redAt(t, publish, func(h *fakes.CodeHost) {
@@ -121,6 +123,7 @@ func TestALogThatCannotBeReadOnceCostsNoRound(t *testing.T) {
 	}
 }
 
+// Runs alone: it swaps the process's log output, which every test beside it would write into.
 func TestALogThatStaysUnreadableIsGivenUpAfterTwoMinutes(t *testing.T) {
 	why := "HTTP 403: " + strings.Repeat("a long reason from the code host, ", 40) + "THE LAST WORDS"
 	for _, c := range []struct{ publish, restart bool }{{false, false}, {false, true}, {true, false}, {true, true}} {

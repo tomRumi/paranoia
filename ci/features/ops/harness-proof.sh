@@ -128,7 +128,7 @@ rc=0; out=$(GITLEAKS=/nonexistent pc $T/K2 $T/o3/paranoia-$R2.tar $T/pcd); rc=$?
 grep -q 'secrets NOT RUN' <<<"$out" && pass "... and says secrets.sh was NOT RUN where gitleaks is not there" || fail "public-copy hid that secrets did not run: $out"
 GL=/usr/local/lib/paranoia/gitleaks; rm -rf $T/pcd; mkdir $T/pcd
 if [ -x $GL ]; then
-  out=$(GITLEAKS=$GL pc $T/K2 $T/o3/paranoia-$R2.tar $T/pcd); grep -q 'secrets ok' <<<"$out" && pass "public-copy: secrets.sh runs on the copy (no .git: a scratch git directory) and is ok" || fail "public-copy secrets: $out"
+  out=$(MERGE_GATES_BASE=origin/main GITLEAKS=$GL pc $T/K2 $T/o3/paranoia-$R2.tar $T/pcd); grep -q 'secrets ok' <<<"$out" && pass "public-copy: secrets.sh runs on the copy (no .git: a scratch git directory) and is ok" || fail "public-copy secrets: $out"
   git clone -q $T/K2 $T/K6; printf 'GITHUB_TOKEN=%s\n' "ghp_$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 36)" > $T/K6/leak.env; git -C $T/K6 add -A; "${GC[@]}" -C $T/K6 commit -qm leak; git -C $T/K6 update-ref refs/remotes/origin/main HEAD; R6=$(git -C $T/K6 rev-parse HEAD)
   rb $T/K6 $T/o8 >/dev/null; rm -rf $T/pci; out=$(GITLEAKS=$GL pc $T/K6 $T/o8/paranoia-$R6.tar $T/pci); rc=$?
   [ $rc != 0 ] && grep -q 'leak.env' <<<"$out" && [ -z "$(ls -A $T/pci)" ] && pass "public-copy: a token in the tree is found, shown by file, and the directory is emptied again" || fail "planted token: rc=$rc: $out"

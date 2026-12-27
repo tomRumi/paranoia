@@ -279,8 +279,8 @@ func (s *Step) limits(name string) *contract.LimitCounts {
 	return &c
 }
 
-// startedCall is the form of a tool line that starts a call ("Bash {…}"); the lines that end one ("result ok", "shell failed") are of the same kind and are not calls.
-var startedCall = regexp.MustCompile(`^[^\s{]+ \{`)
+// startedCall is the form of a tool line that starts a call ("Bash {…}"); the lines that end one ("result ok", "shell failed") are of the same kind and are not calls. "helper: " marks a helper's line.
+var startedCall = regexp.MustCompile(`^(helper: )?[^\s{]+ \{`)
 
 // lastCall is the text of the last tool call the run's event log shows as started, "" when there is none.
 func (s *Step) lastCall(name string) string {

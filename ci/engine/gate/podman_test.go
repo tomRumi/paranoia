@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/store/dbtest"
 )
 
 // Found by the independent check of the second fix round (slice1b-check, finding 1): podman trouble destroyed healthy runs. An answer from `podman inspect` that is not an
@@ -41,6 +42,7 @@ func runningCards(t *testing.T, w *World, n int) []int64 {
 }
 
 func TestPodmanTroubleLeavesHealthyRunsAlone(t *testing.T) {
+	dbtest.Parallel(t)
 	for _, mode := range []string{"error", "hang"} {
 		mode := mode
 		t.Run(mode, func(t *testing.T) {

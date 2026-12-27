@@ -23,13 +23,13 @@ import (
 var secretColumns = []string{
 	"users.password_hash", "users.ntfy_topic", // an argon2id hash; the owner's phone-push topic, which anyone who knows can read and write
 	"secret_refs.bao_path", "secret_refs.bao_field", // where each secret lives in the vault
-	"mcp_servers.cred_path", "mcp_servers.cred_field", "mcp_servers.url", "mcp_servers.command", // the vault location of a credential; free text an owner may paste a token into
+	"mcp_servers.cred_path", "mcp_servers.cred_field", "mcp_servers.url", "mcp_servers.command", "mcp_servers.ssh_commands", // the vault location of a credential; free text an owner may paste a token into
 	"alerts.push_config",                      // the push server and topic an alert was pushed with
 	"runs.grant_json",                         // the run's grant: its vault references and file names
 	"session_access.pin",                      // holds the tool server's address
 	"run_checks.command", "run_checks.output", // what a run had run and what it printed: may hold what the run read, the open web included
 }
-var deniedTables = []string{"auth_sessions", "first_run_tokens", "file_trash"} // session and first-run token hashes; the clean-up's own queue of deleted files
+var deniedTables = []string{"auth_sessions", "first_run_tokens", "file_trash", "memory_record", "memory_baseline", "memory_submit"} // session and first-run token hashes; the clean-up's own queue of deleted files; who decided each memory note, with its text
 
 // looksSecret is the shape of a column name that may hold a secret; a readable column that matches must be named in notSecret, so a new column called token or password never slips in.
 var looksSecret = regexp.MustCompile(`token|secret|password|passwd|cred|topic|bao_|push_config|grant_json|_key$|^key$|private|cert`)

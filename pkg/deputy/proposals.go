@@ -1,17 +1,23 @@
 package deputy
 
 import (
-	"agent_orchestrator/pkg/cut"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/cut"
+	"agent_orchestrator/pkg/store"
 )
 
 // Proposal sources: a write tool of the deputy-owner's own server, or a call to a tool server that carries a credential (held by the broker).
@@ -30,7 +36,7 @@ type Proposal struct {
 	Name, Tool        string // deputy: the tool in Name, and in Tool the words of what a widening change would allow; toolserver: the server in Name and its tool in Tool
 	Args              json.RawMessage
 	Status, Result    string
-	At                time.Time
+	At                time.Time // when it was proposed; of a running one, when the owner confirmed it
 }
 
 // Full is the whole of what Do it would do, never cut: the tool (or server and tool) and every argument, indented. The thread shows this; the owner confirms what they can read.
@@ -68,8 +74,15 @@ func (p Proposal) Line() string {
 // Proposals stores the held writes (ao.proposals, migration 0744) and decides them.
 type Proposals struct {
 	DB *pgxpool.Pool
-	// Exec does a confirmed proposal outside any run: the deputy-owner's tools server for SourceDeputy, the broker for SourceToolServer (cmd/ao wires both). Its error is the failure in words.
+	// Exec does a confirmed proposal outside any run: the deputy-owner's tools server for SourceDeputy, the broker for SourceToolServer (cmd/ao wires both). Its error is the failure in
+	// words: contract.ErrOutcomeUnknown when it may have happened, contract.ErrServerAnswered when a server was reached and said no, any other error when it did not happen.
 	Exec func(ctx context.Context, p Proposal) (string, error)
+	// Limit is how long one confirmed proposal may take; 0 is the tool call time limit (Limits page) and a margin for the broker's own answer to arrive.
+	Limit time.Duration
+	// Retry is how long the record of an outcome is tried again while the database refuses it; 0 is ten minutes.
+	Retry time.Duration
+
+	wg sync.WaitGroup
 }
 
 // Propose stores one held write of the run's chat and returns its id. Only a run whose writes are held proposes: open egress (an attended turn), or research-marked (slice 10C); a
@@ -89,7 +102,16 @@ func (s *Proposals) Propose(ctx context.Context, runID int64, source, name, tool
 
 // Pending lists the chat's proposals nobody decided yet, oldest first.
 func (s *Proposals) Pending(ctx context.Context, chatID int64) ([]Proposal, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id, chat_id, run_id, source, name, tool, args, status, result, created_at FROM ao.proposals WHERE chat_id=$1 AND status='pending' ORDER BY id`, chatID)
+	return s.list(ctx, chatID, `'pending'`, "created_at")
+}
+
+// Running lists the chat's proposals the owner confirmed and that are being done now, oldest first.
+func (s *Proposals) Running(ctx context.Context, chatID int64) ([]Proposal, error) {
+	return s.list(ctx, chatID, `'running'`, "coalesce(decided_at, created_at)")
+}
+
+func (s *Proposals) list(ctx context.Context, chatID int64, status, at string) ([]Proposal, error) {
+	rows, err := s.DB.Query(ctx, `SELECT id, chat_id, run_id, source, name, tool, args, status, result, `+at+` FROM ao.proposals WHERE chat_id=$1 AND status=`+status+` ORDER BY id`, chatID)
 	if err != nil {
 		return nil, err
 	}
@@ -135,33 +157,124 @@ func (s *Proposals) claim(ctx context.Context, id, chatID, by int64, to string) 
 	return p, tx.Commit(ctx)
 }
 
-// DoIt runs a pending proposal as the deputy-owner, confirmed by the owner `by`: the history says so under the owner's name, the action itself is recorded by its own service under the
-// deputy-owner's (the class switches still apply: a refusal is the result), and the outcome goes into the thread as a system line the next turn is told.
+// DoIt runs a pending proposal as the deputy-owner, confirmed by the owner `by`, and returns when it has ended: the history says so under the owner's name, the action itself is recorded
+// by its own service under the deputy-owner's (the class switches still apply: a refusal is the result), and the outcome goes into the thread as a system line the next turn is told.
 func (s *Proposals) DoIt(ctx context.Context, id, chatID, by int64) (string, error) {
-	p, err := s.claim(ctx, id, chatID, by, "running")
+	p, err := s.confirm(ctx, id, chatID, by)
 	if err != nil {
 		return "", err
 	}
-	// from here the owner has decided: the doing and its record must not depend on the request that carried the click (a closed tab cancels it), so they run on a context of their own
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-	defer cancel()
-	s.DB.Exec(ctx, `INSERT INTO ao.history(actor_id, kind, action, run_id, summary) VALUES ($1,'run','proposal.confirmed',$2,$3)`, by, p.RunID,
-		"The owner confirmed a proposal of the deputy-owner's chat run, done as the deputy-owner: "+p.Line())
-	if s.Exec == nil {
-		return s.finish(ctx, p, "", fmt.Errorf("this app has no way to run a confirmed proposal"))
-	}
-	out, err := s.Exec(ctx, p)
-	return s.finish(ctx, p, out, err)
+	return s.carryOut(context.WithoutCancel(ctx), p)
 }
 
-func (s *Proposals) finish(ctx context.Context, p Proposal, out string, err error) (string, error) {
-	status, line := "done", "The owner confirmed: "+p.Line()+"\nDone. Result: "+out
+// Start is DoIt for a page: it claims the proposal and returns, and the doing goes on whether the page stays open or not. Its error is that there was nothing to claim.
+func (s *Proposals) Start(ctx context.Context, id, chatID, by int64) error {
+	p, err := s.confirm(ctx, id, chatID, by)
 	if err != nil {
-		status, line = "failed", "The owner confirmed: "+p.Line()+"\nIt did not happen: "+err.Error()
+		return err
 	}
-	s.DB.Exec(ctx, `UPDATE ao.proposals SET status=$2, result=$3 WHERE id=$1`, p.ID, status, strings.TrimSpace(out+" "+errText(err)))
-	s.say(ctx, p.ChatID, line)
+	bg := context.WithoutCancel(ctx)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.carryOut(bg, p)
+	}()
+	return nil
+}
+
+// Wait returns when nothing Start began is still being done.
+func (s *Proposals) Wait() { s.wg.Wait() }
+
+func (s *Proposals) confirm(ctx context.Context, id, chatID, by int64) (Proposal, error) {
+	p, err := s.claim(ctx, id, chatID, by, "running")
+	if err != nil {
+		return p, err
+	}
+	// from here the owner has decided: the doing and its record must not depend on the request that carried the click (a closed tab cancels it)
+	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	s.DB.Exec(hctx, `INSERT INTO ao.history(actor_id, kind, action, run_id, summary) VALUES ($1,'run','proposal.confirmed',$2,$3)`, by, p.RunID,
+		"The owner confirmed a proposal of the deputy-owner's chat run, done as the deputy-owner: "+p.Line())
+	return p, nil
+}
+
+func (s *Proposals) carryOut(ctx context.Context, p Proposal) (out string, err error) {
+	defer func() { s.finish(ctx, p, out, err) }()
+	if s.Exec == nil {
+		return "", errors.New("this app has no way to run a confirmed proposal")
+	}
+	limit := s.Limit
+	if limit == 0 {
+		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if limit, err = store.ToolCallLimit(lctx, s.DB); err != nil {
+			return "", errors.New("the tool call time limit (Limits page) could not be read, so it was not started")
+		}
+		limit += time.Minute
+	}
+	ectx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	// outside any request and its recovery: a panic here would stop the app
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "serve: proposal %d: panic: %v\n%s", p.ID, r, debug.Stack())
+			out, err = "", contract.Unknown("the app failed while doing it: the outcome is UNKNOWN")
+		}
+	}()
+	out, err = s.Exec(ectx, p)
+	if err != nil && errors.Is(ectx.Err(), context.DeadlineExceeded) && !errors.Is(err, contract.ErrOutcomeUnknown) {
+		err = contract.Unknown(fmt.Sprintf("it did not end within %s (the tool call time limit, set by the Limits page): the outcome is UNKNOWN (%s)", limit, err))
+	}
 	return out, err
+}
+
+// finish records the outcome, the row and the thread's line together, and tries again while the database refuses: a row left `running` would say for ever that it is being done.
+func (s *Proposals) finish(ctx context.Context, p Proposal, out string, err error) {
+	status, said := "done", "Done. Result: "+out
+	switch {
+	case errors.Is(err, contract.ErrOutcomeUnknown):
+		status, said = "failed", "The outcome is UNKNOWN, it may or may not have happened: "+err.Error()+"\nIt is not sent again: check before you ask for it again."
+	case errors.Is(err, contract.ErrServerAnswered):
+		status, said = "failed", "It was sent, and "+err.Error()
+	case err != nil:
+		status, said = "failed", "It did not happen: "+err.Error()
+	}
+	retry := s.Retry
+	if retry == 0 {
+		retry = 10 * time.Minute
+	}
+	// a result Postgres refuses (a zero byte, bytes that are not UTF-8) would be tried again for ever and lost
+	said = cut.Text(said)
+	result := cut.Text(strings.TrimSpace(out + " " + errText(err)))
+	for end, wait := time.Now().Add(retry), 100*time.Millisecond; ; wait = min(wait*2, 30*time.Second) {
+		werr := s.record(ctx, p, status, result, "The owner confirmed: "+p.Line()+"\n"+said)
+		if werr == nil {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "serve: proposal %d: its outcome (%s) is not recorded yet: %v\n", p.ID, status, werr)
+		if time.Now().After(end) {
+			return // the next start marks it
+		}
+		time.Sleep(wait)
+	}
+}
+
+func (s *Proposals) record(ctx context.Context, p Proposal, status, result, line string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	tag, err := tx.Exec(ctx, `UPDATE ao.proposals SET status=$2, result=$3 WHERE id=$1 AND status='running'`, p.ID, status, result)
+	if err != nil || tag.RowsAffected() == 0 { // no longer running: somebody else wrote its end and its line
+		return err
+	}
+	if _, err := tx.Exec(ctx, sayLine, p.ChatID, line); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func errText(err error) string {
@@ -182,9 +295,11 @@ func (s *Proposals) Drop(ctx context.Context, id, chatID, by int64) error {
 	return nil
 }
 
-// say appends a system line with no user message to end (reply_to NULL): the next turn of the chat is told it (pkg/chat turn).
+// sayLine appends a system line with no user message to end (reply_to NULL): the next turn of the chat is told it (pkg/chat turn).
+const sayLine = `INSERT INTO ao.messages(chat_id, role, body, created_by) SELECT id, 'system', $2, agent_id FROM ao.chats WHERE id=$1`
+
 func (s *Proposals) say(ctx context.Context, chatID int64, body string) {
-	s.DB.Exec(ctx, `INSERT INTO ao.messages(chat_id, role, body, created_by) SELECT id, 'system', $2, agent_id FROM ao.chats WHERE id=$1`, chatID, body)
+	s.DB.Exec(ctx, sayLine, chatID, body)
 }
 
 // Recover is the clean-up at start: a proposal a crash left `running` (claimed by Do it, never finished) is marked failed, and the thread says it may or may not have happened. It returns how many.

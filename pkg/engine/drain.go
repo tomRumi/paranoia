@@ -19,7 +19,7 @@ func Tick(ctx context.Context, en Engine) (bool, error) {
 // Sweep runs the janitor once in the calling goroutine.
 func Sweep(ctx context.Context, en Engine) {
 	if e, ok := en.(*eng); ok {
-		e.janitor(ctx)
+		e.janitorRound(ctx)
 		e.bg.Wait() // the removals it started
 	}
 }
