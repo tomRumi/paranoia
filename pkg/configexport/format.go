@@ -191,6 +191,7 @@ type Project struct {
 	MaxAgents       int             `json:"max_agents"`
 	ReviewRounds    int             `json:"review_rounds"`
 	WipLimit        int             `json:"wip_limit"`
+	SharedPlaces    string          `json:"shared_places,omitempty"`
 	Skills          []string        `json:"skills,omitempty"` // an export from before migration 0731 only: since then on the env (EnvVersion.Skills)
 	Archived        bool            `json:"archived"`
 	Evidence        json.RawMessage `json:"evidence"`

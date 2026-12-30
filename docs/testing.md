@@ -13,6 +13,9 @@ they came from (M0.1 ... M5.5); `ci/features.yaml` maps each script to its featu
   then the backend and UI suites of the features whose owned paths changed. A docs-only change runs the gates only; a change to `go.mod`, `vendor/` or a CI rig path no feature
   owns runs every suite. The chain (`ci/chain.sh`) takes `/srv/ao_ci/ci.lock` once, and the job removes what it made when it ends; a killed job's leftovers are removed by the next one. Main's protection
   requires the check `gates / all (pull_request)` (`ops/forgejo/repo.sh`). `.forgejo/workflows/smoke.yml` runs vet and build on every push.
+- **A card's own test scripts, before the review:** on a card's pull request to `next` that changes a file in a suite's folder (`ci/features/<feature>/`), `.forgejo/workflows/card-scripts.yml`
+  runs `ci/merge-gates.sh scripts` as `ao_ci`: the build, then only the listed suite scripts the branch adds or changes, a `nightly` one in its full form, through the same chain as the
+  merge gates, with no gates and no Go tests. A changed `lib/` file selects no script: the scripts that use it run on the pull request to `main`. Scripts under `ci/box/` and `ci/real/` never run here.
 - **What a CI job can reach:** `ao_ci` and its containers open no connection to a private network and have no Tailscale (`docs/install.md` section 1); its own services, the
   Forgejo of the box and the Internet stay. `ci/features/ops/ci-network.sh` proves it: `rig` anywhere without root, `server` as `ao_ci` on the CI server.
 - **One package while writing a test:** `ci/modtest.sh WORKTREE ./pkg/x/ [TestName]`, run as root, copies the worktree for `ao_ci` and runs that package against the CI

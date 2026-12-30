@@ -20,10 +20,14 @@ func aheadForSlot(tx Tx, c *card) (box, own int) {
 	return box, own
 }
 
-// aheadForWip: how many higher-priority cards of c's project wait for a work-in-progress place.
-func aheadForWip(tx Tx, c *card) (n int) {
-	tx.Q1(`SELECT count(*) FROM ao.cards WHERE project_id=$1 AND state='waiting_wip' AND `+PriorityRank+` > (SELECT `+PriorityRank+` FROM ao.cards WHERE id=$2)`, []any{c.Project, c.ID}, &n)
-	return n
+// aheadForWip: how many cards of c's project go before c for a work-in-progress place, and whether one of them waited for a person (wip_back). Such a card goes before every card
+// that has not started, from the answer on (it is ready until its tick takes the place); among its own kind, and among the others, a higher priority goes first.
+func aheadForWip(tx Tx, c *card) (n int, returning bool) {
+	const back = `x.wip_back AND (x.state='waiting_wip' OR x.state='ready' AND x.restore_key IS NULL AND NOT coalesce(x.places ? 'waiting', false))`
+	higher := `array_position(ARRAY['low','normal','high'], x.priority) > array_position(ARRAY['low','normal','high'], me.priority)`
+	tx.Q1(`SELECT count(*), coalesce(bool_or(x.wip_back), false) FROM ao.cards x, ao.cards me WHERE me.id=$2 AND x.project_id=$1 AND x.id<>me.id AND
+		CASE WHEN me.wip_back THEN `+back+` AND `+higher+` ELSE `+back+` OR x.state='waiting_wip' AND `+higher+` END`, []any{c.Project, c.ID}, &n, &returning)
+	return n, returning
 }
 
 // slotWords is what a card that gets no agent slot says: the limit that is full, or, when one is free, that it is left for a higher-priority card.

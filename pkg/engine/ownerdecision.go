@@ -17,6 +17,9 @@ import (
 // gateDecision is the decision of the latest finished run of this placement, when that run's verdict is what brought the card to gate n. A run made before a hand move of the card is not
 // used: what it asked about may not be what the card carries now. Nothing (nil, 0) when there is none or it is not whole.
 func (e *eng) gateDecision(tx Tx, c *card, g *graph.Graph, n *graph.Node) (json.RawMessage, int64) {
+	if n.Type == graph.Checks {
+		return e.escalation(tx, c, g, n)
+	}
 	var run int64
 	var node, verdict string
 	var raw []byte

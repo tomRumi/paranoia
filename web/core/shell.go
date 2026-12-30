@@ -128,8 +128,9 @@ const InboxListSQL = `i.status='open' AND i.kind<>'notice'`
 
 // OwnerOpenSQL is the one definition of "waits on the owner", over ao.inbox_items aliased i: an open gate approval or engine decision, or an open agent question that can be answered NOW.
 // A question can be answered only once its card waits for the owner (engine answer: waiting_owner); while the agent is still in its turn the question is open but not waiting on anyone.
+// On a Checks step a check's question can be answered as soon as that check's own run is parked: the card goes on running the other checks.
 // A question with no card (a run without one) cannot be answered in the app yet (no answer path), so it is open but waits on nobody here; the board strip names it without a link. The board pill, the strip, the card page, the tile link and the sidebar all read this.
-const OwnerOpenSQL = `i.status='open' AND (i.kind IN ('approval','decision') OR (i.kind='question' AND EXISTS (SELECT 1 FROM ao.cards qc WHERE qc.id=i.card_id AND qc.state='waiting_owner')))`
+const OwnerOpenSQL = `i.status='open' AND (i.kind IN ('approval','decision') OR (i.kind='question' AND EXISTS (SELECT 1 FROM ao.cards qc WHERE qc.id=i.card_id AND (qc.state='waiting_owner' OR EXISTS (SELECT 1 FROM ao.runs qr, ao.workflow_versions qv WHERE qr.id=i.run_id AND qr.status='parked' AND qv.id=qc.workflow_version_id AND qv.graph->'nodes' @> jsonb_build_array(jsonb_build_object('id', qc.engine_node, 'type', 'checks')))))))`
 
 // WaitingCallSQL is the one definition of "a held call waits for this owner's Do it" (PAR-186), after FROM: $1 is the user; a schedule's session and an alert look's are every owner's, as in chat.Owns. It is read only for a
 // user who may decide. The Inbox shows one line per session; the line goes when nothing in it is pending: decided, or dropped because the session ended or its project was archived.

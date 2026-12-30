@@ -109,3 +109,14 @@ grep -q '^cards-ui|' <<<"$n" && grep -q '^engine-backend|' <<<"$n" || fail "(n) 
 echo "ok   merge-gates-selftest: (n) a rig file named by the map is still rig"
 for x in "$p" "$q" "$d" "$e" "$h" "$(plan go.mod)"; do no_all "$x" || fail "(d) a step runs ./..."; done
 echo "ok   merge-gates-selftest: (d) no step runs ./..."
+# (o) a card's own check (features.py card-steps, ci/merge-gates.sh scripts): only the suite scripts the branch adds or changes
+card() { python3 -I ci/features/features.py card-steps origin/next --files "$@"; }
+only() { grep -v '^#' <<<"$1" | sed 's/|.*run\.sh / /'; }   # "<step> <suite> [--full] --no-go <scripts>", a line per step
+o=$(card ci/features/projects/provision.sh pkg/store/x.go) || fail "(o) card-steps failed"
+[ "$(only "$o")" = "card-projects-backend projects-backend --no-go ci/features/projects/provision.sh" ] || fail "(o) a changed script beside Go code gave: $(only "$o")"
+o=$(card ci/features/runs/exit-table.sh) || fail "(o) card-steps failed on a nightly script"
+[ "$(only "$o")" = "card-runs-backend-full runs-backend --full --no-go ci/features/runs/exit-table.sh" ] || fail "(o) a nightly script gave: $(only "$o")"
+o=$(card ci/features/projects/deleted-by-the-card.sh ci/features/run.sh ci/features/ops/lib/update-rig.sh ci/box/M3.1.sh ci/box/real-leak.sh) || fail "(o) card-steps failed on a list with no script"
+[ -z "$(only "$o")" ] && grep -q '^# ci/features/ops/lib/update-rig\.sh changed: .*pull request to main' <<<"$o" || fail "(o) a deleted script, run.sh, a lib file and ci/box gave: $o"
+! python3 -I ci/features/features.py card-steps no-such-base >/dev/null 2>&1 || fail "(o) a base that is not there passed"
+echo "ok   merge-gates-selftest: (o) a card's own check selects only its own added or changed scripts, with no Go tests"

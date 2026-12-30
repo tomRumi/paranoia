@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,20 +48,25 @@ type Connector struct {
 type CodeHost struct {
 	CI string // the CI of every request's head: pending, success, failure, cancelled or none ("" = success)
 	// The branch and the request's head (PAR-57). Every call reads them.
-	Moved        string      // "" = the branch is at head-<card>; else the head Update answers with and the request shows
-	Pushed       string      // someone pushed this commit to the card's branch after the runs: nobody has seen it
-	Stale        string      // non-empty: ci_status shows this commit, not the branch's head (an older commit's CI)
-	Conflict     []string    // Update answers a conflict in these files
-	Diverged     bool        // Update answers that host and box both moved on
-	ConflictCard string      // "" = Conflict is every card's; else this card's only
-	Base         string      // the commit of main Update says it merged in; "" = none
-	Renamed      [][2]string // the numbered files Update says it renamed with that merge
-	Unnumbered   string      // non-empty: Update cannot give a new numbered file its number, for this reason
-	BaseMoves    int         // the next merges answer base_moved, this many
-	FenceCard    string      // only this card's request changes a fence path
-	Silent       bool        // the host answers nothing: every verb but manifest fails, and Update too
-	Log          string      // ci_log's log
-	LogFails     int         // the next ci_log calls fail with LogError, this many
+	Folders      []string            // names Compare answers are folders
+	Branch       map[string][]string // files a card's branch changed, by card key: Compare finds them beside what the card named
+	CompareErr   error               // non-nil: Compare fails with it
+	Hand         string              // what HandMerge says was settled by hand
+	NotOnlyMerge bool                // HandMerge cannot show that only main was merged
+	Moved        string              // "" = the branch is at head-<card>; else the head Update answers with and the request shows
+	Pushed       string              // someone pushed this commit to the card's branch after the runs: nobody has seen it
+	Stale        string              // non-empty: ci_status shows this commit, not the branch's head (an older commit's CI)
+	Conflict     []string            // Update answers a conflict in these files
+	Diverged     bool                // Update answers that host and box both moved on
+	ConflictCard string              // "" = Conflict is every card's; else this card's only
+	Base         string              // the commit of main Update says it merged in; "" = none
+	Renamed      [][2]string         // the numbered files Update says it renamed with that merge
+	Unnumbered   string              // non-empty: Update cannot give a new numbered file its number, for this reason
+	BaseMoves    int                 // the next merges answer base_moved, this many
+	FenceCard    string              // only this card's request changes a fence path
+	Silent       bool                // the host answers nothing: every verb but manifest fails, and Update too
+	Log          string              // ci_log's log
+	LogFails     int                 // the next ci_log calls fail with LogError, this many
 	LogError     string
 	Jobs         []map[string]any // ci_log's failed jobs; nil: the one job ci.yml / quick with Log
 	NoWork       bool             // the branch holds nothing beyond main
@@ -143,6 +149,40 @@ func (c *Connector) Unseen(_ context.Context, _, head, seen string) ([]contract.
 		return nil, nil
 	}
 	return []contract.Commit{{SHA: head, Author: "someone", Subject: "a commit nobody saw"}}, nil
+}
+
+// Compare finds what the test put into CodeHost.Clashes for the cards given, and Folders as they are.
+func (c *Connector) Compare(_ context.Context, _ string, cards []contract.CardPlaces) (contract.Comparison, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out contract.Comparison
+	if c.Code == nil {
+		return out, nil
+	}
+	for _, p := range cards[0].Places {
+		if slices.Contains(c.Code.Folders, p.Path) {
+			out.Folders = append(out.Folders, p.Path)
+			continue
+		}
+		for _, other := range cards[1:] {
+			if slices.ContainsFunc(other.Places, func(o contract.Place) bool {
+				return o.Path == p.Path && (o.From == 0 || p.From == 0 || o.From <= p.To+1 && p.From <= o.To+1)
+			}) || slices.Contains(c.Code.Branch[other.Key], p.Path) {
+				out.Clashes = append(out.Clashes, contract.Clash{Card: other.Key, File: p.Path})
+			}
+		}
+	}
+	return out, c.Code.CompareErr
+}
+
+// HandMerge says only main was merged since seen when head is CodeHost.Moved, with CodeHost.Hand as what was settled by hand.
+func (c *Connector) HandMerge(_ context.Context, _, head, seen string) (string, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Code == nil || head != c.Code.Moved || c.Code.NotOnlyMerge {
+		return "", false, nil
+	}
+	return c.Code.Hand, true, nil
 }
 
 // Updates says how often the branch was brought up to date.

@@ -1,12 +1,14 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"agent_orchestrator/pkg/contract"
+	"agent_orchestrator/pkg/graph"
 )
 
 type card struct {
@@ -29,6 +31,9 @@ type card struct {
 	RoundsMax int // the project's Review rounds; 0 when it is empty: no limit
 	Active    bool
 	Connector *string
+	beside    bool       // the tick of a Checks step: a wait is noted in waited and not written
+	cant      *cantStart // as beside: why the check at hand cannot start
+	waited    *waiting
 	GateSeq   int    // how many times the card entered a gate node (migration 0004): part of every outside key of a gate
 	BlockedIn string // the stage a blocked card was blocked in ("" when it is not blocked)
 	Choice    []byte // ao.cards.step_choice: the steps of its workflow this card leaves out
@@ -145,4 +150,36 @@ func containerName(runKey string) string {
 		}
 	}
 	return "ao-" + b.String()
+}
+
+// cardGraph is the workflow the card runs: its pinned version without the steps its choice leaves out.
+func (e *eng) cardGraph(ctx context.Context, tx Tx, c *card) *graph.Graph {
+	return e.reducedFor(ctx, tx, c.WFV, c.Choice)
+}
+
+func (e *eng) reducedFor(ctx context.Context, tx Tx, version int64, choice []byte) *graph.Graph {
+	g, err := e.reduced.For(version, e.graphFor(ctx, tx, version), choice)
+	if err != nil {
+		panic(err)
+	}
+	return g
+}
+
+func (e *eng) graphFor(ctx context.Context, tx Tx, id int64) *graph.Graph {
+	e.gmu.Lock()
+	g := e.graphs[id]
+	e.gmu.Unlock()
+	if g != nil {
+		return g
+	}
+	var b []byte
+	tx.Q1(`SELECT graph FROM ao.workflow_versions WHERE id=$1`, []any{id}, &b)
+	g, err := graph.Parse(b)
+	if err != nil {
+		panic(err)
+	}
+	e.gmu.Lock()
+	e.graphs[id] = g // versions are immutable: cached by id for good
+	e.gmu.Unlock()
+	return g
 }

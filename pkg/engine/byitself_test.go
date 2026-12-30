@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"github.com/jackc/pgx/v5"
 	"sync"
 	"testing"
 	"time"
@@ -91,6 +92,18 @@ func TestTheDeputyOwnerLeavesACardTheOwnerStopped(t *testing.T) {
 	}
 }
 
+func (r *rig) free() (free int) {
+	r.t.Helper()
+	err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) (err error) {
+		_, free, err = engine.NextStart(r.ctx, r.eng, tx, int64(r.count(`SELECT id FROM ao.projects WHERE slug='demo'`)))
+		return err
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return free
+}
+
 // Conditions 2 and 3: a start takes a free place, counted under the project's lock, and one place starts one card.
 func TestTheDeputyOwnerStartsOnlyIntoAFreePlace(t *testing.T) {
 	r := runRig(t, 1)
@@ -98,11 +111,15 @@ func TestTheDeputyOwnerStartsOnlyIntoAFreePlace(t *testing.T) {
 	refusedWith(t, r.itself("move", a, "build"), "no cards of this project into an order")
 	r.order(a, b)
 	refusedWith(t, r.itself("move", out, "build"), "not in the owner's order")
-	// a blocked card outside the order, on its way to Build, holds the place
-	r.at(out, "n2", "blocked", "build", "build")
+	// a card outside the order, about to take the Build place, holds it; one that waits for a person there is set aside (PAR-320)
+	r.at(out, "n4", "ready", "build", "")
 	refusedWith(t, r.itself("move", a, "build"), "no place is free")
-	r.at(out, "n4", "waiting_gate", "build", "")
-	refusedWith(t, r.itself("move", a, "build"), "no place is free")
+	for _, parked := range []string{"waiting_gate", "waiting_owner", "blocked"} {
+		r.at(out, "n4", parked, "build", map[bool]string{true: "build"}[parked == "blocked"])
+		if free := r.free(); free != 1 {
+			t.Errorf("a %s card in Build: %d places free, want 1", parked, free)
+		}
+	}
 	r.exec(`UPDATE ao.cards SET state='idle', stage_key='backlog' WHERE id=$1`, out)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)

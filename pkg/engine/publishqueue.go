@@ -11,7 +11,7 @@ import (
 
 // liveAtPublish joins a card m to the publish effect f of its present visit of its present node.
 const liveAtPublish = `ao.cards m JOIN ao.effects f ON f.card_id=m.id AND f.kind='publish' AND starts_with(f.key, 'card:'||m.uid||':p'||m.placement_seq||':'||m.engine_node||':g')
-	AND f.key ~ (':v'||m.gate_seq||':publish(:again[0-9]+)?$') AND m.state IN ` + actionable
+	AND f.key ~ (':v'||m.gate_seq||':publish(:again[0-9]+)?$') AND m.state <> 'waiting_wip' AND m.state IN ` + actionable
 
 // publishTurn says which card c waits for, by its key; "" means c looks at the code host now: it holds the turn, it waits for a person beside the queue, or the project has no code host.
 func (e *eng) publishTurn(tx Tx, c *card, key string) string {

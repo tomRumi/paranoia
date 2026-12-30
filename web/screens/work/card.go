@@ -197,6 +197,9 @@ func (c *cardPage) AgentBlocked() bool {
 	return strings.HasPrefix(c.BlockedText, "The agent ") && len(c.Runs) > 0
 }
 
+// wipBackWords follows the reason of a Blocked card that gave up its WIP place (wip.go in pkg/engine). Short: with the reason it stays under the length from which blocked.go cuts, so what to do is read whole.
+const wipBackWords = " Its WIP place is free."
+
 type cardPage struct {
 	Key, Title, Body, Scope, Slug, Workflow, Agent, StateDetail, Cmd, StageIcon, BlockedText string
 	StepHTML                                                                                 template.HTML // StepLine with the pull request address in it as a link (linkPull)
@@ -208,6 +211,7 @@ type cardPage struct {
 	Placement, Attempts                                int
 	Running, Blocked, Editing, CanRestore, RestoreOpen bool
 	Unseen                                             *unseenVM
+	Places                                             *placesVM
 	Restore                                            []restoreVM
 	StageOptions, Prios                                []opt
 	Who                                                *whoVM // nil when the workflow decides no step per card
@@ -303,14 +307,14 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	var wfv, curWFV int64
 	var rounds []byte
 	var prio, stage, node, state string
-	var wipHeld bool
+	var wipBack bool
 	var blockedFrom *string
 	var gateSeq int
 	var cardID int64
 	var projectKind, list, choice string // the evidence kind the project declares: which entries its gates ask (evidence.Asked)
-	err := w.DB.QueryRow(ctx, `SELECT c.id, c.title, c.body_md, coalesce(c.scope_md,''), p.slug, wf.name, c.state, c.state_detail, c.stage_key, coalesce(c.engine_node,''), c.priority, c.placement_seq, c.attempts, c.rounds, coalesce(c.workflow_version_id,0), coalesce(wf.current_version_id,0), c.wip_held, c.blocked_from_stage, c.gate_seq, coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(p.evidence->>'kind',''), c.backlog_list, coalesce(c.step_choice::text,'')
+	err := w.DB.QueryRow(ctx, `SELECT c.id, c.title, c.body_md, coalesce(c.scope_md,''), p.slug, wf.name, c.state, c.state_detail, c.stage_key, coalesce(c.engine_node,''), c.priority, c.placement_seq, c.attempts, c.rounds, coalesce(c.workflow_version_id,0), coalesce(wf.current_version_id,0), c.wip_back, c.blocked_from_stage, c.gate_seq, coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(p.evidence->>'kind',''), c.backlog_list, coalesce(c.step_choice::text,'')
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id JOIN ao.workflows wf ON wf.id=p.workflow_id WHERE p.prefix=$1 AND c.no=$2::int`, key[:strings.LastIndexByte(key, '-')], key[strings.LastIndexByte(key, '-')+1:]).
-		Scan(&cardID, &cp.Title, &cp.Body, &cp.Scope, &cp.Slug, &cp.Workflow, &state, &cp.StateDetail, &stage, &node, &prio, &cp.Placement, &cp.Attempts, &rounds, &wfv, &curWFV, &wipHeld, &blockedFrom, &gateSeq, &cp.FixHref, &cp.FixText, &projectKind, &list, &choice) // FixHref: the page that fixes a block, when its finding named one (0736)
+		Scan(&cardID, &cp.Title, &cp.Body, &cp.Scope, &cp.Slug, &cp.Workflow, &state, &cp.StateDetail, &stage, &node, &prio, &cp.Placement, &cp.Attempts, &rounds, &wfv, &curWFV, &wipBack, &blockedFrom, &gateSeq, &cp.FixHref, &cp.FixText, &projectKind, &list, &choice) // FixHref: the page that fixes a block, when its finding named one (0736)
 	if err != nil {
 		return nil, err
 	}
@@ -379,8 +383,8 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	cp.Running, cp.Blocked = state == "running" || (naive.On("plant_card_lie") && state == "blocked"), state == "blocked" // soak plant: the card page shows a blocked card as working
 	if cp.Blocked {
 		cp.BlockedText = cp.StateDetail
-		if wipHeld {
-			cp.BlockedText += " This card keeps its WIP place."
+		if wipBack {
+			cp.BlockedText += wipBackWords
 		}
 		if it, ok := w.cardFailure(r, cardID); ok {
 			cp.FailHref = it.href()
@@ -399,15 +403,16 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 	if err := w.closeViews(r.Context(), u, cp, state, stage, list); err != nil {
 		return nil, err
 	}
+	cp.Places = w.places(r, u, cardID)
 	cp.Unseen, cp.Prios = w.unseen(r, u, cardID), []opt{{"normal", "Normal", prio == "normal"}, {"high", "High", prio == "high"}, {"low", "Low", prio == "low"}}
 	// gates
 	for _, n := range g.Nodes {
-		if n.Type != graph.Gate || n.Cfg.Gate == "none" {
+		if !n.Holds() {
 			continue
 		}
 		gv := gateVM{Node: n.ID, Name: n.Cfg.Name, Who: "owner", Round: total, Visit: gateSeq}
-		if n.Cfg.Gate == "agent" {
-			gv.Who = n.Cfg.Approver
+		if n.Cfg.Gate == "agent" || n.Type == graph.Checks {
+			gv.Who = gateWho(g, &n)
 		}
 		var passed bool
 		w.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ao.decisions WHERE card_id=$1 AND kind='gate' AND gate_node_id=$2 AND placement=$3 AND chosen='approve' AND status='decided')`, cardID, n.ID, cp.Placement).Scan(&passed)
@@ -423,14 +428,14 @@ func (w *W) cardData(r *http.Request, u *core.User, key string) (*cardPage, erro
 		case passed:
 			gv.State, gv.Word = "ok", "passed"
 		case node == n.ID:
-			gv.State, gv.Word = "queued", "not requested"
+			gv.State, gv.Word = "queued", notYet(&n)
 		default:
 			gv.State, gv.Word = "queued", "later"
 		}
 		gv.Evidence = gateEvidence(&n, projectKind)
 		cp.Gates = append(cp.Gates, gv)
 	}
-	cp.Waits = w.cardPanes(r, u, cp)
+	cp.Waits = w.cardPanes(r, u, w.checksView(ctx, cp, g, vid))
 	// runs and environment
 	rows, err := w.DB.Query(ctx, `SELECT r.id, a.name, coalesce(r.node_id,''), pr.name, r.status, coalesce(m.notes_written,0), coalesce(m.recall_status,'') FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id JOIN ao.providers pr ON pr.id=r.provider_id LEFT JOIN ao.run_memory m ON m.run_id=r.id WHERE r.card_id=$1 ORDER BY r.id DESC LIMIT 12`, cardID)
 	if err != nil {

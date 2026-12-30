@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"path"
 	"strings"
 
 	"agent_orchestrator/pkg/contract"
@@ -94,6 +95,14 @@ func (s *Service) SaveSettings(ctx context.Context, by contract.ActorID, slug st
 	if in.MaxAgents < 1 || !rrOK || in.WIPLimit < 1 {
 		return contract.Refuse(422, "Max agents and the WIP limit are each at least 1; review rounds is at least 1, or empty for no limit.")
 	}
+	var shared *string
+	if in.SharedPlaces != nil {
+		list, err := sharedList(*in.SharedPlaces)
+		if err != nil {
+			return err
+		}
+		shared = &list
+	}
 	pl, err := s.plan(ctx, slug, in, goals)
 	if err != nil {
 		return err
@@ -120,6 +129,9 @@ func (s *Service) SaveSettings(ctx context.Context, by contract.ActorID, slug st
 			return err
 		}
 		p.Goals, p.MaxAgents, p.ReviewRounds, p.WIPLimit, p.Active, p.Evidence = goals, in.MaxAgents, rr, in.WIPLimit, in.Active, ev
+		if shared != nil {
+			p.SharedPlaces = *shared
+		}
 		if err := r.Projects().Save(ctx, p, int64(by)); err != nil {
 			return err
 		}
@@ -143,6 +155,26 @@ func (s *Service) SaveSettings(ctx context.Context, by contract.ActorID, slug st
 		return r.History().Record(ctx, integrations.HistoryEntry{Actor: int64(by), Kind: "config", Action: "project.settings", ProjectID: &p.ID,
 			Summary: "saved the settings of " + slug + " (goals " + sha(goals)[:8] + ", evidence " + string(ev) + ")"})
 	})
+}
+
+// sharedList is the field "Shared lists and documents" as it is kept: one trimmed line each, every line one that contract.Shared can read.
+func sharedList(in string) (string, error) {
+	var out []string
+	for _, l := range strings.Split(in, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if _, err := path.Match(l, ""); err != nil || strings.HasPrefix(l, "/") {
+			return "", contract.Refuse(422, "Shared lists and documents: %.80q is not a file, a pattern or a folder of the project (no leading \"/\"; a folder ends in \"/\").", l)
+		}
+		out = append(out, l)
+	}
+	list := strings.Join(out, "\n")
+	if len(list) > 10000 {
+		return "", contract.Refuse(422, "Shared lists and documents: at most 10000 characters.")
+	}
+	return list, nil
 }
 
 // plan reads the project as it is and asks the broker for what the save changes. Nothing is locked.

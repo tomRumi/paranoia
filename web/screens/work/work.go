@@ -67,6 +67,7 @@ func Register(d Deps) *W {
 	m.HandleFunc("POST /cards/{key}/cancel", a(false, w.cardCmd("cancel")))
 	m.HandleFunc("POST /cards/{key}/restore", a(false, w.cardRestore))
 	m.HandleFunc("POST /cards/{key}/publish-unreviewed", a(false, w.cardPublishUnreviewed))
+	m.HandleFunc("POST /cards/{key}/start-anyway", a(false, w.cardStartAnyway))
 	m.HandleFunc("POST /cards/{key}/comment", a(false, w.cardComment))
 	m.HandleFunc("POST /cards/{key}/edit", a(false, w.cardEdit))
 	m.HandleFunc("POST /cards/{key}/tags", a(false, w.cardTags))
@@ -135,11 +136,10 @@ func (w *W) graphByID(r *http.Request, id int64) (*graph.Graph, error) {
 }
 
 type projectRow struct {
-	ID       int64
-	Slug     string
-	Prefix   string
-	WFV      int64
-	Workflow string
+	ID     int64
+	Slug   string
+	Prefix string
+	WFV    int64
 }
 
 func (w *W) projects(r *http.Request) []projectRow {
@@ -149,7 +149,7 @@ func (w *W) projects(r *http.Request) []projectRow {
 	}
 	out := make([]projectRow, 0, len(ps))
 	for _, p := range ps {
-		out = append(out, projectRow{ID: p.ID, Slug: p.Slug, Prefix: p.Prefix, WFV: p.WorkflowVersionID, Workflow: p.Workflow})
+		out = append(out, projectRow{ID: p.ID, Slug: p.Slug, Prefix: p.Prefix, WFV: p.WorkflowVersionID})
 	}
 	return out
 }

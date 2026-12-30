@@ -46,11 +46,21 @@ func TestAParentWaitsForItsChildrenInOrderAndGoesDoneAfterTheLast(t *testing.T) 
 		t.Fatalf("the parent says a child is blocked: %s", v)
 	}
 	w.X(`UPDATE ao.cards SET state='waiting_wip', blocked_tag=NULL, state_detail='' , due_at=now() WHERE id=$1`, second)
-	w.WalkTo(first, "", "done")
+	w.WalkTo(first, "n15", "waiting_gate") // the first child waits for the owner and is set aside (PAR-320)
 	w.Settle()
 	if v := w.View(second); v.State != "running" {
-		t.Fatalf("when the first child is Done the second resumes on its own: %s", v)
+		t.Fatalf("while the first child waits for the owner the second resumes on its own: %s", v)
 	}
+	if err := w.ApproveGate(first); err != nil {
+		t.Fatal(err)
+	}
+	w.Settle()
+	if v := w.View(first); v.State != "waiting_wip" {
+		t.Fatalf("the approved child waits for the one slot: %s", v)
+	}
+	w.WalkTo(second, "n15", "waiting_gate")
+	w.WalkTo(first, "", "done")
+	w.Settle()
 	if v := w.View(parent); v.State != "waiting_children" {
 		t.Fatalf("one child is still open: %s", v)
 	}

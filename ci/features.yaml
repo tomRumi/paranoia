@@ -236,6 +236,7 @@ features:
       - ci/pw/t_rows.js
       - ci/pw/t_tags.js
       - ci/pw/t_card_steps.js
+      - ci/pw/t_checks.js
       - ci/pw/fixtures/
       - ci/pw/mockshot.js
       - ci/mockup/
@@ -647,6 +648,7 @@ features:
         - ci/features/ops/fence-proofs.sh
         - ci/features/ops/install-profile.sh
         - ci/features/ops/harness-proof.sh
+        - ci/features/ops/card-scripts.sh
         - ci/features/ops/forgejo-repo.sh
         - ci/features/ops/ci-network.sh
         - ci/features/ops/deploy-status.sh

@@ -12,6 +12,7 @@ WORK = '/srv/ao_ci/data/mutate'
 # -parallel=2: the workers run their tests at once on one database, which has its connections to share
 ENV = dict(os.environ, PATH='/usr/local/lib/paranoia/go/bin:' + os.environ['PATH'], GOPATH='/srv/ao_ci/gopath', GOFLAGS='-mod=vendor -parallel=2', GOPROXY='off', CGO_ENABLED='0',
            GOCACHE='/srv/ao_ci/gocache', AO_TEST_DSN=os.environ.get('AO_TEST_DSN', 'host=/srv/ao_ci/data/pgsock user=ao_ci dbname=postgres'), CI_FORM='short', WALK_STEPS='2000', WALK_EPISODE_STEPS='1000')
+W = 'pkg/engine/wip.go'
 C, T, R, E, K, G = 'pkg/engine/commands.go', 'pkg/engine/transition.go', 'pkg/engine/run.go', 'pkg/engine/engine.go', 'pkg/engine/connector.go', 'pkg/graph/graph.go'
 EV = 'pkg/evidence/evidence.go'
 SUB = 'pkg/engine/subtasks.go'
@@ -61,13 +62,13 @@ M = [
  ('decide-continue-keeps-the-count', C, '\t\te.restart(tx, c, count)\n', '\t\t_ = count\n'),
  ('cancel-leaves-the-card-running', C, '\te.blockCard(tx, c, "OWNER", "Cancelled by "+who, false)', '\ttx.X(`UPDATE ao.cards SET state_detail=$2 WHERE id=$1`, c.ID, "Cancelled by "+who)'),
  # --- transitions
- ('wip-limit-off-by-one', T, 'if held+ahead >= limit {', 'if held+ahead > limit {'),
- ('wip-never-released-on-leaving', T, '} else if c.WipHeld {\n\t\ttx.X(`UPDATE ao.cards SET wip_held=false WHERE id=$1`, c.ID)', '} else if false && c.WipHeld {\n\t\ttx.X(`UPDATE ao.cards SET wip_held=false WHERE id=$1`, c.ID)'),
- ('wip-not-released-at-done', T, '\t\tif c.WipHeld {\n\t\t\te.wakeWip(tx, c.Project)\n\t\t}\n\t\te.wakeParent(tx, c)', '\t\te.wakeParent(tx, c)'),
+ ('wip-limit-off-by-one', W, 'if held+ahead >= limit {', 'if held+ahead > limit {'),
+ ('wip-never-released-on-leaving', T, '\t} else {\n\t\te.leaveWip(tx, c)\n\t}', '\t}'),
+ ('wip-not-released-at-done', T, "\t\te.leaveWip(tx, c)\n\t\ttx.X(`UPDATE ao.cards SET stage_key=$2, state='done'", "\t\ttx.X(`UPDATE ao.cards SET wip_held=false WHERE id=$1`, c.ID)\n\t\ttx.X(`UPDATE ao.cards SET stage_key=$2, state='done'"),
  ('done-ignores-an-open-decision', T, 'if did != 0 || total == 0 || open != "" {', 'if total == 0 || open != "" {'),
  ('done-ignores-unpassed-criteria', T, 'if did != 0 || total == 0 || open != "" {', 'if did != 0 {'),
  ('done-hold-is-not-an-owner-wait', T, "state='waiting_gate', state_detail=$3, due_at=NULL, waiting_since=coalesce(waiting_since, now()), gate_seq=gate_seq+1", "state='ready', state_detail=$3, due_at=now()+interval '1 second', waiting_since=coalesce(waiting_since, now()), gate_seq=gate_seq+1"),
- ('done-keeps-wip', T, 'done_at=now(), wip_held=false, blocked_tag=NULL WHERE id=$1`, c.ID, st.Key, n.ID)', 'done_at=now(), blocked_tag=NULL WHERE id=$1`, c.ID, st.Key, n.ID)'),
+ ('done-keeps-wip', T, "\t\te.leaveWip(tx, c)\n\t\ttx.X(`UPDATE ao.cards SET stage_key=$2, state='done'", "\t\ttx.X(`UPDATE ao.cards SET stage_key=$2, state='done'"),
  ('backlog-keeps-wip', T, '	wipRel := "wip_held=false"', '	wipRel := "wip_held=wip_held"'),
  ('reentering-a-stage-keeps-the-approvals', T, '\ttx.X(`UPDATE ao.cards SET stage_key=$2 WHERE id=$1`, c.ID, st.Key)\n\tc.Stage = st.Key\n\te.supersedeFrom(tx, c, g, n.ID)', '\ttx.X(`UPDATE ao.cards SET stage_key=$2 WHERE id=$1`, c.ID, st.Key)\n\tc.Stage = st.Key'),
  ('supersede-too-few-gates', G, 'for _, e := range g.Out(x) {\n\t\t\tif !e.Counted() {\n\t\t\t\twalk(e.To)', 'for _, e := range g.Out(x) {\n\t\t\tif e.Kind == Next {\n\t\t\t\twalk(e.To)'),
@@ -96,7 +97,7 @@ M = [
  ('slot-limit-off-by-one', R, 'if global+ahead >= maxG || proj+own >= c.MaxAgents {', 'if global+ahead > maxG || proj+own > c.MaxAgents {'),
  ('project-slot-limit-ignored', R, 'if global+ahead >= maxG || proj+own >= c.MaxAgents {', 'if global+ahead >= maxG || own < 0 {'),
  ('higher-priority-keeps-no-agent-slot', R, 'if global+ahead >= maxG || proj+own >= c.MaxAgents {', 'if global+0*ahead >= maxG || proj+0*own >= c.MaxAgents {'),
- ('higher-priority-keeps-no-stage-place', T, 'if held+ahead >= limit {', 'if held+0*ahead >= limit {'),
+ ('higher-priority-keeps-no-stage-place', W, 'if held+ahead >= limit {', 'if held+0*ahead >= limit {'),
  ('project-keeps-more-slots-than-it-has', 'pkg/engine/priority.go', 'coalesce(sum(least(n, greatest(room,0))),0)', 'coalesce(sum(n),0)'),
  ('claim-ignores-priority', E, 'ORDER BY `+PriorityRank+` DESC, ', 'ORDER BY '),
  ('pause-switch-ignored', R, 'if !c.Active || settingBool(tx, "paused") {', 'if !c.Active {'),
@@ -160,7 +161,7 @@ M = [
  ('provider-wait-spends-a-retry', R, "FROM ao.history h JOIN ao.runs q ON q.id=h.run_id WHERE h.action=$3 AND q.card_id=$1", "FROM ao.runs q LEFT JOIN ao.history h ON false WHERE q.status IN ('failed','ok') AND $3::text IS NOT NULL AND q.card_id=$1"),
  ('outside-call-made-with-the-row-locked', E, '\t\te.hook(pctx, x, "before_commit", c)\n\t\tif ask = c.ask; ask == nil {', '\t\te.hook(pctx, x, "before_commit", c)\n\t\tif c.ask != nil {\n\t\t\tc.ask.do(pctx)\n\t\t}\n\t\tif ask = c.ask; ask == nil {'),
  ('container-removed-before-the-commit', T, '\ttx.After(func() { e.stopRemove(container) })\n}', '\te.stopRemove(container)\n\tvar title string\n\ttx.Q1(`SELECT c.title FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id WHERE r.id=$1`, []any{id}, &title)\n\te.hook(tx.ctx, tx, "after_remove", &card{Title: title})\n}'),
- ('wip-count-without-the-project-lock', T, 'tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`', 'tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1`'),
+ ('wip-count-without-the-project-lock', W, 'tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`', 'tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1`'),
  ('exit-gates-of-the-stage-left-ignored', MV, "\t\tti = fi + 1 // a move to a work stage needs", "\t\tti = fi // a move to a work stage needs"),
  ('move-to-done-checks-only-the-exit-gates', MV, "si.Kind != \"done\" && ti > fi+1 && !every {", "si.Kind != \"\" && ti > fi+1 && !every {"),
  # --- the gate fix round (2026-11-08): whose evidence counts, the owner's answer, the engine's lock order, outside calls that panic, the look and the commit, two containers
@@ -177,7 +178,7 @@ M = [
  ('approval-of-the-agents-own-work-passes', T, 'if e.didTheWork(tx, c, r.run) {', 'if false && e.didTheWork(tx, c, r.run) {'),
  ('own-work-check-ignores-the-agent', T, 'w.agent_id=(SELECT agent_id FROM ao.runs WHERE id=$3)`, []any{c.ID', 'w.agent_id=w.agent_id AND $3>0`, []any{c.ID'),
  ('refused-approval-leaves-no-decision', T, '"refused_no_evidence", "rejected", why,', '"refused_no_evidence", "waiting", why,'),
- ('answer-reaches-the-card-while-it-still-runs', C, '\tif c.State != "waiting_owner" { // the question is open', '\tif false { // the question is open'),
+ ('answer-reaches-the-card-while-it-still-runs', C, '\tif !e.asked(tx, c, cmd.Item, beside) { // the question is open', '\tif false { // the question is open'),
  ('answer-is-said-again-by-a-later-run', L, "WHERE r.id=$1 AND NOT EXISTS (SELECT 1 FROM ao.runs z WHERE z.card_id=q.card_id AND z.agent_id=q.agent_id AND z.id>q.id AND z.id<r.id AND z.started_at IS NOT NULL))", "WHERE r.id=$1)"),
  ('answer-is-lost-when-the-run-before-never-started', L, "WHERE r.id=$1 AND NOT EXISTS (SELECT 1 FROM ao.runs z WHERE z.card_id=q.card_id AND z.agent_id=q.agent_id AND z.id>q.id AND z.id<r.id AND z.started_at IS NOT NULL))", "WHERE r.id=$1 AND q.id=(SELECT max(z.id) FROM ao.runs z WHERE z.card_id=r.card_id AND z.id<r.id))"),
  ('answer-crosses-into-another-placement', L, " AND substring(q.run_key from '^card:[^:]+:p[0-9]+:')=substring(r.run_key from '^card:[^:]+:p[0-9]+:')\n", "\n"),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -41,6 +42,11 @@ type gedge struct {
 	To   string `json:"to"`
 	Kind string `json:"kind"`
 	Loop bool   `json:"loop"`
+}
+
+// checkOf says whether node is one of the checks of the Checks step: tied to it by a policy edge.
+func (g *G) checkOf(step, node string) bool {
+	return g.nodes[step].Type == "checks" && slices.ContainsFunc(g.edges, func(e gedge) bool { return e.From == step && e.To == node && e.Kind == "policy" })
 }
 
 // G is a workflow version as the checker sees it.
@@ -184,7 +190,7 @@ func (g *G) before(to string) map[string]bool {
 func (g *G) gates() []gnode {
 	var o []gnode
 	for _, n := range g.nodes {
-		if n.Type == "gate" && n.Cfg.Gate != "none" {
+		if n.Type == "gate" && n.Cfg.Gate != "none" || n.Type == "checks" {
 			o = append(o, n)
 		}
 	}

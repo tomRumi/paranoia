@@ -253,7 +253,7 @@ func (e *eng) connectorTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error
 		e.recheck(tx, c, "Waiting for "+ahead+" to be published")
 		return nil
 	}
-	slug, cardKey, uid, title, head, steps := c.Slug, c.key(), c.UID, c.Title, e.pushedHead(tx, key), e.judged(tx, c, g)
+	slug, cardKey, uid, title, head, steps := c.Slug, c.key(), c.UID, c.Title, e.pushedHead(tx, key), e.judged(tx, c, g, true)
 	c.ask = &call{
 		// manifest, then effect_check and publish (the guard's health looks are inside the publish call, within the one limit); a code project's look and merge are longer (checks.go)
 		bound: e.connectorBound(tx, c, 7) + gitTime,
@@ -418,6 +418,7 @@ func (e *eng) afterPublish(tx Tx, c *card, g *graph.Graph, n *graph.Node, key, h
 	tx.X(`UPDATE ao.effects SET status='done', ended_at=now() WHERE key=$1`, key)
 	e.hist(tx, 0, "gate", "connector.published", c, 0, n.Cfg.Name+": "+how)
 	e.wakeQueue(tx, c)
+	e.wakePlaces(tx, c.Project)
 	to, ok := g.NextOf(n.ID)
 	if !ok {
 		return fmt.Errorf("connector node %s has no next edge", n.ID)

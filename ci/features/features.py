@@ -6,6 +6,7 @@
                             feature OWNS changed, or its map entry changed (ci/features.yaml, old and new); a package only reached by imports or data reads has its Go tests run by `fast`, not its scripts
   packages [BASE]           the Go packages ci/card-check.sh tests: those of the steps file's `fast` step, on one line
   suite NAME [--full]       what suite NAME runs: one `go <packages>` line, then one `script <path>` line per script (--full adds the nightly scripts)
+  card-steps BASE [--files F...]  the steps file of a card's own check (ci/merge-gates.sh scripts): only the listed suite scripts added, changed or renamed since BASE, no Go tests
   steps [BASE] [--old-map FILE] [--files F...]  a chain steps file (ci/chain.sh): the gates first, then harness-contract, fast (go vet and go test of the touched Go packages and of every package that
                             imports one, transitively; a test-only import stops at its importer), then the selected suites. --files: the changed files are given (no git; the selftest's synthetic lists);
                             --old-map: the map before the change, for a given ci/features.yaml (none: every suite)
@@ -414,6 +415,28 @@ def steps(doc, base, given=None, old_path=None):
     print('\n'.join(out))
 
 
+def card_steps(doc, base, given=None):
+    """One step per suite that has a script of the branch's own (card-<suite>; its nightly scripts in card-<suite>-full), with no Go tests. No fallback base: a base that is not there is a failure."""
+    if given is None:
+        r = subprocess.run(['git', 'merge-base', base, 'HEAD'], capture_output=True, text=True)
+        if r.returncode:
+            print('features.py: no merge base of %s and HEAD %s' % (base, r.stderr.strip()), file=sys.stderr); return 1
+        given = subprocess.run(['git', 'diff', '--name-only', '--no-renames', r.stdout.strip(), 'HEAD'], capture_output=True, text=True, check=True).stdout.split()
+    files = set(given)
+    out = ['# the suite scripts this branch adds or changes']
+    for name, f in doc['features'].items():
+        for kind in ('backend', 'ui'):
+            change = scripts(f, kind, full=False)
+            for full, tier in ((False, change), (True, [s for s in scripts(f, kind) if s not in change])):
+                mine = [p for p, _ in tier if p in files and p.startswith('ci/features/') and os.path.isfile(p)]
+                if mine:
+                    out.append('card-%s-%s%s|5400|pass|go build -o bin/ ./cmd/... && ci/stack up >/dev/null && ci/features/run.sh %s-%s%s --no-go %s'
+                               % (name, kind, '-full' if full else '', name, kind, ' --full' if full else '', ' '.join(mine)))
+    out += ['# %s changed: the scripts that use it do not run here; they run on the pull request to main' % p for p in sorted(files) if re.match(r'ci/features/[^/]+/lib/', p)]
+    print('\n'.join(out))
+    return 0
+
+
 def main(a):
     if not a:
         print(__doc__); return 2
@@ -437,6 +460,8 @@ def main(a):
         print('\n'.join(n + ''.join(' ' + p for p in o or []) for n, o in select(doc, files, old_map(mb) if MAP in files else None))); return 0
     if a[0] == 'suite':
         suite(doc, a[1], '--full' in a); return 0
+    if a[0] == 'card-steps' and len(a) > 1:
+        return card_steps(doc, a[1], a[a.index('--files') + 1:] if '--files' in a else None)
     if a[0] == 'steps':
         given = a[a.index('--files') + 1:] if '--files' in a else None
         om = a[a.index('--old-map') + 1] if '--old-map' in a else None

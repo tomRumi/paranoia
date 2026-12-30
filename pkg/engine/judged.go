@@ -78,6 +78,12 @@ func judgingSteps(g *graph.Graph) []judgeStep {
 	}
 	for _, n := range g.Nodes {
 		switch {
+		case n.Type == graph.Checks: // every check judges; the ways in and out are the step's (a check hangs on it by a policy edge)
+			if counts(n.ID) {
+				for _, k := range g.ChecksOf(n.ID) {
+					add(judgeStep{What: judgeChecked, Node: k.ID, gate: n.ID, on: "verdict", pass: []string{"approve", "pass"}})
+				}
+			}
 		case n.Type == graph.Gate && n.Cfg.Gate == "agent":
 			node := n.ID
 			if n.Cfg.Consumes != "" {
@@ -107,8 +113,8 @@ func judgingSteps(g *graph.Graph) []judgeStep {
 }
 
 // judged reads what each judging step has seen of the card's branch: the commit of its newest passing run in this placement, or the commit the owner published without another round
-// (commands.go publishUnreviewed) when that is newer.
-func (e *eng) judged(tx Tx, c *card, g *graph.Graph) []judgeStep {
+// (commands.go publishUnreviewed) when that is newer and owner is true.
+func (e *eng) judged(tx Tx, c *card, g *graph.Graph, owner bool) []judgeStep {
 	steps := judgingSteps(g)
 	for i := range steps {
 		s := &steps[i]
@@ -118,9 +124,9 @@ func (e *eng) judged(tx Tx, c *card, g *graph.Graph) []judgeStep {
 					AND (r.result->>$3 = ANY($4) OR (r.result->>$3 = 'escalate' AND EXISTS (SELECT 1 FROM ao.decisions d
 						WHERE d.card_id=$1 AND d.kind='gate' AND d.gate_node_id=$5 AND d.chosen='approve' AND d.status='decided' AND d.placement=$6)))
 				UNION ALL
-				SELECT payload->>'option', at FROM ao.commands WHERE card_id=$1 AND placement=$6 AND kind='publish_unreviewed' AND status='applied')
+				SELECT payload->>'option', at FROM ao.commands WHERE card_id=$1 AND placement=$6 AND kind='publish_unreviewed' AND status='applied' AND $7)
 			SELECT coalesce((SELECT head FROM passed ORDER BY at DESC LIMIT 1), '')`,
-			[]any{c.ID, fmt.Sprintf("card:%s:p%d:%s:", c.UID, c.Placement, s.Node), s.on, s.pass, s.gate, c.Placement}, &s.Seen)
+			[]any{c.ID, fmt.Sprintf("card:%s:p%d:%s:", c.UID, c.Placement, s.Node), s.on, s.pass, s.gate, c.Placement, owner}, &s.Seen)
 	}
 	return steps
 }
@@ -217,10 +223,8 @@ func (e *eng) publishUnreviewed(ctx context.Context, tx Tx, c *card, cmd contrac
 	if err := e.enter(tx, c, g, parts[3]); err != nil {
 		return contract.Result{}, err
 	}
-	if stage := g.StageOf(parts[3]); c.WipHeld && !slices.ContainsFunc(g.Nodes, func(n graph.Node) bool { return n.Type == graph.Stage && n.Cfg.Key == stage && n.Cfg.WIP }) {
-		tx.X(`UPDATE ao.cards SET wip_held=false WHERE id=$1`, c.ID)
-		c.WipHeld = false
-		e.wakeWip(tx, c.Project)
+	if !limited(g, g.StageOf(parts[3])) {
+		e.leaveWip(tx, c)
 	}
 	return applied("publishing")
 }
@@ -234,6 +238,10 @@ func (e *eng) sendBackUnseen(x Tx, c *card, g *graph.Graph, n *graph.Node, key s
 		names = append(names, fmt.Sprintf("%.8s (%q) %q", cm.SHA, cm.Author, cm.Subject))
 	}
 	why := fmt.Sprintf("the card's branch at %.12s holds commits that no review or test has seen: %s", l.head, strings.Join(names, "; "))
+	if step := g.ChecksStepOf(to); step != nil { // a check does not run by itself: its step does
+		to = step.ID
+		why += ". The step " + step.Cfg.Name + " looks at it again"
+	}
 	rec := UnseenRecord{Head: l.head, Commits: l.unseen, Steps: l.steps}
 	tx := x
 	if err := tx.QueryRow(tx.ctx, `SELECT coalesce(array_agg(id), '{}') FROM ao.decisions WHERE card_id=$1 AND kind='gate' AND status='decided' AND chosen='approve' AND gate_node_id = ANY($2)`,

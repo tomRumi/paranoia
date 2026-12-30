@@ -329,3 +329,23 @@ func TestNotDeclaredIsStoredAsADecision(t *testing.T) {
 		t.Fatalf("not declared: %s", got)
 	}
 }
+
+func TestSharedListsAreKeptOneALine(t *testing.T) {
+	r := newRig(t, "shop")
+	f := form()
+	for _, bad := range []string{"/etc/passwd", "docs/[", strings.Repeat("a", 10001)} {
+		f.SharedPlaces = &bad
+		refusal(t, r.save("shop", f), 422, "Shared lists and documents")
+	}
+	list := " ci/features.yaml \r\n\r\ndocs/\r\n*.md\r\n"
+	f.SharedPlaces = &list
+	if err := r.save("shop", f); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.save("shop", form()); err != nil { // a form without the field leaves it
+		t.Fatal(err)
+	}
+	if got := r.st.Project("shop").SharedPlaces; got != "ci/features.yaml\ndocs/\n*.md" {
+		t.Fatalf("kept: %q", got)
+	}
+}

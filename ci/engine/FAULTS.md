@@ -14,7 +14,7 @@ prints `fired / observed` per fault. A fault with no observed effect is visible 
 | ready | the next tick (5 s poll or NOTIFY) | NOTIFY lost and the poll too slow; a lease nobody lets go of; all engines dead | transition panics, database error, slow query | board says Running with no container |
 | running | the container to exit; the deadline | container hangs and the deadline is not enforced; container gone and not noticed; poll never reaches it | harness exits with any code of the table, 0 with no result, garbage, oversized, lies, dies mid-output, OOM | Running chip with no container; run marked ok when the harness failed |
 | waiting_gate | a person | no Inbox item, item for the wrong gate; approval lost; gate timeout never fires | approve and timeout both win; stale tab answers a later gate | gate chip with no item; item with no waiting card |
-| waiting_slot / waiting_wip | a slot / a WIP place to free | the wake-up is lost and the 30 s re-check does not come; slot count wrong so nobody is ever let in | two cards get the last place | "N of M slots" disagrees with the runs |
+| waiting_slot / waiting_wip | a slot / a WIP place to free | the wake-up is lost and the 30 s re-check does not come; slot count wrong so nobody is ever let in | two cards get the last place; a card that waits for a person keeps one; an answered card loses its turn to one not started | "N of M slots" disagrees with the runs |
 | waiting_infra (paused) | the switch | resume does not wake it | | chip says paused when it is not |
 | waiting_provider | the backoff | due_at never reached; wake lost | | chip names the wrong provider or time |
 | blocked | a person | no question asked and no reason visible | | board column or chip says otherwise; reason names the wrong cause |

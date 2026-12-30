@@ -8,6 +8,7 @@
 #                           start, or that wants the fixture of its own script in ci/features, fails here and belongs to the gates (t_board.js, t_smoke.js). The tests get a
 #                           member login (MEMBER_LOGIN, MEMBER_PASSWORD) and NO_AGENTS=1, which makes t_roles.js use a waiting example card and print what it did NOT RUN.
 #                           Name one test per call: they share the example data, and one uses up what the next needs (t_roles.js approves DEMO-901; t_chatline.js is red after t_sessions.js)
+#                           UI_EXAMPLES="name ..." adds ci/ui/example.name.sql to the data (up, look); `test t_name.js` adds its own by itself.
 #   down                    stop it and drop its database
 # UI_DIR (default /state/ui, else ~/.cache/ao-ui) holds the binaries, logs and pictures; UI_PORT the port (8460). The stand-in vault and the fake harness: no secret and no model is involved.
 set -euo pipefail; cd "$(dirname "$0")/../.."
@@ -30,6 +31,7 @@ up() {
   export AO_SKILLS_DIR=$UI_DIR/skills AO_SKILLS_SCRIPT=$PWD/ops/skills/skills.sh
   "$UI_DIR/bin/ao" skills seed --seed-dir "$PWD/seed" >>"$UI_DIR/seed.log" 2>&1 || die "the example skills were not made" seed
   psql "$AO_DSN" -qAt -v ON_ERROR_STOP=1 -f ci/ui/example.sql >"$UI_DIR/example.log" 2>&1 || die "ci/ui/example.sql does not fit the schema" example
+  for x in ${UI_EXAMPLES:-}; do psql "$AO_DSN" -qAt -v ON_ERROR_STOP=1 -f "ci/ui/example.$x.sql" >>"$UI_DIR/example.log" 2>&1 || die "ci/ui/example.$x.sql does not fit the schema" example; done
   psql "$AO_DSN" -qAt -v ON_ERROR_STOP=1 -c "INSERT INTO ao.harness_versions(name,version,path,tree_sha256,manifest,is_current,contract_ok_at) VALUES ('claude','stand-in','$PWD/harness','sha','{\"name\":\"claude\",\"auth\":[\"anthropic_oauth\",\"anthropic_key\"]}',true,now())" >>"$UI_DIR/seed.log" 2>&1 || die "no harness for the sign-in" seed
   for f in broker-role-id broker-secret-id writer-role-id writer-secret-id; do echo stand-in >"$UI_DIR/bao/$f"; done
   # the connectors of this tree (the provider pages), and a stand-in podman that only knows the sign-in containers
@@ -57,6 +59,7 @@ case $cmd in
 up) up ;;
 down) down ;;
 look) up; browser; rm -f "$UI_DIR"/shots/*; node ci/ui/look.js "$@" ;;
-test) [ $# -gt 0 ] || die "which test of ci/pw?"; up; browser; rc=0; for t in "$@"; do echo "== $t"; node "ci/pw/$t" || rc=1; done; exit $rc ;;
+test) [ $# -gt 0 ] || die "which test of ci/pw?"
+  for t in "$@"; do n=${t#t_}; n=${n%.js}; [ ! -f "ci/ui/example.$n.sql" ] || UI_EXAMPLES="${UI_EXAMPLES:-} $n"; done; up; browser; rc=0; for t in "$@"; do echo "== $t"; node "ci/pw/$t" || rc=1; done; exit $rc ;;
 *) die "up, look, test or down, not '$cmd'" ;;
 esac

@@ -132,7 +132,7 @@ func paneOf(q paneRequest, g *graph.Graph, canDecide bool) *paneVM {
 			if n := g.Node(q.node); n != nil {
 				p.GateName = n.Cfg.Name
 				goOn, sendBack = engine.GateLeads(g, n, q.owner)
-				undecided = engine.UndecidedGate(g, n, q.cardTitle, q.owner)
+				undecided = undecidedAt(g, n, q, d.Why)
 			}
 		}
 		if len(d.Missing(true)) > 0 {
@@ -189,6 +189,15 @@ func paneOf(q paneRequest, g *graph.Graph, canDecide bool) *paneVM {
 		p.Buttons[i].InBox, p.Options[i].Button = true, &p.Buttons[i]
 	}
 	return p
+}
+
+// undecidedAt is what a gate shows when the request holds no whole decision. A Checks step's request is the engine's own: it recommends nothing, and its why holds what each check said.
+func undecidedAt(g *graph.Graph, n *graph.Node, q paneRequest, why string) decision.Decision {
+	d := engine.UndecidedGate(g, n, q.cardTitle, q.owner)
+	if n.Type == graph.Checks && why != "" {
+		d.Why = why
+	}
+	return d
 }
 
 // gateButtons: one button per option, and one that sends the card back with the owner's own words. whole: the options are the agent's, so the label is sent with the way.

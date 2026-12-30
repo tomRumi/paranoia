@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // Node types.
@@ -176,6 +177,11 @@ func Parse(b []byte) (*Graph, error) {
 	if t := g.Trigger(); t != nil {
 		g.walkStages(t.ID, "")
 	}
+	for i := range g.Nodes { // a check stands in the stage of its Checks step
+		if s := g.ChecksStepOf(g.Nodes[i].ID); s != nil {
+			g.stageOf[g.Nodes[i].ID] = g.stageOf[s.ID]
+		}
+	}
 	return &g, nil
 }
 
@@ -232,7 +238,7 @@ const CouldNotFinish = "could_not_finish"
 // for, so nothing is held back until one exists.
 func (g *Graph) ExpectsChange() bool {
 	for i := range g.Nodes {
-		if n := &g.Nodes[i]; n.Type == Gate && n.Cfg.Gate != "none" && asksDiff(n) {
+		if n := &g.Nodes[i]; n.Holds() && asksDiff(n) {
 			return true
 		}
 	}
@@ -265,8 +271,8 @@ func (g *Graph) ProposalGate(node string) (approver, ok bool) {
 		return false, false
 	}
 	for _, gn := range g.GatesJudging(node) {
-		if gn.Cfg.Gate == "agent" && !asksDiff(gn) && g.diffAhead(gn.ID) {
-			return gn.ID == node, true
+		if (gn.Cfg.Gate == "agent" || gn.Type == Checks) && !asksDiff(gn) && g.diffAhead(gn.ID) {
+			return gn.ID == node || gn == g.ChecksStepOf(node), true
 		}
 	}
 	return false, false
@@ -287,10 +293,14 @@ func (g *Graph) VerdictsAfter(id string) []string {
 	return nil
 }
 
-// ReadByGate says whether an agent's gate reads the verdict of a run at this node (the node is that gate and reviews itself, or the gate consumes the node's run) and no verdict condition routes on it.
+// ReadByGate says whether an agent's gate reads the verdict of a run at this node (the node is that gate and reviews itself, the gate consumes the node's run, or the node is a check of a Checks step)
+// and no verdict condition routes on it.
 func (g *Graph) ReadByGate(id string) bool {
 	if len(g.conditionWords(id)) > 0 {
 		return false
+	}
+	if g.ChecksStepOf(id) != nil {
+		return true
 	}
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
@@ -332,7 +342,7 @@ func (g *Graph) NextOf(id string) (string, bool) {
 // Counted tells whether following e counts a round (back edges and loop edges).
 func (e Edge) Counted() bool { return e.Kind == Back || e.Loop }
 
-// GatesFrom lists the gates (any kind but none) on the way from this node to the end: reachable along next and condition edges, the node itself included. A counted edge (back, loop)
+// GatesFrom lists the gates (any kind but none) and Checks steps on the way from this node to the end: reachable along next and condition edges, the node itself included. A counted edge (back, loop)
 // is not followed: it goes back to work that was already done. This is what the work from `id` on has to pass again, so it is what an approval given earlier no longer covers
 // when the card is sent back to `id` (or placed or moved there).
 func (g *Graph) GatesFrom(id string) []string {
@@ -345,7 +355,7 @@ func (g *Graph) GatesFrom(id string) []string {
 			return
 		}
 		seen[x] = true
-		if n.Type == Gate && n.Cfg.Gate != "none" {
+		if n.Holds() {
 			out = append(out, x)
 		}
 		for _, e := range g.Out(x) {
@@ -410,13 +420,23 @@ func (g *Graph) Stages() []StageInfo {
 // gate. The board and the workflow's board preview both ask it, so they cannot disagree.
 func (g *Graph) StageGate(s StageInfo) (kind, title string) {
 	for _, n := range g.Nodes {
-		if n.Type == Gate && n.Cfg.Gate != "none" && g.StageOf(n.ID) == s.Key {
+		if n.Holds() && g.StageOf(n.ID) == s.Key {
 			if kind != "owner" {
 				kind = n.Cfg.Gate
 			}
 			who := "owner approves"
 			if n.Cfg.Gate == "agent" {
 				who = n.Cfg.Approver + " passes"
+			}
+			if n.Type == Checks {
+				var names []string
+				for _, c := range g.ChecksOf(n.ID) {
+					names = append(names, c.Cfg.Agent)
+				}
+				who = strings.Join(names, ", ") + " pass"
+				if kind != "owner" {
+					kind = "agent"
+				}
 			}
 			title = fmt.Sprintf("Gate: %s before a card leaves %s", who, s.Name)
 		}
@@ -504,7 +524,7 @@ func (g *Graph) Roles() []string {
 func (g *Graph) GatesJudging(id string) []*Node {
 	var out []*Node
 	add := func(n *Node) {
-		if n == nil || n.Type != Gate || n.Cfg.Gate == "none" {
+		if n == nil || !n.Holds() {
 			return
 		}
 		for _, o := range out {
@@ -522,7 +542,7 @@ func (g *Graph) GatesJudging(id string) []*Node {
 			return
 		}
 		seen[x] = true
-		if n.Type == Gate && n.Cfg.Gate != "none" {
+		if n.Holds() {
 			add(n)
 			return
 		}
@@ -533,6 +553,7 @@ func (g *Graph) GatesJudging(id string) []*Node {
 		}
 	}
 	walk(id)
+	add(g.ChecksStepOf(id))
 	for i := range g.Nodes {
 		if g.Nodes[i].Type == Gate && g.Nodes[i].Cfg.Consumes == id {
 			add(&g.Nodes[i])

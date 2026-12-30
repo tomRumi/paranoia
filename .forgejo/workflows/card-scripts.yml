@@ -1,0 +1,57 @@
+# A card's own test scripts, before the review (PAR-279): on a card's request to next that changes a file in a suite's folder, the suite scripts the branch adds or changes run once, as ao_ci on the label
+# `gates` (ci/merge-gates.sh scripts). Paranoia's Checks step waits for this run like for every run of the commit. A request that changes nothing there gets no run and waits for nothing.
+name: card-scripts
+on:
+  pull_request:
+    branches: [next]
+    paths: ['ci/features/*/**']   # the folders of the suites, not ci/features/run.sh or features.py, which give no script to run
+# a new push to the request cancels the run of the head it replaces
+concurrency:
+  group: card-scripts-${{ forgejo.event.pull_request.number }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  card-scripts:
+    runs-on: gates
+    timeout-minutes: 240   # a step has 5400 s of its own; the rest is the wait for the CI lock
+    env:
+      # the `if` is on each step, not on the job: a skipped job reads as not green
+      CARD: ${{ startsWith(forgejo.event.pull_request.head.ref, 'card/') && forgejo.event.pull_request.head.repo.full_name == forgejo.repository }}
+    steps:
+      - name: checkout the request's head
+        if: env.CARD == 'true'
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.extraHeader
+          GIT_CONFIG_VALUE_0: "Authorization: token ${{ forgejo.token }}"
+        run: |
+          git init -q .
+          git fetch -q "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "${{ forgejo.event.pull_request.head.sha }}"
+          git checkout -q --detach FETCH_HEAD
+          # the base branch, not the last push: the scripts are those the whole branch changes, so a red one stays selected after an unrelated commit
+          git fetch -q "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "refs/heads/${{ forgejo.event.pull_request.base.ref }}:refs/remotes/origin/${{ forgejo.event.pull_request.base.ref }}"
+      - name: the card's own test scripts
+        if: env.CARD == 'true'
+        env:
+          MERGE_GATES_WORK: /srv/ao_ci/gates-runner/work
+          MERGE_GATES_BASE: origin/${{ forgejo.event.pull_request.base.ref }}
+        run: |
+          set -o pipefail
+          bash ci/merge-gates.sh scripts 2>&1 | tee card-scripts.log
+      - name: the end of a red log goes on the merge request
+        if: failure() && env.CARD == 'true'
+        env:
+          TOKEN: ${{ forgejo.token }}
+          FJ_URL: ${{ forgejo.server_url }}
+          REPO: ${{ forgejo.repository }}
+          BRANCH: ${{ forgejo.event.pull_request.head.ref }}   # ref_name and sha name the request here, not the branch and its head
+          SHA: ${{ forgejo.event.pull_request.head.sha }}
+          JOB: card-scripts
+          GOFLAGS: -mod=vendor
+          GOPROXY: "off"
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "0"
+          GOCACHE: /srv/ao_ci/gocache
+        run: PATH=/usr/local/lib/paranoia/go/bin:$PATH go run -buildvcs=false ./ci/cardlog card-scripts.log

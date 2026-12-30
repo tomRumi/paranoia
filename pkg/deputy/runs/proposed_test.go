@@ -179,7 +179,7 @@ func TestTheBoxSaysWhatIsTrueAboutTheProposal(t *testing.T) {
 		}
 	}
 	holder := w.card("demo", "holds the only place")
-	w.at(holder, "n2", "waiting_gate", "build", "")
+	w.at(holder, "n2", "running", "build", "")
 	w.saveOrder(a, b)
 	w.tickTurns()
 	says("no place", "No place is free")

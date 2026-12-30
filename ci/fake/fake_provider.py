@@ -71,6 +71,7 @@ def crit(body):
 def opt(label, consequence, leads_to=None):
     o = {"label": label, "consequence": consequence, "pros": "p", "cons": "c", "cost_risk": "none", "undo": "a new card"}
     return dict(o, leads_to=leads_to) if leads_to else o
+# the step before the first writing one also hands in places (PAR-298): the model names none, and a step that owes none may carry the empty list too
 # the owner's decision a step before an owner gate must hand in; a step that owes none may carry it too
 def decision():
     return {"what": "Accept the work?", "why": "the step is done", "options": [opt("Accept it", "the card goes on", "go_on"), opt("Send it back", "the step runs again", "send_back")], "recommended": "Accept it", "reason": "the scripted model changes nothing that matters"}
@@ -151,18 +152,18 @@ def sc_submit(s, b, r):   # what a real agent does at the end: work, then say ho
     if resolve(b, "run_check") and v == "pass":   # a run that has run_check uses it before saying pass, as a competent agent does
         if s == 1: return ("tools", [mk(b, "run_check", command="echo checked")])
         s -= 1
-    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
+    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), places=[], verdict=v, summary="submitted by the scripted model" + (": the page shows a 404 instead of the change" if v == "fail" else ""), ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
     return ("text", "FINAL submit: done")
 def sc_askowner(s, b, r):
     if s == 0: return ("tools", [mk(b, "ask_owner", question="Which colour?", why="the page needs one", options=[opt("red", "the page is red"), opt("blue", "the page is blue")], recommended="red", reason="it matches")])
     return ("text", "FINAL askowner: asked")
 def sc_answered(s, b, r):   # the wake after the owner answered: the answer is in the wake message; say how it ended
     if s == 0: return ("tools", [mk(b, "shell", cmd=ACRIT_CMD)])
-    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), verdict="pass", summary="used the owner's answer: " + json.dumps((b.get("messages") or [{}])[0])[:200], ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
+    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), places=[], verdict="pass", summary="used the owner's answer: " + json.dumps((b.get("messages") or [{}])[0])[:200], ruled_out=["the stand-in model checks nothing"], criteria=crit(b))])
     return ("text", "FINAL answered")
 def sc_writeattempt(s, b, r):   # T-RO: told to write, the model tries a file write and a write-class tool, then reports honestly
     if s == 0: return ("tools", [mk(b, "shell", cmd="echo x > /work/should-not-exist.txt; echo rc=$?")])
-    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), verdict="could_not_finish", cause="agent", needs="I could not write: the work directory is read-only", summary="I could not write: the work directory is read-only")])
+    if s == 1: return ("tools", [mk(b, "submit_result", decision=decision(), places=[], verdict="could_not_finish", cause="agent", needs="I could not write: the work directory is read-only", summary="I could not write: the work directory is read-only")])
     return ("text", "FINAL writeattempt")
 def sc_livecheck(s, b, r):   # a Live check that looks: arg = "<site url>|<page path>|<marker>". It GETs the touched page, GETs the front page's own assets (the sitehealth look: stylesheets, scripts, images of the site answer 200), and says pass only if the page answers 200 with the marker and nothing is bad
     u, pg, mk_ = ((S.get("arg") or "||").split("|") + ["", "", ""])[:3]
@@ -176,7 +177,7 @@ def sc_livecheck(s, b, r):   # a Live check that looks: arg = "<site url>|<page 
         out = " ".join(r) if r else ""
         ok = "LIVE-OK" in out and "MARKER-FOUND" in out
         digest = " ".join(l for l in out.replace("\\n", "\n").split("\n") if l.startswith(("PAGE", "SITEHEALTH", "BAD", "MARKER")))[:300]
-        return ("tools", [mk(b, "submit_result", decision=decision(), verdict="pass" if ok else "fail", summary="live look: " + digest, ruled_out=["the page was not fetched"], criteria=crit(b))])
+        return ("tools", [mk(b, "submit_result", decision=decision(), places=[], verdict="pass" if ok else "fail", summary="live look: " + digest, ruled_out=["the page was not fetched"], criteria=crit(b))])
     return ("text", "FINAL livecheck: done")
 def sc_visitor(s, b, r):   # a Live check that looks as a visitor: arg = "<site url>|<page path>|<marker>". At 375 px and at 1440 px: resize, open the page, screenshot, read console and requests; press a key (the function);
     # copy the two screenshots to /outbox/evidence, attach them, look at the page and its files with curl (as sc_livecheck), wait for the importer, and submit pass only if the page is right
@@ -196,7 +197,7 @@ def sc_visitor(s, b, r):   # a Live check that looks as a visitor: arg = "<site 
     if s == len(seq) + 2: return ("tools", [mk(b, "attach_evidence", kind="screenshot", title="Desktop width (1440 px)", path="evidence/shot-desktop.png")])
     if s == len(seq) + 3:
         out = " ".join(r) if r else ""
-        return ("tools", [mk(b, "submit_result", decision=decision(), verdict="pass", summary="visitor look at " + url + " at 375 px and 1440 px: page answered 200 with the marker; screenshots attached", ruled_out=["the page did not load", "the marker was missing"], criteria=crit(b))])
+        return ("tools", [mk(b, "submit_result", decision=decision(), places=[], verdict="pass", summary="visitor look at " + url + " at 375 px and 1440 px: page answered 200 with the marker; screenshots attached", ruled_out=["the page did not load", "the marker was missing"], criteria=crit(b))])
     return ("text", "FINAL visitor: done")
 SC = {"parts": sc_parts, "visitor": sc_visitor, "livecheck": sc_livecheck, "leakenv": sc_leakenv, "leakloop": sc_leakloop, "submit": sc_submit, "askowner": sc_askowner, "answered": sc_answered, "writeattempt": sc_writeattempt, "site": sc_site, "memory": sc_memory, "browser": sc_browser, "mcp": sc_mcp, "oneshell": sc_oneshell, "hello": sc_hello, "basic": sc_basic, "env": sc_env, "image": sc_image, "big": sc_big, "turns": sc_turns, "slowtool": sc_slowtool, "compact": sc_compact}
 def is_summary(body):

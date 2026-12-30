@@ -454,8 +454,8 @@ async function cardToDone(c, on) {
     }
     gateWhy = st !== 'done' && st !== 'blocked' && /Waiting for you/.test(await c.text()) ? 'the card waits for the owner ("Waiting for you") and its page shows no Approve' : '';
     runs = ((await c.text()).match(/Execution log (\d+[^.]*\.)/) || [, ''])[1];
-    // the card page's blocked reason (web/screens/work/templates/card.html #blocked-text), read whether or not it keeps its WIP place
-    if (st === 'blocked') { blockedWhy = (await page.locator('#blocked-text').first().innerText().catch(() => '')).replace(/\s+/g, ' ').replace(/ This card keeps its WIP place\.| Inbox item$/g, '').trim(); break; }
+    // the card page's blocked reason (web/screens/work/templates/card.html #blocked-text), read without what it says of the WIP place
+    if (st === 'blocked') { blockedWhy = (await page.locator('#blocked-text').first().innerText().catch(() => '')).replace(/\s+/g, ' ').replace(/ Its WIP place is free\.| Inbox item$/g, '').trim(); break; }
     if (st === 'done' || moved || Date.now() > until) break;
     await sleep(POLL_MS);
   }

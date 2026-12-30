@@ -44,6 +44,7 @@ type launching struct {
 	phase  string        // ready: not proven yet, work: the container may start
 	settle time.Duration // > 0: an earlier run of the card was ended by someone else (a cancel, a move, a block) in its work phase before it was known to have started, so its start may still be on its way: wait this long
 	spec   contract.WakeSpec
+	beside []string      // on a Checks step: its checks, whose live runs of this round keep their containers
 	found  *ready.Report // what stopped this launch from going on, when something did: a readiness finding (notReady is what it does to the card)
 }
 
@@ -57,9 +58,9 @@ const (
 // container exist and run (ensureContainer) and marks the run running with the answer. The RUN ROW owns the container, not the launch that started it: the name finds
 // it again after a crash, and after the call the row says whose it is ('starting' = ours, 'running' = another launch got there first, ended = nobody's, removed).
 // The hook "after_start" in markRunning is the window the adversarial suite attacks: the container runs, the row still says starting.
-func (e *eng) launchTick(x Tx, c *card) {
-	var l launching
-	if !e.readLaunch(x, c.ID, &l) { // the card says starting and no run is: the node starts a fresh one
+func (e *eng) launchTick(x Tx, c *card, node string, beside []string) {
+	l := launching{beside: beside}
+	if !e.readLaunch(x, c.ID, node, &l) { // the card says starting and no run is: the node starts a fresh one
 		x.X(`UPDATE ao.cards SET state='ready', due_at=now() WHERE id=$1`, c.ID)
 		return
 	}
@@ -68,7 +69,7 @@ func (e *eng) launchTick(x Tx, c *card) {
 		return
 	}
 	if l.found != nil { // the run's image is not one image (readLaunch): the same finding as a readiness check's
-		e.notReady(x, c, &l, *l.found)
+		e.notReadyAt(x, c, &l, *l.found)
 		return
 	}
 	if l.phase == "ready" && e.d.Ready == nil { // written for a readiness check this engine does not have (it restarted with the walls off): ready by definition, the work container starts
@@ -88,7 +89,7 @@ func (e *eng) launchTick(x Tx, c *card) {
 		},
 		apply: func(x Tx, c *card, _ any, err error) error {
 			if err == nil && l.found != nil {
-				e.notReady(x, c, &l, *l.found)
+				e.notReadyAt(x, c, &l, *l.found)
 				return nil
 			}
 			if err != nil || how == "" {
@@ -104,7 +105,7 @@ func (e *eng) launchTick(x Tx, c *card) {
 	}
 }
 
-func (e *eng) readLaunch(x Tx, card int64, l *launching) bool {
+func (e *eng) readLaunch(x Tx, card int64, node string, l *launching) bool {
 	s := &l.spec
 	var imageRef, digest string
 	var continued bool
@@ -114,7 +115,7 @@ func (e *eng) readLaunch(x Tx, card int64, l *launching) bool {
 			coalesce(extract(epoch FROM (SELECT max(q.ended_at) FROM ao.runs q WHERE q.card_id=r.card_id AND q.id<>r.id AND q.phase='work' AND q.started_at IS NULL AND q.status IN ('cancelled','stopped','lost') AND q.ended_at IS NOT NULL) + $2::interval - now()), 0)
 		FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id JOIN ao.projects p ON p.id=c.project_id
 		JOIN ao.env_versions ev ON ev.id=r.env_version_id JOIN ao.harness_versions h ON h.id=r.harness_version_id JOIN ao.agents a ON a.id=r.agent_id
-		WHERE r.card_id=$1 AND r.status='starting' AND r.node_id=c.engine_node ORDER BY r.id DESC LIMIT 1`, card, secs(e.cfg.StartGrace)).
+		WHERE r.card_id=$1 AND r.status='starting' AND r.node_id=$3 ORDER BY r.id DESC LIMIT 1`, card, secs(e.cfg.StartGrace), node).
 		Scan(&l.runID, &s.RunKey, &s.Name, &imageRef, &digest, &s.Harness, &s.Mode, &s.Project, &s.CardKey, &s.CardUID, &s.CardTitle, &s.Agent, &s.Node, &l.kind, &l.phase, &continued, &settle)
 	if err == pgx.ErrNoRows {
 		return false
@@ -211,13 +212,15 @@ func (e *eng) ensureContainer(ctx context.Context, l *launching) (string, error)
 // clearTheWay removes the containers of the card's EARLIER runs before this run's container starts: the agent's /work and /state belong to the card for its whole life (design 6.1), so
 // two containers of one card are two agents writing the same files. An earlier run's container is left behind when its removal failed (podman hung), or comes into being late when its
 // start was still in flight at the cancel (readLaunch makes the launch wait for that, by the start's own bound). A container this cannot clear is a reason not to start, never to start
-// anyway. The containers asked about are those of this card's other runs: a live run is never another one (one live run per card).
+// anyway. The containers asked about are those of this card's other runs. The one kind that stays is the live run of another check of the same Checks step and round (l.beside).
 func (e *eng) clearTheWay(ctx context.Context, l *launching) error {
 	inv, err := e.d.Launcher.Inventory(ctx)
 	if err != nil {
 		return &podmanUnknown{err}
 	}
-	rows, err := e.pool.Query(ctx, `SELECT container_name FROM ao.runs WHERE card_id=(SELECT card_id FROM ao.runs WHERE id=$1) AND id<>$1`, l.runID)
+	rows, err := e.pool.Query(ctx, `SELECT q.container_name FROM ao.runs q, ao.runs me WHERE me.id=$1 AND q.card_id=me.card_id AND q.id<>me.id
+		AND NOT (q.status IN ('starting','running') AND coalesce(q.node_id = ANY($2), false) AND q.node_id<>me.node_id
+			AND split_part(q.run_key,':',3)=split_part(me.run_key,':',3) AND split_part(q.run_key,':',5)=split_part(me.run_key,':',5))`, l.runID, l.beside)
 	if err != nil {
 		return err
 	}
@@ -310,7 +313,7 @@ func (e *eng) readyCall(l *launching) *call {
 				return err
 			}
 			if l.found != nil {
-				e.notReady(x, c, l, *l.found)
+				e.notReadyAt(x, c, l, *l.found)
 				return nil
 			}
 			x.X(`UPDATE ao.runs SET phase='work' WHERE id=$1 AND status='starting'`, l.runID)

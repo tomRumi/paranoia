@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -56,7 +57,8 @@ type eng struct {
 	smu     sync.Mutex // one sweep of everything at a time, cmu one sweep of a card (sweep.go)
 	cmu     sync.Mutex
 
-	bg sync.WaitGroup // after-commit work in flight (stopping and removing containers)
+	turns sync.Map       // card id -> how often a check of its Checks step was served: they are looked at in turn
+	bg    sync.WaitGroup // after-commit work in flight (stopping and removing containers)
 }
 
 // New returns the engine. The system actor must exist (created by `ao seed` or the first `ao admin set-password`).
@@ -129,6 +131,9 @@ func (e *eng) Run(ctx context.Context) error {
 		defer wg.Done()
 		e.sweepLoop(ctx)
 	}()
+	if err := e.givePlacesBack(ctx); err != nil {
+		slog.Error("engine: cards that wait for a person still hold their WIP place", "err", err)
+	}
 	for i := 0; i < e.cfg.Workers; i++ {
 		wg.Add(1)
 		go func() {
@@ -565,35 +570,3 @@ func (e *eng) Health(ctx context.Context) contract.Health {
 
 // notify nudges the loops of every engine process.
 func notify(tx Tx) { tx.X(`SELECT pg_notify('ao','')`) }
-
-// cardGraph is the workflow the card runs: its pinned version without the steps its choice leaves out.
-func (e *eng) cardGraph(ctx context.Context, tx Tx, c *card) *graph.Graph {
-	return e.reducedFor(ctx, tx, c.WFV, c.Choice)
-}
-
-func (e *eng) reducedFor(ctx context.Context, tx Tx, version int64, choice []byte) *graph.Graph {
-	g, err := e.reduced.For(version, e.graphFor(ctx, tx, version), choice)
-	if err != nil {
-		panic(err)
-	}
-	return g
-}
-
-func (e *eng) graphFor(ctx context.Context, tx Tx, id int64) *graph.Graph {
-	e.gmu.Lock()
-	g := e.graphs[id]
-	e.gmu.Unlock()
-	if g != nil {
-		return g
-	}
-	var b []byte
-	tx.Q1(`SELECT graph FROM ao.workflow_versions WHERE id=$1`, []any{id}, &b)
-	g, err := graph.Parse(b)
-	if err != nil {
-		panic(err)
-	}
-	e.gmu.Lock()
-	e.graphs[id] = g // versions are immutable: cached by id for good
-	e.gmu.Unlock()
-	return g
-}

@@ -42,7 +42,11 @@ type Connector interface {
 // merged in, "" when the branch had all of main already; renamed is each numbered file that merge gave a new number, old name and new. An error with ConflictFiles() names the files, one with
 // Unnumbered() says why a number could not be given, and one with Diverged() needs a person.
 // Head is the branch's head ("" when it holds nothing beyond main). Unseen lists the commits of head that a run that was given seen did not see, clean merges of main not counted.
+// Compare finds the files git cannot merge between the places of the first card and those of the others. HandMerge says whether only merges of main came after seen, and gives what was
+// settled by hand in them; merged is false whenever that cannot be shown.
 type Branches interface {
+	Compare(ctx context.Context, project string, cards []contract.CardPlaces) (contract.Comparison, error)
+	HandMerge(ctx context.Context, project, head, seen string) (hand string, merged bool, err error)
 	Update(ctx context.Context, project, cardKey string) (head, base string, renamed [][2]string, err error)
 	Head(ctx context.Context, project, cardKey string) (string, error)
 	Unseen(ctx context.Context, project, head, seen string) ([]contract.Commit, error)
@@ -52,6 +56,10 @@ type Branches interface {
 // run, or the run an agent gate consumes; 0 while there is none (those entries are not judged yet). Everything else is judged by the card's current placement.
 type Evidence interface {
 	Check(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Node, approver int64) (missing []string, err error)
+	// CheckRuns is Check with every entry judged by these runs alone: what one check of a Checks step attached in its round, on its commit.
+	CheckRuns(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Node, runs []int64) (missing []string, err error)
+	// NoRepository says what the product's newest record of the card's branch says: that the project keeps no repository. known is false while there is no record.
+	NoRepository(ctx context.Context, tx pgx.Tx, card int64) (none, known bool, err error)
 }
 
 // Notify writes the rows that tell people: Inbox items, Decisions, alerts. All take the engine's transaction,

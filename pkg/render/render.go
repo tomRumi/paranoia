@@ -314,6 +314,19 @@ func (r *Renderer) gitText(x *run) string {
 	return b.String()
 }
 
+// placesAsk asks the step before the first one that writes for the places the card will change (PAR-298); submit_result refuses its result without them.
+func (r *Renderer) placesAsk(ctx context.Context, x *run) (string, error) {
+	if r.branchOf(x) == "" {
+		return "", nil
+	}
+	ok, err := store.PlacesStep(ctx, r.Pool, x.ID)
+	if err != nil || !ok {
+		return "", err
+	}
+	return "Places the card will change: hand in with submit_result " + contract.PlacesForm + ". Cards that change the same place are not built side by side: name the places as narrowly as you know them, " +
+		"leave out lists and documents every card adds a line to, and give an empty list when no file can be named.\n", nil
+}
+
 // readyText is /inbox/ready.md (design 9.1): what this run has and what it is refused, so the agent does not rediscover it. Facts only.
 func (r *Renderer) readyText(ctx context.Context, x *run, servers, factory []string, mounts map[string]mount, files []string, resumed bool, sp contract.WakeSpec) (string, error) {
 	var b strings.Builder

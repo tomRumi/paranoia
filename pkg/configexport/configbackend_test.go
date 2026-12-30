@@ -75,7 +75,7 @@ func realistic(t *testing.T) *pgxpool.Pool {
 			(SELECT id FROM ao.secret_refs WHERE name='codehosts/git-main/token'),(SELECT id FROM ao.secret_refs WHERE name='services/hook/secret'),'bot1','{write:repository}',now(),true,'ok'),
 			('public-host','github','https://github.com','https://api.github.com',false,'{"url_key":"api_url","repo_key":"repo","token_env":"GITHUB_TOKEN","web_url_key":"web_url"}',NULL,NULL,'',NULL,NULL,NULL,'')`,
 		`UPDATE ao.projects SET code_host_id=(SELECT id FROM ao.code_hosts WHERE name='git-main'), repo='owner1/demo', connector='forgejo',
-			connector_config='{"forgejo_url":"http://127.0.0.1:3030","repo":"owner1/demo","secrets":{"FORGEJO_TOKEN":"codehosts/git-main/token"}}', webhook_ok=true, webhook_text='made' WHERE slug='demo'`,
+			connector_config='{"forgejo_url":"http://127.0.0.1:3030","repo":"owner1/demo","secrets":{"FORGEJO_TOKEN":"codehosts/git-main/token"}}', webhook_ok=true, webhook_text='made', shared_places='docs/' WHERE slug='demo'`,
 	} {
 		if _, err := pool.Exec(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -180,6 +180,9 @@ func TestConfigBackendRoundTripIsByteIdentical(t *testing.T) {
 	}
 	if f := a["projects/demo/settings.json"]; !bytes.Contains(f, []byte(`"code_host": "git-main"`)) || !bytes.Contains(f, []byte(`"repo": "owner1/demo"`)) {
 		t.Errorf("the project on a code host does not name it and its repository:\n%s", f)
+	}
+	if f := a["projects/demo/settings.json"]; !bytes.Contains(f, []byte(`"shared_places": "docs/"`)) || bytes.Contains(a["projects/ao/settings.json"], []byte(`shared_places`)) {
+		t.Errorf("the shared lists are in the file of the project that names some, and in no other:\n%s", f)
 	}
 	if f := a["projects/ao/settings.json"]; bytes.Contains(f, []byte(`"code_host"`)) {
 		t.Errorf("a project configured by hand names a code host:\n%s", f)

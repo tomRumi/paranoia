@@ -108,7 +108,7 @@ func (e *eng) histLeftOut(tx Tx, c *card, full *graph.Graph, off []string) {
 // setPlacement is the ONE write that puts a card at a stage's node: a new placement of a clean card. A command places a card (place); a parent places its subtasks (holdForChildren).
 func (e *eng) setPlacement(tx Tx, card, wfv int64, node, stage string) {
 	tx.X(`UPDATE ao.cards SET workflow_version_id=$2, placement_seq=placement_seq+1, state='ready', state_detail='Starting', engine_node=$3, stage_key=$4, rounds='{}', attempts=0,
-		claimed_until=NULL, last_error=NULL, wip_held=false, waiting_since=NULL, due_at=now(), blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, updated_at=now() WHERE id=$1`, card, wfv, node, stage)
+		claimed_until=NULL, last_error=NULL, wip_held=false, wip_back=false, waiting_since=NULL, due_at=now(), blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, updated_at=now() WHERE id=$1`, card, wfv, node, stage)
 }
 
 // move: who may move a card between stages by hand (design 4.4, 4.9). Two rules sit on top of the workflow's moves table, and no table can switch them off:
@@ -219,7 +219,7 @@ func (e *eng) firstUnpassedGate(tx Tx, c *card, g *graph.Graph, from, to string,
 	firstAt := len(stages)
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
-		if n.Type != graph.Gate || n.Cfg.Gate == "none" {
+		if !n.Holds() {
 			continue
 		}
 		gi := idx(g.StageOf(n.ID))

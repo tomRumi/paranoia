@@ -6,9 +6,9 @@
     "suite": "ci/harness-contract/real.sh claude",
     "suite_sha256": "cb655f63e30215e1c7e393f9b93759cafa31d6f07d6f8ced9d01e751fb46ee11",
     "result": "ALL PASS",
-    "commit": "9fe3d9c3c3ffc8d0bf911031f4c9dfc66e6af55f",
-    "release": "2.6.0",
-    "ran_at": "2026-12-27T23:09:19Z",
+    "commit": "7af4648bb5150e42afd1d9ef9385d96895bf6907",
+    "release": "2.8.0",
+    "ran_at": "2026-12-30T00:01:12Z",
     "always": [
       "batch",
       "claude-api",
@@ -35,9 +35,9 @@
     "suite": "ci/harness-contract/run.sh",
     "suite_sha256": "6d2d54a669dd463515d00c4da4d4925cc30b8ab13e3446b2a1172d5965a7321c",
     "result": "ALL PASS",
-    "commit": "9fe3d9c3c3ffc8d0bf911031f4c9dfc66e6af55f",
-    "release": "2.6.0",
-    "ran_at": "2026-12-27T23:09:38Z",
+    "commit": "7af4648bb5150e42afd1d9ef9385d96895bf6907",
+    "release": "2.8.0",
+    "ran_at": "2026-12-30T00:01:30Z",
     "always": []
   },
   {
@@ -47,9 +47,9 @@
     "suite": "ci/harness-contract/real.sh pi",
     "suite_sha256": "cb655f63e30215e1c7e393f9b93759cafa31d6f07d6f8ced9d01e751fb46ee11",
     "result": "ALL PASS",
-    "commit": "9fe3d9c3c3ffc8d0bf911031f4c9dfc66e6af55f",
-    "release": "2.6.0",
-    "ran_at": "2026-12-27T23:12:36Z",
+    "commit": "7af4648bb5150e42afd1d9ef9385d96895bf6907",
+    "release": "2.8.0",
+    "ran_at": "2026-12-30T00:04:24Z",
     "always": []
   }
 ]

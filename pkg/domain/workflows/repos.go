@@ -47,6 +47,8 @@ type WorkflowRepo interface {
 	AddVersion(ctx context.Context, wid int64, canonical []byte, sha, note string, by, template int64) (vid int64, version int, err error)
 	// Templates lists the templates by slug, with their current version.
 	Templates(ctx context.Context) ([]TemplateRow, error)
+	// Projects lists the own workflows of the listed projects (not the system project, not archived), by project.
+	Projects(ctx context.Context) ([]ProjectRow, error)
 	// Versions lists a workflow's versions, newest first; Current is set on the one it holds as current.
 	Versions(ctx context.Context, wid int64) ([]VersionRow, error)
 	// VersionGraph is the graph of version n of the workflow (nil: there is none).

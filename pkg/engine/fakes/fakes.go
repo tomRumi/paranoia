@@ -69,6 +69,8 @@ type Launcher struct {
 	WorkBackHook func(ctx context.Context, name string) error
 	// CreatedHook runs in Start once the container exists and before Start returns: a test changes the world while a start is in flight.
 	CreatedHook func(ctx context.Context, s contract.WakeSpec)
+	// RemoveHook runs at the top of Remove: a test makes one removal fail (a podman rm that hangs).
+	RemoveHook func(ctx context.Context, name string) error
 	// StartHook runs at the top of Start, before the container exists, with no launcher lock held: a test makes it block (a podman run that hangs) or fail.
 	StartHook func(ctx context.Context, s contract.WakeSpec) error
 	// InventoryHook runs at the top of Inventory (the janitor's question) with no launcher lock held: a test makes it fail or panic.
@@ -204,6 +206,11 @@ func (l *Launcher) Stop(ctx context.Context, name string, grace time.Duration) e
 }
 
 func (l *Launcher) Remove(ctx context.Context, name string) error {
+	if h := l.RemoveHook; h != nil {
+		if err := h(ctx, name); err != nil {
+			return err
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if c, ok := l.cs[name]; ok && !c.created && c.done == nil && !c.stopped && time.Since(c.started) < c.b.After {

@@ -17,8 +17,19 @@ func (g *Graph) OwnerGateAfter(id, verdict string) (string, bool) {
 			return "", false
 		}
 	}
+	from := id
+	if s := g.ChecksStepOf(id); s != nil { // a check: it asks the owner at its step, and its approval goes on from there
+		switch verdict {
+		case "escalate":
+			return s.ID, true
+		case "approve", "pass":
+			from = s.ID
+		default:
+			return "", false
+		}
+	}
 	seen := map[string]bool{}
-	for at := id; ; {
+	for at := from; ; {
 		e, ok := g.EdgeOf(at, kind)
 		if !ok || seen[e.To] {
 			return "", false

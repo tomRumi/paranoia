@@ -218,12 +218,14 @@ func TestEqualPriorityStartsInWaitingOrder(t *testing.T) {
 func TestAHigherPriorityTakesTheFreeStagePlace(t *testing.T) {
 	r, hold, card := priorityRig(t, engine.Config{}, 10, 1)
 	holder, older, high := card("demo", "holder", "normal"), card("demo", "older", "normal"), card("demo", "urgent", "high")
-	r.start(holder, "waiting_gate")
+	r.longRuns(holder, high)
+	r.move(holder, "build")
+	r.running(holder)
 	r.start(older, "waiting_wip")
 	r.start(high, "waiting_wip")
 	hold.arm(r.lookedAt(older, "higher-priority card goes first for the Build slot"), high)
 	r.park(holder)
-	r.waitState(high, "waiting_gate", 15*time.Second)
+	r.running(high)
 	if v := r.view(older); v.State != "waiting_wip" || r.runs(older) != 0 {
 		t.Fatalf("the normal card must wait for the place the high card holds: %+v, %d runs", v, r.runs(older))
 	}

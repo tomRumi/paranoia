@@ -49,6 +49,7 @@ type mc struct {
 
 	blockedIn, tag string
 	wip            bool
+	back           bool // gave its place back to wait for a person: goes first for the next (PAR-320)
 	rounds         map[string]int
 	placement      int
 	passed         map[string]bool
@@ -168,6 +169,47 @@ func (m *M) wakeSlots() {
 			c.woken = true
 		}
 	}
+}
+
+// park: a card that waits for a person holds no place.
+func (m *M) park(c *mc) {
+	c.back = c.back || c.wip
+	c.wip = false
+	m.wakeWip()
+}
+
+func (m *M) leaveWip(c *mc) {
+	if c.wip || c.back {
+		c.wip, c.back = false, false
+		m.wakeWip()
+	}
+}
+
+// take takes the place of a stage with a limit, or makes the card wait for one. A card that waited for a person goes before every card that has not started.
+func (m *M) take(c *mc) bool {
+	if c.wip {
+		return true
+	}
+	ahead := 0
+	for _, x := range m.cards {
+		if x != c && !c.back && x.back && (x.state == "waiting_wip" || x.state == "ready") {
+			ahead++
+		}
+	}
+	if m.held()+ahead >= m.wipLimit {
+		m.beginWait(c, "waiting_wip", waitRecheck)
+		return false
+	}
+	if c.state == "waiting_wip" {
+		c.state, c.waitSince, c.timed = "ready", 0, false
+	}
+	c.wip, c.back = true, false
+	return true
+}
+
+func (m *M) takeStage(c *mc, n rules.Node) bool {
+	st, ok := m.g.StageNode(m.g.StageOf(n.ID))
+	return !ok || !st.WIP || m.take(c)
 }
 
 // endRun frees the slot of a card's live run (any reason).
@@ -323,6 +365,9 @@ func (m *M) enter(c *mc, to string) {
 	c.timed = false
 	if st := m.g.StageOf(to); st != "" {
 		c.stage = st
+		if sn, ok := m.g.StageNode(st); ok && !sn.WIP {
+			c.back = false
+		}
 	}
 	if n.Type == "gate" {
 		c.gateSeq++
@@ -334,15 +379,14 @@ func (m *M) block(c *mc, tag string) {
 	c.state, c.tag, c.blockedIn = "blocked", tag, c.stage
 	c.waitSince = 0
 	c.timed = false
+	m.park(c)
 }
 
 func (m *M) toBacklog(c *mc) {
 	m.endRun(c)
 	c.state, c.node, c.stage = "idle", "", m.g.Implicit["backlog"].Key
-	if c.wip {
-		c.wip = false
-		m.wakeWip()
-	}
+	c.wip, c.back = false, false
+	m.wakeWip()
 	c.waitSince, c.timed, c.tag, c.blockedIn = 0, false, "", ""
 }
 
@@ -375,13 +419,11 @@ func (m *M) follow(c *mc, e rules.Edge) {
 
 func (m *M) stageTick(c *mc, n rules.Node) {
 	if n.Kind == "done" {
-		if c.wip {
-			c.wip = false
-			m.wakeWip()
-		}
+		m.leaveWip(c)
 		if c.ungraded { // the owner's wait for the grades (fn-must M2): an owner wait like a gate's, one Inbox item, no timer; his Approve makes the card look again
 			c.state, c.stage, c.waitSince, c.timed = "waiting_gate", n.Key, 0, false
 			c.gateSeq++
+			m.park(c)
 			return
 		}
 		c.state, c.stage, c.waitSince, c.timed = "done", n.Key, 0, false
@@ -389,15 +431,12 @@ func (m *M) stageTick(c *mc, n rules.Node) {
 	}
 	c.stage = n.Key
 	m.voidGates(c, n.Key)
-	if n.WIP && !c.wip {
-		if m.held() >= m.wipLimit {
-			m.beginWait(c, "waiting_wip", waitRecheck)
+	if n.WIP {
+		if !m.take(c) {
 			return
 		}
-		c.wip = true
-	} else if !n.WIP && c.wip {
-		c.wip = false
-		m.wakeWip()
+	} else {
+		m.leaveWip(c)
 	}
 	m.next(c, n.ID)
 }
@@ -469,12 +508,8 @@ func (m *M) startRun(c *mc, n rules.Node, kind string) {
 }
 
 func (m *M) agentTick(c *mc, n rules.Node) {
-	if st, ok := m.g.StageNode(m.g.StageOf(n.ID)); ok && st.WIP && !c.wip { // a way back past the stage node takes the stage's place here
-		if m.held() >= m.wipLimit {
-			m.beginWait(c, "waiting_wip", waitRecheck)
-			return
-		}
-		c.wip = true
+	if !m.takeStage(c, n) { // a way back past the stage node, and a card that waited for a person, take the place here
+		return
 	}
 	if n.ID == "n8" { // the node with restore_point: true
 		if !m.restorePoint(c, fmt.Sprintf("p%d|%s", c.placement, n.ID)) {
@@ -600,6 +635,7 @@ func (m *M) ownerWait(c *mc, n rules.Node) {
 	c.state = "waiting_gate"
 	c.waitSince = 0 // an owner gate has no timer: the owner's answer is the only way out (owner, 13 Nov)
 	c.timed = false
+	m.park(c)
 }
 
 // ---- gates ----------------------------------------------------------------------------------------------------
@@ -689,6 +725,9 @@ func (m *M) gateTick(c *mc, n rules.Node) {
 			m.agentVerdict(c, n, v, approver, fmt.Sprintf("%d|%s|%d", c.placement, n.Consumes, c.total()))
 			return
 		}
+		if !m.takeStage(c, n) {
+			return
+		}
 		m.startRun(c, n, "gate_review")
 	default:
 		m.ownerWait(c, n)
@@ -696,6 +735,9 @@ func (m *M) gateTick(c *mc, n rules.Node) {
 }
 
 func (m *M) conditionTick(c *mc, n rules.Node) {
+	if !m.takeStage(c, n) {
+		return
+	}
 	if pn, ok := m.publishBefore(n); ok && c.pub[m.pubKey(c)] == "unknown" { // the Live check ran because the publish state was unknown: the card goes back to the connector with the question
 		m.enter(c, pn.ID)
 		m.block(c, "INFRA")
@@ -775,6 +817,9 @@ func (m *M) pubKey(c *mc) string {
 }
 
 func (m *M) connectorTick(c *mc, n rules.Node) {
+	if !m.takeStage(c, n) {
+		return
+	}
 	if n.Action == "checks" { // this model's project is a site: it has no code host to wait for
 		m.next(c, n.ID)
 		return

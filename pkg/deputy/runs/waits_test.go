@@ -58,7 +58,7 @@ func TestAWaitingCardIsPassedOverAndStartsOnceTheNamedOnesAreDone(t *testing.T) 
 	r.mustWait(y, x)
 	r.mustWait(y, v)
 	r.exec(`DELETE FROM ao.card_criteria WHERE card=$1`, y)
-	r.at(x, "n2", "waiting_owner", "build", "") // x holds the only place
+	r.at(x, "n2", "running", "build", "") // x holds the only place
 	r.tickRuns(r.runner())
 	if r.started() != 0 {
 		t.Fatal("something started without a free place")

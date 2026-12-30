@@ -21,7 +21,7 @@ type Problem struct {
 // Command is what a person or a tool asks of a card (design 4.9). ID is the idempotency key.
 type Command struct {
 	ID        string
-	Kind      string // approve, send_back, answer, move, cancel, rerun, decide, restore (Option: the point, "start" or "gate"), publish_unreviewed (Option: the head shown), answer_for_owner
+	Kind      string // approve, send_back, answer, move, cancel, rerun, decide, restore (Option: the point, "start" or "gate"), publish_unreviewed (Option: the head shown), start_anyway (Option: the cards shown as waited for), answer_for_owner
 	Card      int64
 	Placement int    // the placement the sender saw; 0 = not checked
 	Node      string // the node the sender saw (gate id for approve/send_back)

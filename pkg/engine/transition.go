@@ -27,9 +27,16 @@ func (e *eng) transition(ctx context.Context, tx Tx, c *card) error {
 	if n == nil {
 		return fmt.Errorf("graph has no node %q", c.Node)
 	}
+	if n.Type == graph.Checks {
+		if checksTicks(c.State) {
+			return e.checkStepTick(ctx, tx, c, g, n)
+		}
+		tx.X(`UPDATE ao.cards SET due_at=NULL WHERE id=$1`, c.ID)
+		return nil
+	}
 	switch c.State { // a card with a run in flight is looked after at its node, whatever kind of node that is
 	case "starting":
-		e.launchTick(tx, c)
+		e.launchTick(tx, c, c.Node, nil)
 		return nil
 	case "running":
 		e.watch(tx, c, g, n)
@@ -50,9 +57,13 @@ func (e *eng) transition(ctx context.Context, tx Tx, c *card) error {
 		return e.agentTick(ctx, tx, c, g, n)
 	case graph.Gate:
 		return e.gateTick(ctx, tx, c, g, n)
-	case graph.Condition:
-		return e.conditionTick(tx, c, g, n)
-	case graph.Connector:
+	case graph.Condition, graph.Connector:
+		if !e.takeStagePlace(tx, c, g, n) {
+			return nil
+		}
+		if n.Type == graph.Condition {
+			return e.conditionTick(tx, c, g, n)
+		}
 		return e.connectorTick(tx, c, g, n)
 	}
 	return fmt.Errorf("node %s: type %q cannot be traversed", n.ID, n.Type)
@@ -74,7 +85,7 @@ func (e *eng) enter(tx Tx, c *card, g *graph.Graph, to string) error {
 	if e.holdForChildren(tx, c, g, to) {
 		return nil
 	}
-	gate := g.Node(to).Type == graph.Gate
+	gate := g.Node(to).Holds()
 	// The stage the card is in changes WITH its position, in the same write: a card that takes a back edge (a QA bug) is in Build from this commit on, not from the
 	// next tick: a card Blocked on its way to Build rework must be Blocked in Build, because Blocked can only return to the stage it came from.
 	tx.X(`UPDATE ao.cards SET engine_node=$2, stage_key=coalesce(NULLIF($4,''), stage_key), state='ready', state_detail='', due_at=now(), waiting_since=NULL, updated_at=now(), gate_seq=gate_seq+$3 WHERE id=$1`,
@@ -82,6 +93,9 @@ func (e *eng) enter(tx Tx, c *card, g *graph.Graph, to string) error {
 	c.Node, c.State = to, "ready"
 	if st := g.StageOf(to); st != "" {
 		c.Stage = st
+		if !limited(g, st) { // a card that holds a place keeps it until the stage node; one that holds none has nothing kept for it here
+			tx.X(`UPDATE ao.cards SET wip_back=false WHERE id=$1 AND wip_back`, c.ID)
+		}
 	}
 	if gate {
 		c.GateSeq++
@@ -104,11 +118,7 @@ func (e *eng) stageTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 		var open string
 		tx.Q1(`SELECT count(*), coalesce(string_agg(id, ', ' ORDER BY ordinal) FILTER (WHERE passed IS NOT TRUE), '') FROM ao.card_criteria WHERE card=$1`, []any{c.ID}, &total, &open)
 		if did != 0 || total == 0 || open != "" {
-			if c.WipHeld {
-				tx.X(`UPDATE ao.cards SET wip_held=false WHERE id=$1`, c.ID)
-				c.WipHeld = false
-				e.wakeWip(tx, c.Project)
-			}
+			e.leaveWip(tx, c)
 			if did == 0 {
 				return e.holdForGrades(tx, c, n, st.Key, open)
 			}
@@ -116,58 +126,27 @@ func (e *eng) stageTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 				c.ID, st.Key, fmt.Sprintf("Waiting for Decision D-%d before Done: %s", did, title), secs(e.cfg.DecisionRecheck))
 			return nil
 		}
-		tx.X(`UPDATE ao.cards SET stage_key=$2, state='done', state_detail='Done', engine_node=$3, due_at=NULL, waiting_since=NULL, done_at=now(), wip_held=false, blocked_tag=NULL WHERE id=$1`, c.ID, st.Key, n.ID)
+		e.leaveWip(tx, c)
+		tx.X(`UPDATE ao.cards SET stage_key=$2, state='done', state_detail='Done', engine_node=$3, due_at=NULL, waiting_since=NULL, done_at=now(), blocked_tag=NULL WHERE id=$1`, c.ID, st.Key, n.ID)
 		c.Stage = st.Key
 		e.hist(tx, 0, "card", "card.done", c, 0, "card reached "+st.Name)
 		tx.After(e.sweepDone(c.UID)) // Done means what the card made is gone (owner rule 2026-11-23): its workspaces and run directories are cleared now
-		if c.WipHeld {
-			e.wakeWip(tx, c.Project)
-		}
 		e.wakeParent(tx, c)
+		e.wakePlaces(tx, c.Project)
 		return nil
 	}
 	tx.X(`UPDATE ao.cards SET stage_key=$2 WHERE id=$1`, c.ID, st.Key)
 	c.Stage = st.Key
 	e.supersedeFrom(tx, c, g, n.ID)
 	if st.WIP {
-		if !e.takeWip(tx, c, st.Name) {
+		if !e.takeWip(tx, c, st.Name, false) {
 			return nil
 		}
-	} else if c.WipHeld {
-		tx.X(`UPDATE ao.cards SET wip_held=false WHERE id=$1`, c.ID)
-		c.WipHeld = false
-		e.wakeWip(tx, c.Project)
+	} else {
+		e.leaveWip(tx, c)
 	}
 	to, _ := g.NextOf(n.ID)
 	return e.enter(tx, c, g, to)
-}
-
-// takeWip takes the project's work-in-progress place for a card in a WIP stage; false means the card waits for one. A card that holds it keeps it.
-func (e *eng) takeWip(tx Tx, c *card, stage string) bool {
-	if c.WipHeld {
-		return true
-	}
-	var limit int
-	tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`, []any{c.Project}, &limit) // the lock makes the count safe
-	var held int
-	var holder string
-	tx.Q1(`SELECT count(*), coalesce(min(p.prefix||'-'||x.no),'') FROM ao.cards x JOIN ao.projects p ON p.id=x.project_id WHERE x.project_id=$1 AND x.wip_held`, []any{c.Project}, &held, &holder)
-	e.hook(tx.ctx, tx, "wip_counted", c) // after the count (as the name says, and as slots_counted does): a test holds a card here, with the number it read in hand
-	ahead := aheadForWip(tx, c)
-	if held+ahead >= limit {
-		who := holder + " holds the only " + stage + " slot"
-		if limit > 1 {
-			who = fmt.Sprintf("all %d %s slots are held", limit, stage)
-		}
-		if held < limit {
-			who = "a higher-priority card goes first for the " + stage + " slot"
-		}
-		e.wait(tx, c, "waiting_wip", "Waiting: "+who, 30*time.Second)
-		return false
-	}
-	tx.X(`UPDATE ao.cards SET wip_held=true WHERE id=$1`, c.ID)
-	c.WipHeld = true
-	return true
 }
 
 // supersedeFrom voids the approvals of the gates on the way from a node to the end: the work they covered is going to be done again, so the old approvals must not stand for it.
@@ -180,12 +159,7 @@ func (e *eng) supersedeFrom(tx Tx, c *card, g *graph.Graph, node string) {
 	}
 }
 
-// wakeWip makes the cards waiting for a WIP place of the project look again now, and nudges every engine. It runs after the commit (Tx.Wake: the engine's lock order).
-func (e *eng) wakeWip(tx Tx, project int64) {
-	e.wakeCards(tx, `state='waiting_wip' AND project_id=$1`, project)
-}
-
-// wakeSlots does the same for the cards waiting for an agent slot.
+// wakeSlots does what wakeWip does, for the cards waiting for an agent slot.
 func (e *eng) wakeSlots(tx Tx) { e.wakeCards(tx, `state='waiting_slot'`) }
 
 // wakeCards makes the cards that match due now. The rows are locked in id order, so two wake-ups cannot wait for each other either.
@@ -204,13 +178,12 @@ func (e *eng) toBacklog(tx Tx, c *card, why string) {
 		wipRel = "wip_held=wip_held"
 	}
 	tx.Q1(`UPDATE ao.cards SET state='idle', state_detail='', engine_node=NULL, stage_key=coalesce((SELECT w.graph->'implicit'->'backlog'->>'key' FROM ao.workflow_versions w WHERE w.id=cards.workflow_version_id), stage_key),
-		due_at=NULL, waiting_since=NULL, `+wipRel+`, attempts=0, claimed_until=NULL, last_error=NULL, blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, done_at=NULL WHERE id=$1
+		due_at=NULL, waiting_since=NULL, wip_back=false, `+wipRel+`, attempts=0, claimed_until=NULL, last_error=NULL, blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL, done_at=NULL WHERE id=$1
 		RETURNING coalesce(stage_key,'')`, []any{c.ID}, &c.Stage)
 	c.Node = ""
 	e.hist(tx, 0, "card", "card.backlog", c, 0, why)
-	if c.WipHeld {
-		e.wakeWip(tx, c.Project)
-	}
+	e.wakePlaces(tx, c.Project)
+	e.wakeWip(tx, c.Project)
 }
 
 // endRun ends one live run: the only writer of a run's ending (status, tag, reason, and the exit and result when a container exited). It frees the slot, wakes the
@@ -258,7 +231,7 @@ func (e *eng) stopRemove(name string) {
 	cancel()
 }
 
-// block parks the card in Blocked with the reason in words. A blocked card keeps its WIP place (design 4.7). The Inbox is not touched here besides the failure notice:
+// block parks the card in Blocked with the reason in words. A blocked card holds no WIP place (setAside). The Inbox is not touched here besides the failure notice:
 // the database closes the items about a card when it leaves its gate or Blocked (trigger card_inbox_in_step, migrations 0004 and 0005).
 func (e *eng) block(tx Tx, c *card, tag, reason string) { e.blockCard(tx, c, tag, reason, true) }
 
@@ -276,6 +249,7 @@ func (e *eng) blockCard(tx Tx, c *card, tag, reason string, failureNotice bool) 
 			Title: c.key() + " is blocked: " + firstLine(reason), Sub: tag, Body: reason})
 	}
 	c.State = "blocked"
+	e.setAside(tx, c)
 }
 
 func firstLine(s string) string {
@@ -370,6 +344,9 @@ func (e *eng) gateTick(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *g
 				return nil
 			}
 			return e.agentVerdict(ctx, tx, c, g, n, used)
+		}
+		if !e.takeStagePlace(tx, c, g, n) {
+			return nil
 		}
 		return e.startRun(ctx, tx, c, g, n, runPlan{kind: "gate_review", agent: gc.Approver, mode: "ro"})
 	default: // owner
@@ -475,6 +452,7 @@ func (e *eng) holdForGrades(tx Tx, c *card, n *graph.Node, stage, open string) e
 		}
 	}
 	e.hist(tx, 0, "gate", "gate.waiting", c, 0, "waiting for the owner before Done: "+what)
+	e.setAside(tx, c)
 	return nil
 }
 
@@ -495,6 +473,7 @@ func (e *eng) ownerGate(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 	}
 	tx.X(`UPDATE ao.cards SET state='waiting_gate', state_detail=$2, waiting_since=now(), due_at=NULL WHERE id=$1`, c.ID, "Waiting for you: "+n.Cfg.Name)
 	e.hist(tx, 0, "gate", "gate.waiting", c, 0, "waiting for the owner at "+n.Cfg.Name)
+	e.setAside(tx, c)
 	return nil
 }
 
@@ -519,6 +498,11 @@ func (e *eng) recordGate(tx Tx, c *card, n *graph.Node, by contract.ActorID, run
 
 // approve: the gate is passed (4.4 step 6): the Decision, then the next node.
 func (e *eng) approve(tx Tx, c *card, g *graph.Graph, n *graph.Node, by contract.ActorID, why string, run int64) error {
+	if n.Type == graph.Checks { // the publish asks what each check saw
+		for _, k := range g.ChecksOf(n.ID) {
+			e.noteJudged(tx, c, g, k.ID)
+		}
+	}
 	summary := "approved " + n.Cfg.Name
 	if by != 0 && why != "" { // a person's choice and note are part of what happened to the card
 		summary += ": " + why

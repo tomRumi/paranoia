@@ -336,13 +336,19 @@ func TestAWorkflowMadeInTheGUIRunsACardAndARunningCardKeepsItsVersion(t *testing
 	if running != own {
 		t.Fatalf("the running card pins demo's own version %d: %d", own, running)
 	}
-	if _, page := s.get(boss, "/workflows"); strings.Contains(page, "project-demo") || !strings.Contains(page, "skeleton") {
-		t.Fatal("/workflows lists the templates only")
+	_, list := s.get(boss, "/workflows")
+	for _, want := range []string{`href="/workflows/project-demo">demo</a>`, `Copied from template skeleton v1`, `href="/workflows/skeleton"`, "does not change existing projects"} {
+		if !strings.Contains(list, want) && !strings.Contains(html.UnescapeString(list), want) {
+			t.Errorf("/workflows lacks %q", want)
+		}
 	}
 	if code, _ := s.get(boss, "/projects/demo/workflow"); code != 303 { // the project's tab sends to the designer of its own workflow
 		t.Fatalf("/projects/demo/workflow redirects to demo's own workflow: %d", code)
 	}
-	if code, page := s.get(boss, "/workflows/project-demo"); code != 200 || !strings.Contains(page, `data-slug="project-demo"`) {
+	if _, page := s.get(boss, "/workflows/skeleton"); !strings.Contains(page, "does not change existing projects") {
+		t.Error("a template's page says what a change there does")
+	}
+	if code, page := s.get(boss, "/workflows/project-demo"); code != 200 || !strings.Contains(html.UnescapeString(page), "<title>demo's workflow") || strings.Contains(page, "does not change existing projects") {
 		t.Fatalf("/workflows/project-demo opens demo's own workflow: %d", code)
 	}
 	// made in the GUI: duplicate, edit on the canvas, change who may move
@@ -578,8 +584,8 @@ func TestTheBoardPreviewDrawsStagesInOrderWithGatesAndStepAgents(t *testing.T) {
 	}
 }
 
-// Workflows lists templates only: a project's own copy is edited on Project -> Workflow, so it is no row of the list (and no choice of New workflow's Start from).
-func TestTheWorkflowsListExcludesProjectCopies(t *testing.T) {
+// A project's own copy is listed by its project, never among the templates and never as a choice of New workflow's Start from.
+func TestProjectCopiesAreNotTemplates(t *testing.T) {
 	s := newSite(t)
 	boss := s.client("boss")
 	var copies []string
@@ -594,12 +600,16 @@ func TestTheWorkflowsListExcludesProjectCopies(t *testing.T) {
 		t.Fatal("the seed has no project copy to leave out")
 	}
 	code, page := s.get(boss, "/workflows")
-	if code != 200 || !strings.Contains(page, `id="wf-t"`) {
+	own, templates, found := strings.Cut(page, `id="wf-t"`)
+	if code != 200 || !found {
 		t.Fatalf("the list: %d", code)
 	}
 	for _, slug := range copies {
-		if strings.Contains(page, `"/workflows/`+slug+`"`) || strings.Contains(page, `value="`+slug+`"`) {
-			t.Errorf("the list shows project copy %s", slug)
+		if strings.HasPrefix(slug, "project-") && slug != "project-ao" && !strings.Contains(own, `"/workflows/`+slug+`"`) {
+			t.Errorf("the projects' group lacks %s", slug)
+		}
+		if strings.Contains(templates, `"/workflows/`+slug+`"`) || strings.Contains(templates, `value="`+slug+`"`) {
+			t.Errorf("the templates show project copy %s", slug)
 		}
 	}
 }

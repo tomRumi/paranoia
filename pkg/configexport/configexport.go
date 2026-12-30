@@ -102,6 +102,7 @@ var queries = []string{
 	`SELECT ARRAY['projects', p.slug, 'settings.json'], jsonb_build_object('prefix',p.prefix,'kind',p.kind,'description',p.description,'goals',p.goals,'connector',p.connector,
 		'connector_config',p.connector_config,'active',p.active,'max_agents',p.max_agents,'review_rounds',p.review_rounds,'wip_limit',p.wip_limit,
 		'archived',p.archived_at IS NOT NULL,'evidence',p.evidence)
+		|| CASE WHEN p.shared_places='' THEN '{}'::jsonb ELSE jsonb_build_object('shared_places',p.shared_places) END
 		|| CASE WHEN p.code_host_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('code_host',(SELECT name FROM ao.code_hosts WHERE id=p.code_host_id),'repo',p.repo) END
 		FROM ao.projects p`,
 	`SELECT ARRAY['projects', p.slug, 'workflow.json'], jsonb_build_object('name',w.name,'template',t.slug,'graph',v.graph,'seed',` + bySeed("v.created_by", "v.note") + `)

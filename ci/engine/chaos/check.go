@@ -605,7 +605,7 @@ func (e *Env) finalChecks(ctx context.Context) {
 	e.round(ctx)
 	e.checkStalls(ctx)
 	rows, err := e.Pool.Query(ctx, `SELECT p.prefix||'-'||c.no, c.state, coalesce(c.engine_node,''), c.state_detail FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id
-		WHERE c.state NOT IN ('idle','done','blocked') AND NOT (c.state='waiting_wip' AND NOT EXISTS (SELECT 1 FROM ao.cards h WHERE h.wip_held AND h.state NOT IN ('blocked','waiting_gate')))`)
+		WHERE c.state NOT IN ('idle','done','blocked')`)
 	if err == nil {
 		for rows.Next() {
 			var key, st, node, d string

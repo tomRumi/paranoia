@@ -31,7 +31,8 @@ type Project struct {
 	Connector    *string
 	Config       []byte // the connector's config: the owner's overrides only
 	System       bool
-	OnCodeHost   bool // the project's connector is built from a code host (code_host_id): its connector and config are the host's, not editable by hand
+	OnCodeHost   bool   // the project's connector is built from a code host (code_host_id): its connector and config are the host's, not editable by hand
+	SharedPlaces string // shared lists and documents, one a line: they make no card wait (contract.Shared)
 }
 
 // VersionRow is one saved version of a project's goals.
@@ -54,6 +55,8 @@ type Settings struct {
 	WIPLimit     int
 	ReviewRounds string // "" = no limit
 	Active       bool
+	// SharedPlaces nil: the form did not carry the field; it is left as it is.
+	SharedPlaces *string
 
 	EvidenceKind, EvidenceURL, EvidencePages string
 

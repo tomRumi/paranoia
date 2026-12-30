@@ -100,8 +100,8 @@ func OwnerStopped(ctx context.Context, ptx pgx.Tx, card_ int64) (stop bool, err 
 	return stop, err
 }
 
-// freePlaces is the project's Build limit minus the cards that hold a place and the cards on their way to the first stage with a limit (blocked ones and ones at a gate too, in the order
-// or not). With no such stage in a card's workflow, every card in work counts. It locks the project row, so two starts cannot both take the last place.
+// freePlaces is the project's Build limit minus the cards that hold a place, the cards on their way to the first stage with a limit (blocked ones and ones at a gate too, in the order
+// or not) and the cards in a stage with a limit that are about to take one (not those that wait for a person). With no such stage in a card's workflow, every card in work counts. It locks the project row, so two starts cannot both take the last place.
 func (e *eng) freePlaces(tx Tx, project int64) int {
 	var limit int
 	tx.Q1(`SELECT wip_limit FROM ao.projects WHERE id=$1 FOR UPDATE`, []any{project}, &limit)
@@ -109,36 +109,41 @@ func (e *eng) freePlaces(tx Tx, project int64) int {
 		wfv    int64
 		stage  string
 		held   bool
+		parked bool
 		choice []byte
 	}
-	rows, err := tx.Query(tx.ctx, `SELECT coalesce(workflow_version_id,0), coalesce(blocked_from_stage, stage_key, ''), wip_held, step_choice FROM ao.cards WHERE project_id=$1 AND state NOT IN ('idle','done')`, project)
+	rows, err := tx.Query(tx.ctx, `SELECT coalesce(workflow_version_id,0), coalesce(blocked_from_stage, stage_key, ''), wip_held, state IN (`+parkedStates+`), step_choice FROM ao.cards WHERE project_id=$1 AND state NOT IN ('idle','done')`, project)
 	if err != nil {
 		panic(err)
 	}
 	cards, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (w inWork, err error) {
-		err = r.Scan(&w.wfv, &w.stage, &w.held, &w.choice)
+		err = r.Scan(&w.wfv, &w.stage, &w.held, &w.parked, &w.choice)
 		return
 	})
 	if err != nil {
 		panic(err)
 	}
 	for _, w := range cards {
-		if w.held || w.wfv != 0 && beforeLimit(e.reducedFor(tx.ctx, tx, w.wfv, w.choice), w.stage) {
+		takes := w.held
+		if !takes && w.wfv != 0 {
+			g := e.reducedFor(tx.ctx, tx, w.wfv, w.choice)
+			takes = beforeLimit(g, w.stage) || limited(g, w.stage) && !w.parked
+		}
+		if takes {
 			limit--
 		}
 	}
 	return limit
 }
 
-// beforeLimit: the stage is the first one with a limit or lies before it (or the workflow has no such stage).
+// beforeLimit: the stage lies before the first one with a limit (or the workflow has no such stage).
 func beforeLimit(g *graph.Graph, stage string) bool {
+	before := false
 	for _, s := range g.Stages() {
-		if s.Key == stage {
-			return true
-		}
 		if s.WIP {
-			return false
+			return before
 		}
+		before = before || s.Key == stage
 	}
 	return true
 }

@@ -93,6 +93,11 @@ func historyf(f string, a ...any) []string {
 	return []string{`ALTER TABLE ao.history DISABLE TRIGGER history_append_only`, fmt.Sprintf(f, a...)}
 }
 
+// waitsFor makes a gallery card one that waits for the other's place.
+func waitsFor(g *gallery, card, other int64) string {
+	return fmt.Sprintf(`UPDATE ao.cards SET state='ready', places=jsonb_build_object('placement', placement_seq, 'waiting', jsonb_build_array(jsonb_build_object('Card', '%s', 'File', 'a.go'))) WHERE id=%d`, g.W.View(other).Key, card)
+}
+
 // Each invariant has at least one corruption of a row that it must report. A checker that cannot fail proves nothing.
 var corruptions = []corruption{
 	{"run-env-is-the-projects", "a run recorded on another project's env", func(g *gallery) []string {
@@ -115,6 +120,11 @@ var corruptions = []corruption{
 	}},
 	{"one-position", "done card without done_at", func(g *gallery) []string { return sqlf(`UPDATE ao.cards SET done_at=NULL WHERE id=%d`, g.Done) }},
 	{"one-position", "blocked card that says nothing", func(g *gallery) []string { return sqlf(`UPDATE ao.cards SET state_detail='' WHERE id=%d`, g.Blocked) }},
+	{"places-wait-one-way", "a card that has written waits for another one", func(g *gallery) []string { return []string{waitsFor(g, g.Past, g.Waiter)} }},
+	{"places-wait-one-way", "two cards that wait for each other", func(g *gallery) []string {
+		return []string{waitsFor(g, g.Waiter, g.AtGate), waitsFor(g, g.AtGate, g.Waiter)}
+	}},
+
 	{"one-position", "blocked card without a tag", func(g *gallery) []string { return sqlf(`UPDATE ao.cards SET blocked_tag=NULL WHERE id=%d`, g.Blocked) }},
 
 	{"gate-needs-approval", "approvals voided under a card that is past the gates", func(g *gallery) []string {

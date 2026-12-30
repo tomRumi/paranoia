@@ -55,6 +55,9 @@ func takeBackWords(err error, accepted, asked bool) string {
 // retake asks for the take-back of the card's newest run again, when that run is this node's (this placement and round), failed only there, asked the owner nothing and has an accepted
 // result. true: it was asked (the call runs outside the transaction), and no run is started now.
 func (e *eng) retake(tx Tx, c *card, g *graph.Graph, n *graph.Node) bool {
+	if g.ChecksStepOf(n.ID) != nil { // a check only reads: there is no work of its to take back
+		return false
+	}
 	var r liveRun
 	var code int
 	var result []byte

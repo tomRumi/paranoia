@@ -22,7 +22,8 @@
     trigger: { l: 'Trigger', i: 'trigger' }, stage: { l: 'Stage', i: 'stage' },
     agent: { l: 'Agent step', i: 'bot' }, gate: { l: 'Gate', i: 'shield' },
     condition: { l: 'Condition', i: 'branch' }, connector: { l: 'Connector', i: 'plug' },
-    consult: { l: 'Consult policy', i: 'consult' }, notify: { l: 'Notify', i: 'bell' }
+    consult: { l: 'Consult policy', i: 'consult' }, notify: { l: 'Notify', i: 'bell' },
+    checks: { l: 'Checks', i: 'check' }
   };
   var ICON = M.icons || {};
   var S = {
@@ -67,6 +68,7 @@
     }
     if (n.type === 'gate') p.push(['back', NW / 2, NH]);
     if (n.type === 'consult' || n.type === 'notify') p.push(['policy', NW / 2, NH]);
+    if (n.type === 'checks') p.push(['back', NW / 4, NH], ['policy', NW / 2, NH]); // policy ties one check
     return p;
   }
   function portXY(n, kind) {
@@ -151,6 +153,9 @@
       case 'condition': return (c.on || '?') + ': ' + (c.values || []).join(' / ');
       case 'connector': return c.action || '';
       case 'consult': return 'may ask ' + (c.to || '?');
+      case 'checks':
+        var k = G.edges.filter(function (e) { return e.from === n.id && e.kind === 'policy'; }).length;
+        return k + (k === 1 ? ' check' : ' checks at once');
       case 'notify': return c.channel || '';
     }
     return '';
@@ -159,7 +164,7 @@
   function typeOf(n) { return NT[n.type] || { l: n.type }; }
   function drawNode(n) {
     var bad = findingsOf(n.id), name = (n.cfg && n.cfg.name) || n.id;
-    var cls = 'nd' + (n.type === 'gate' ? ' gate' : '') + (n.type === 'consult' || n.type === 'notify' ? ' cons2' : '') +
+    var cls = 'nd' + (n.type === 'gate' || n.type === 'checks' ? ' gate' : '') + (n.type === 'consult' || n.type === 'notify' ? ' cons2' : '') +
       (S.sel === n.id ? ' on' : '') + (bad.length ? ' bad' : '');
     var el = h('div', {
       'class': cls, 'data-nid': n.id, style: 'left:' + n.x + 'px;top:' + n.y + 'px', tabindex: '0',
@@ -285,7 +290,8 @@
     condition: function () { return { name: 'New condition', on: 'verdict', values: ['pass', 'fail'] }; },
     connector: function () { return { name: 'Publish', action: 'publish' }; },
     consult: function () { return { name: 'New consult' }; },
-    notify: function () { return { name: 'Tell owner', channel: 'ntfy', when: 'gate_waits_or_failure' }; }
+    notify: function () { return { name: 'Tell owner', channel: 'ntfy', when: 'gate_waits_or_failure' }; },
+    checks: function () { return { name: 'Checks', evidence: [{ kind: 'report', label: 'Report', required: true }] }; }
   };
   function addNode(type, pos) {
     var max = 0;
@@ -461,8 +467,9 @@
     var to = nd && nd.getAttribute('data-nid'), tn = node(to);
     if (!tn || to === cur.from) return;
     if (cur.kind !== 'policy' && !hasIn(tn.type)) return;
+    var many = cur.kind === 'policy' && node(cur.from).type === 'checks'; // one such connection per check
     change(function () { // a port holds one connection: a new wire replaces it
-      G.edges = G.edges.filter(function (e) { return !(e.from === cur.from && e.kind === cur.kind); });
+      G.edges = G.edges.filter(function (e) { return !(e.from === cur.from && e.kind === cur.kind && (!many || e.to === to)); });
       G.edges.push({ from: cur.from, to: to, kind: cur.kind });
       S.selE = G.edges.length - 1; S.sel = null;
     });

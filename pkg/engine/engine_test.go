@@ -357,14 +357,17 @@ func TestExitTableRoutes(t *testing.T) {
 	}
 }
 
-func TestWipOneBuildSlotAndBlockedKeepsItsPlace(t *testing.T) {
+func TestWipOneBuildSlotAndABlockedCardFreesIt(t *testing.T) {
 	r := newRig(t, engine.Config{})
-	r.fl.Script = func(contract.WakeSpec) fakes.Behaviour {
+	r.fl.Script = func(s contract.WakeSpec) fakes.Behaviour {
+		if s.CardTitle == "first" {
+			return fakes.Behaviour{After: time.Hour}
+		}
 		return fakes.Behaviour{After: 50 * time.Millisecond, Result: `{"verdict":"pass"}`}
 	}
 	a, b := r.card("demo", "first"), r.card("demo", "second")
 	r.move(a, "build")
-	r.waitState(a, "waiting_gate", 10*time.Second)
+	r.waitState(a, "running", 10*time.Second)
 	r.move(b, "build")
 	v := r.waitState(b, "waiting_wip", 10*time.Second)
 	var holder string
@@ -376,13 +379,6 @@ func TestWipOneBuildSlotAndBlockedKeepsItsPlace(t *testing.T) {
 		t.Fatalf("blocked without a reason: %v", err)
 	}
 	if _, err := r.cmd(contract.Command{Kind: "move", Card: a, ToStage: "blocked", Reason: "parked"}); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(600 * time.Millisecond)
-	if v := r.view(b); v.State != "waiting_wip" {
-		t.Fatalf("a blocked card keeps its place, the second card must still wait: %+v", v)
-	}
-	if err := r.move(a, "backlog"); err != nil { // leaving the group releases the place
 		t.Fatal(err)
 	}
 	r.waitState(b, "waiting_gate", 10*time.Second)

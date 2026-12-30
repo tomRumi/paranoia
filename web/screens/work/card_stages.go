@@ -84,8 +84,10 @@ func (cp *cardPage) stepper(g *graph.Graph, stages, shown []graph.StageInfo, sta
 			sv.Icon = "queued"
 		}
 		for _, n := range g.Nodes {
-			if n.Type == graph.Gate && n.Cfg.Gate != "none" && g.StageOf(n.ID) == s.Key {
-				if n.Cfg.Gate == "owner" {
+			if n.Holds() && g.StageOf(n.ID) == s.Key {
+				if n.Type == graph.Checks {
+					sv.Gate = "every check passes"
+				} else if n.Cfg.Gate == "owner" {
 					sv.Gate = "owner approves"
 				} else {
 					sv.Gate = n.Cfg.Approver + " passes"

@@ -124,6 +124,23 @@ const targets = () => {
     across.push(...await p.evaluate(path => [...document.querySelectorAll('.crumbs .breadcrumb-item')].filter(e => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1 && (getComputedStyle(e).overflowX === 'visible' || e.matches('.cur'))).map(e => `${path}: "${e.innerText.trim()}"`), path));
   }
   L.ok(`the header at 1280px: no crumb runs over the next, the page name is whole, ${templates.length} workflow pages`, templates.length > 0 && !across.length, across.slice(0, 6).join('; '));
+  // the board's link to its workflow wraps rather than being cut, and leaves the project switcher whole and clickable, also with the longest project name (30 characters)
+  for (const long of [false, true]) {
+    const hit = [];
+    for (const w of [320, 360, 390, 430, 768, 820, 900, 1024, 1199, 1200, 1280]) {
+      await p.setViewportSize({ width: w, height: 900 }); await go(p, '/board/demo');
+      hit.push(...await p.evaluate(([w, long]) => { const b = document.getElementById('proj-pick'), a = document.getElementById('board-workflow'), out = [];
+        if (long) { const n = 'm'.repeat(10) + '-project-name-30-long'.slice(0, 20); b.firstChild.textContent = n; a.lastChild.textContent = ` ${n}'s own workflow, copied from software-full`; }
+        const r = b.getBoundingClientRect(); let n = 0;
+        for (const x of [.05, .3, .5, .7, .95]) for (const y of [.2, .5, .8]) if (b.contains(document.elementFromPoint(r.left + x * r.width, r.top + y * r.height))) n++;
+        if (w >= 768 && n !== 15) out.push(`the switcher at ${w}px: ${n}/15`);
+        const t = document.createRange(); t.selectNodeContents(a.lastChild);
+        if ([...t.getClientRects()].some(q => q.left < 0 || q.right > Math.min(innerWidth, a.getBoundingClientRect().right) + 1)) out.push(`the workflow label is cut at ${w}px`);
+        if (document.getElementById('logo').getBoundingClientRect().right > document.getElementById('ph').getBoundingClientRect().right + 1) out.push(`the logo runs past the header at ${w}px`);
+        return out; }, [w, long]));
+    }
+    L.ok(`/board/demo${long ? ' with a 30-character name' : ''}: the workflow label is read whole from 320 to 1280 px, the project switcher clickable from 768 px`, !hit.length, hit.join('; '));
+  }
   // the editor's header at every width beside the sidebar: no button under the logo or past the edge, also with a 40-letter name (R-439)
   for (const path of ['/projects/demo/workflow', '/workflows/software-full']) for (const long of [false, true]) {
     await go(p, path);

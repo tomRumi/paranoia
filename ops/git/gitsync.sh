@@ -28,6 +28,12 @@
 #   gitsync.sh head <bare> <branch>                  the commit <branch> holds; nothing when the branch is missing or holds nothing beyond main.
 #   gitsync.sh unseen <bare> <head> [<seen>]         the commits of <head> that nobody who saw <seen> has seen, one "sha<TAB>author<TAB>subject" a line: all beyond <seen> and main but clean merges of
 #                                                    main (two parents, one of them main's, the tree exactly what git merges by itself, or what renumber makes of that). No <seen>, or one <head> does not build on: everything beyond main.
+#   gitsync.sh compare <bare>                        which cards change the same place as the first one. stdin, NUL-ended records: "C <key>", then "P <from> <to> <path>" for each place that card names
+#                                                    (0 0: the whole file). Per card two commits on main, kept in a temporary object folder: main with each named place replaced by a line holding the
+#                                                    card's key, and main with what card/<key> changed so far. The first card's places are merged with both of every other; a file git cannot merge is
+#                                                    one line "X<TAB>key<TAB>file". "F<TAB>path": a place of the first card that is no file on main (a folder). Paths and numbers are data, never run.
+#   gitsync.sh handmerge <bare> <head> <seen>        when every commit of <head> beyond <seen> and main is a merge of main: what those merges settled by hand (the difference to what git merges by
+#                                                    itself). Exit 14 when that is not so, or not all of it can be shown (no commit, a binary or -diff file, a conflict settled without a line, over 20000 bytes).
 #   gitsync.sh tip <bare>                           the commit time of main; nothing when there is no main.
 #   gitsync.sh has <bare> <rev>                      exit 0 when the bare repository holds the commit <rev> (the product asks before it goes to the code host for it).
 #   gitsync.sh snapshot <bare> <work> <image> [<rev>]  an agent's /work with no card (a chat, a check): in a helper, clone the repository into <work> if it is empty and put the tree at <rev> (a full
@@ -93,7 +99,7 @@ tidy() {
 }
 # mkbare <bare>, with the lock held: made aside and renamed, so a helper that is killed leaves no half-made repository and a reader never sees one
 mkbare() { [ -d "$1" ] || { rm -rf "$1.new"; G init -q --bare -b main "$1.new"; G --git-dir="$1.new" config core.hooksPath /dev/null; G --git-dir="$1.new" config transfer.fsckObjects true; mv -T "$1.new" "$1"; }; }
-cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|renumber|barenumbers|head|unseen|tip|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
+cmd=${1:?usage: gitsync.sh init|prepare|takeback|snapshot|update|renumber|barenumbers|head|unseen|compare|handmerge|tip|has|diff|pull|push|keep|setaside|kept|forget ...}; shift
 case $cmd in
 init)
   bare=$1; src=${2:-}
@@ -330,6 +336,145 @@ snapshot)
     fi
     git cat-file -e "$t^{commit}" 2>/dev/null || { find . -mindepth 1 -delete; echo "the project repository does not hold the revision $R" >&2; exit 10; }
     git checkout -q -f --detach "$t" && git clean -qfdx && git rev-parse HEAD' ;;
+compare)
+  shopt -s inherit_errexit
+  export LC_ALL=C # a name pkg/contract lets through must not be a control character here: one refused name fails the whole comparison
+  bare=$(cd "$1" && pwd)
+  d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+  # every record is checked before git sees any of it: a place is a file name and two line numbers
+  refuse() { echo "not a place: $1" >&2; exit 2; }
+  keys=()
+  while IFS= read -r -d '' rec || [ -n "$rec" ]; do
+    case $rec in
+    "C "*)
+      k=${rec#C }; [[ $k =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$ ]] || refuse "the card key"
+      keys+=("$k"); : >"$d/places${#keys[@]}" ;;
+    "P "*)
+      [ "${#keys[@]}" -gt 0 ] || refuse "a place before its card"
+      r=${rec#P }; from=${r%% *}; r=${r#* }; to=${r%% *}; path=${r#* }
+      [[ $from =~ ^[0-9]{1,9}$ && $to =~ ^[0-9]{1,9}$ ]] || refuse "the line numbers"
+      from=$((10#$from)); to=$((10#$to))
+      [ "$from" -le "$to" ] && { [ "$from" -gt 0 ] || [ "$to" = 0 ]; } || refuse "the line numbers"
+      [ -n "$path" ] && [ "${#path}" -le 500 ] && [[ $path != [/-]* && $path != */ && $path != *[[:cntrl:]:]* ]] || refuse "the file name"
+      case /$path/ in *//* | */./* | */../* | */.[Gg][Ii][Tt]/*) refuse "the file name" ;; esac
+      printf '%s\t%s\t%s\n' "$path" "$from" "$to" >>"$d/places${#keys[@]}" ;;
+    *) refuse "an unknown record" ;;
+    esac
+  done
+  [ "${#keys[@]}" -gt 0 ] || refuse "no card"
+  mkdir "$d/objects"
+  export GIT_OBJECT_DIRECTORY="$d/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$bare/objects" GIT_INDEX_FILE="$d/index" GIT_LITERAL_PATHSPECS=1
+  g() { G --git-dir="$bare" "$@"; }
+  m=$(g rev-parse -q --verify "refs/heads/main^{commit}") || { echo "the shared repository has no main" >&2; exit 2; }
+  kind() { g cat-file -t "$m:$1" 2>/dev/null || :; }
+  commit() { g -c user.name=agent_orchestrator -c user.email=paranoia@localhost commit-tree "$1" -p "$m" -m compare; }
+  # placed <card number>: main with the card's places replaced
+  placed() {
+    local i=$1 path type mode q marker total from to a b end sha err
+    marker="<<${keys[i-1]} changes this>>"
+    g read-tree "$m"
+    cut -f1 "$d/places$i" | LC_ALL=C sort -u >"$d/paths"
+    while IFS= read -r path <&3; do
+      type=$(kind "$path"); q=$path
+      while [ -z "$type" ] && [[ $q == */* ]]; do q=${q%/*}; [ "$(kind "$q")" != blob ] || type=under; done
+      if [ "$type" = tree ] || [ "$type" = under ]; then
+        [ "$i" != 1 ] || printf 'F\t%s\n' "$path" >&4
+        continue
+      fi
+      mode=$(g ls-tree --format='%(objectmode)' "$m" -- "$path")
+      case $mode in "" | 160000) mode=100644 ;; esac
+      P=$path awk -F'\t' '$1 == ENVIRON["P"] { print $2 "\t" $3 }' "$d/places$i" | sort -k1,1n -k2,2n >"$d/ranges"
+      total=0
+      if [ "$type" = blob ]; then g cat-file blob "$m:$path" >"$d/old"; total=$(awk 'END { print NR }' "$d/old"); fi
+      if [ "$total" = 0 ] || grep -q '^0'$'\t' "$d/ranges"; then
+        printf '%s\n' "$marker" >"$d/new"
+      else
+        : >"$d/sed"; a=0; b=0; end=""
+        while IFS=$'\t' read -r from to; do
+          if [ "$from" -gt "$total" ]; then end=1; continue; fi
+          [ "$to" -le "$total" ] || to=$total
+          if [ "$a" != 0 ] && [ "$from" -le $((b + 1)) ]; then [ "$to" -le "$b" ] || b=$to; continue; fi
+          [ "$a" = 0 ] || printf '%s,%sc\\\n%s\n' "$a" "$b" "$marker" >>"$d/sed"
+          a=$from; b=$to
+        done <"$d/ranges"
+        [ "$a" = 0 ] || printf '%s,%sc\\\n%s\n' "$a" "$b" "$marker" >>"$d/sed"
+        # first, so that it is queued also when the last line is replaced
+        { [ -z "$end" ] || printf '$a\\\n%s\n' "$marker"; cat "$d/sed"; } >"$d/script"
+        LC_ALL=C sed -f "$d/script" "$d/old" >"$d/new"
+      fi
+      sha=$(g hash-object -w --no-filters "$d/new")
+      # a name git takes into no tree (git~1, ".git ") can be in no branch either: left out, or it fails every comparison of the project
+      if ! err=$(g update-index --add --replace --cacheinfo "$mode,$sha,$path" 2>&1); then
+        [[ $err == *"Invalid path"* ]] || { echo "$err" >&2; exit 2; }
+      fi
+    done 3<"$d/paths"
+    commit "$(g write-tree)"
+  }
+  # changed <card number>: main with what the card's branch changed so far, conflict markers and all; nothing without such a branch
+  changed() {
+    local h out rc=0
+    h=$(g rev-parse -q --verify "refs/heads/card/${keys[$1-1]}^{commit}") || return 0
+    ! g merge-base --is-ancestor "$h" "$m" || return 0
+    out=$(g --attr-source="$m" merge-tree --write-tree --no-messages "$m" "$h") || rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    commit "${out%%$'\n'*}"
+  }
+  exec 4>&1
+  mine=$(placed 1)
+  for ((i = 2; i <= ${#keys[@]}; i++)); do
+    theirs=$(placed "$i"); done_=$(changed "$i")
+    for other in $theirs $done_; do
+      rc=0; g --attr-source="$m" merge-tree --write-tree --name-only --no-messages -z "$mine" "$other" >"$d/out" || rc=$?
+      [ "$rc" -le 1 ] || exit "$rc"
+      [ "$rc" = 0 ] || tail -z -n +2 "$d/out" | while IFS= read -r -d '' f; do
+        f=${f%"~$mine"}; f=${f%"~$other"} # a file against a folder: git's made-up name for the file
+        printf 'X\t%s\t%s\n' "${keys[i-1]}" "${f//[[:cntrl:]]/?}"; done
+    done
+  done ;;
+handmerge)
+  bare=$(cd "$1" && pwd); h=$2; seen=$3
+  [[ $h =~ ^[0-9a-f]{40}$ && $seen =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit id" >&2; exit 2; }
+  d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+  # nothing is written to the repository: what git has to make for the comparison goes to a folder that is thrown away
+  mkdir "$d/objects"
+  export GIT_OBJECT_DIRECTORY="$d/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$bare/objects"
+  g() { G --git-dir="$bare" "$@"; }
+  m=$(g rev-parse -q --verify "refs/heads/main^{commit}")
+  g merge-base --is-ancestor "$seen" "$h" 2>/dev/null || exit 14
+  list=$(g rev-list --topo-order --reverse "$h" "^$seen" "^$m")
+  [ -n "$list" ] || exit 14
+  had=" $seen "; : >"$d/hand"
+  for c in $list; do
+    read -ra p <<<"$(g rev-list --parents -1 "$c")"
+    [ "${#p[@]}" = 3 ] || exit 14
+    n=0; side=""
+    for t in "${p[1]}" "${p[2]}"; do
+      if g merge-base --is-ancestor "$t" "$m"; then n=$((n+1)); main=$t; else side=$t; fi
+    done
+    # one side is main's, the other what was seen or a merge of main on top of it
+    [ "$n" = 1 ] && [[ $had == *" $side "* ]] || exit 14
+    had+="$c "
+    if r=$(inmain "$bare" "$c" "$m"); then
+      [[ $r != *$'\n'* ]] || printf 'Renamed by the update in %.12s:\n%s\n' "$c" "${r#*$'\n'}" >>"$d/hand"
+      continue
+    fi
+    rc=0; g --attr-source="$main" merge-tree --write-tree --name-only --no-messages -z "${p[1]}" "${p[2]}" >"$d/auto" || rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    auto=$(head -z -n 1 "$d/auto" | tr -d '\0')
+    g --attr-source="$main" diff --no-ext-diff --no-textconv --no-renames --numstat -z "$auto" "$c" >"$d/num"
+    ! grep -qz $'^-\t-\t' "$d/num" || exit 14
+    # a conflict that left no line of difference was settled all the same, and nothing would show how
+    while IFS=$'\t' read -r -d '' plus minus f; do [ "$plus$minus" = 00 ] || printf '%s\0' "$f"; done <"$d/num" >"$d/lines"
+    tail -z -n +2 "$d/auto" >"$d/conflicts"
+    while IFS= read -r -d '' f; do
+      [[ $f != *$'\n'* ]] && grep -qzxF -e "$f" "$d/lines" || exit 14
+    done <"$d/conflicts"
+    printf 'Settled by hand in the merge %.12s:\n' "$c" >>"$d/hand"
+    g --attr-source="$main" diff --no-ext-diff --no-textconv --no-renames --no-color "$auto" "$c" >>"$d/hand"
+  done
+  # the brief quotes all of it: more than it can hold is checked in full
+  [ "$(wc -c <"$d/hand")" -le 20000 ] || exit 14
+  cat "$d/hand" ;;
 diff)
   bare=$1; branch=$2
   G --git-dir="$bare" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1 || exit 0

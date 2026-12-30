@@ -60,17 +60,23 @@ window.aoInspector = function (C) {
   }
   function agentSteps() { return C.graph().nodes.filter(function (x) { return x.type === 'agent'; }); }
   function perCard() { return agentSteps().some(function (x) { return x.cfg.runs === 'per_card'; }); }
-  function madeBy(ev, i) {
+  function checksOf(n) {
+    return C.graph().edges.filter(function (e) { return e.from === n.id && e.kind === 'policy'; })
+      .map(function (e) { return node(e.to); }).filter(Boolean);
+  }
+  function madeBy(ev, i, steps) {
     var s = h('select', { 'class': 'sel', 'data-ev': i, 'data-f': 'made_by', 'aria-label': 'Made by', disabled: !canEdit });
-    var steps = agentSteps(), known = !ev.made_by || steps.some(function (x) { return x.id === ev.made_by; });
-    [{ id: '', cfg: { name: 'Made by any step' } }].concat(steps, known ? [] : [{ id: ev.made_by, cfg: { name: ev.made_by + ' (not known)' } }]).forEach(function (x) {
+    var any = steps === null ? 'Made by which check?' : 'Made by any step';
+    steps = steps || checksOf(node(S.sel));
+    var known = !ev.made_by || steps.some(function (x) { return x.id === ev.made_by; });
+    [{ id: '', cfg: { name: any } }].concat(steps, known ? [] : [{ id: ev.made_by, cfg: { name: ev.made_by + ' (not known)' } }]).forEach(function (x) {
       var op = h('option', { value: x.id }, [x.id ? 'Made by ' + (x.cfg.name || x.id) : x.cfg.name]);
       if (x.id === (ev.made_by || '')) op.selected = true;
       s.appendChild(op);
     });
     return s;
   }
-  function evidenceEditor(n) {
+  function evidenceEditor(n) { // at a Checks step every entry names which of its checks makes it
     var list = n.cfg.evidence || [], box = h('div', { 'class': 'col gap4' }), kinds = M.evidenceKinds || [];
     if (!Array.isArray(list)) list = [];
     list.forEach(function (ev, i) {
@@ -86,7 +92,7 @@ window.aoInspector = function (C) {
       r.checked = !!ev.required;
       box.appendChild(h('div', { 'class': 'workflows-ev' }, [
         k, l, h('label', { 'class': 'row xs' }, [r, 'required']),
-        perCard() || ev.made_by ? madeBy(ev, i) : null,
+        n.type === 'checks' || perCard() || ev.made_by ? madeBy(ev, i, n.type === 'checks' ? null : agentSteps()) : null,
         ev.check ? h('span', { 'class': 'xs mu', title: JSON.stringify(ev.check) }, ['has a check']) : null,
         canEdit ? h('button', {
           type: 'button', 'class': 'ic', 'data-w': 'evdel', 'data-i': i, 'aria-label': 'Remove evidence'
@@ -115,10 +121,24 @@ window.aoInspector = function (C) {
       b.push(chk(n, 'goes_with_step', 'Goes with its step (not asked when the step before it is left out)'));
     }
     b.push(chk(n, 'publish', 'Publish gate (leads to the connector)'));
+    b.push(sendBack(n));
+    return b;
+  }
+  function sendBack(n) {
     var bk = C.graph().edges.filter(function (e) { return e.from === n.id && e.kind === 'back'; })[0];
     var back = bk ? ((node(bk.to) || {}).cfg || {}).name || bk.to : 'Not connected: drag from the bottom port';
-    b.push(field('Send back to', h('div', { 'class': 'sm' }, [back])));
-    return b;
+    return field('Send back to', h('div', { 'class': 'sm' }, [back]));
+  }
+  function checksFields(n) {
+    var list = checksOf(n).map(function (x) {
+      return h('div', { 'class': 'sm' }, [(x.cfg.name || x.id) + ' · ' + (x.cfg.agent || 'no agent')]);
+    });
+    if (!list.length) list = [h('div', { 'class': 'sm mu' }, ['None: drag from the bottom port to an agent step.'])];
+    return [
+      inp(n, 'name', 'Name'),
+      field('Checks', h('div', { 'class': 'col gap4' }, list),
+        'They look at the same commit at once. The card moves on only when all passed; faults go back together.'),
+      evidenceEditor(n), sendBack(n)];
   }
   function fieldsOf(n) {
     var agents = M.agents || [], roles = M.roles || [], servers = M.servers || [];
@@ -140,6 +160,7 @@ window.aoInspector = function (C) {
         chk(n, 'restore_point', 'Take a restore point first'),
         chk(n, 'only_with_site', 'Only when the project has a site')];
       case 'gate': return gateFields(n, agents, servers);
+      case 'checks': return checksFields(n);
       case 'condition': return [
         inp(n, 'name', 'Name'), inp(n, 'on', 'Reads', { help: 'verdict: the result the step before it gave.' }),
         inp(n, 'values', 'Values', { list: true, help: 'One outgoing connection per value.' })];

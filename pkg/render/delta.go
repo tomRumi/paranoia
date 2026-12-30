@@ -303,7 +303,11 @@ func (r *Renderer) stepRules(ctx context.Context, x *run) (string, error) {
 		return "", err
 	}
 	gateStep := g != nil && g.ReadByGate(x.Node)
-	return verdictText(words, gateStep) + r.ownerNameText(ctx) + duty + grade + gate + proof.Reword(r.proofText(ctx, x), gateStep), nil
+	places, err := r.placesAsk(ctx, x)
+	if err != nil {
+		return "", err
+	}
+	return verdictText(words, gateStep) + r.ownerNameText(ctx) + duty + grade + gate + places + proof.Reword(r.proofText(ctx, x), gateStep), nil
 }
 
 // skillList names the skills in force now (the agent's and the project's), in every delta: the record keeps no earlier project list, so which are new cannot be told, and none is left unnamed.

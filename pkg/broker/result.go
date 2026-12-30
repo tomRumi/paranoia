@@ -14,6 +14,7 @@ package broker
 //   - embedded_instructions_seen opens an Inbox notice for the owner (the text was data, the agent did not follow it).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"agent_orchestrator/pkg/contract"
 	"agent_orchestrator/pkg/decision"
 	"agent_orchestrator/pkg/evidence"
 	"agent_orchestrator/pkg/graph"
@@ -47,6 +49,7 @@ type typedResult struct {
 	RuledOut                 []string     `json:"ruled_out,omitempty"`
 	EmbeddedInstructionsSeen bool         `json:"embedded_instructions_seen,omitempty"`
 	UxIdeas                  []uxIdea     `json:"ux_ideas,omitempty"`
+	Places                   []string     `json:"places,omitempty"` // what the card will change, from the step before the first one that writes (store.PlacesStep)
 
 	Decision *decision.Decision `json:"decision,omitempty"` // what the owner decides at the gate this verdict leads to (decision.go)
 }
@@ -99,7 +102,7 @@ func (lr *liveRun) checkResult(ctx context.Context, r typedResult) error {
 	if err := checkVerdictWord(allowed, r.Verdict); err != nil {
 		return err
 	}
-	if err := checkCouldNotFinish(r); err != nil {
+	if err := cmp.Or(checkCouldNotFinish(r), lr.checkPlaces(ctx, r)); err != nil {
 		return err
 	}
 	var role string
@@ -166,6 +169,29 @@ func (lr *liveRun) checkResult(ctx context.Context, r typedResult) error {
 	}
 	if role == "tester" && passes(r.Verdict) {
 		return lr.checkProof(ctx)
+	}
+	return nil
+}
+
+// checkPlaces: places are a file name and line numbers or the result is refused, and a step that is asked for them (PAR-298) says them or says it cannot finish. An empty list is an answer:
+// no file is known, and the card is then not compared.
+func (lr *liveRun) checkPlaces(ctx context.Context, r typedResult) error {
+	if _, err := contract.ParsePlaces(r.Places); err != nil {
+		return fmt.Errorf("%v. The form is %s", err, contract.PlacesForm)
+	}
+	if r.Places != nil || r.Verdict == graph.CouldNotFinish {
+		return nil
+	}
+	wanted, err := store.PlacesStep(ctx, lr.b.Pool, lr.grant.RunID)
+	if err != nil {
+		return unchecked(err)
+	}
+	var git bool // a run of a project that keeps its work in git was given a commit (ao.runs.head_sha)
+	if err := lr.b.Pool.QueryRow(ctx, `SELECT head_sha IS NOT NULL FROM ao.runs WHERE id=$1`, lr.grant.RunID).Scan(&git); err != nil {
+		return unchecked(err)
+	}
+	if wanted && git {
+		return fmt.Errorf("this step hands in %s. Submit again with them (an empty list when no file can be named)", contract.PlacesForm)
 	}
 	return nil
 }

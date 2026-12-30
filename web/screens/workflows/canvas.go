@@ -16,6 +16,7 @@ import (
 // paletteTypes are the node types the palette offers, in the mockup's order plus the connector.
 var paletteTypes = []struct{ Type, Label, Icon string }{
 	{graph.Trigger, "Trigger", "trigger"}, {graph.Stage, "Stage", "stage"}, {graph.Agent, "Agent step", "bot"}, {graph.Gate, "Gate", "shield"},
+	{graph.Checks, "Checks", "check"},
 	{graph.Condition, "Condition", "branch"}, {graph.Connector, "Connector", "plug"}, {graph.Consult, "Consult policy", "consult"}, {graph.Notify, "Notify", "bell"},
 }
 

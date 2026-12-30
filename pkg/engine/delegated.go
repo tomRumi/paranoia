@@ -129,9 +129,9 @@ func roleAllows(cmd contract.Command) error {
 		return contract.Refuse(403, "only the deputy-owner answers from a source")
 	}
 	switch cmd.Kind {
-	case "approve", "send_back", "decide", "answer", "restore", "publish_unreviewed": // design 12 and 13.4: the owner role alone passes a gate, answers a question put to the owner and restores a target (rule M7: written here once)
+	case "approve", "send_back", "decide", "answer", "restore", "publish_unreviewed", "start_anyway": // design 12 and 13.4: the owner role alone passes a gate, answers a question put to the owner and restores a target (rule M7: written here once)
 		if !cmd.Decider {
-			return contract.Refuse(403, "only the owner can approve, send back, decide, answer, restore or publish without another round")
+			return contract.Refuse(403, "only the owner can approve, send back, decide, answer, restore, publish without another round or start a waiting card anyway")
 		}
 	}
 	return nil

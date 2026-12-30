@@ -41,6 +41,14 @@ type TemplateRow struct {
 	G                       *graph.Graph // nil: it does not parse or has no version
 }
 
+// ProjectRow is one project's own workflow in the list.
+type ProjectRow struct {
+	Project, Slug, Updated, By string
+	From                       string // the template it was last copied from; "" for none
+	Version, FromVersion       int
+	G                          *graph.Graph // nil: it does not parse or has no version
+}
+
 // VersionRow is one saved version of a workflow.
 type VersionRow struct {
 	ID            int64

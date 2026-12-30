@@ -18,6 +18,11 @@ func (s *Service) Templates(ctx context.Context) ([]wf.TemplateRow, error) {
 	return s.UoW.Read().Workflows().Templates(ctx)
 }
 
+// Projects lists the projects' own workflows by project, each with its current version.
+func (s *Service) Projects(ctx context.Context) ([]wf.ProjectRow, error) {
+	return s.UoW.Read().Workflows().Projects(ctx)
+}
+
 // Workflow is the workflow of that slug and its current version (wf.ErrNoWorkflow: none).
 func (s *Service) Workflow(ctx context.Context, slug string) (wf.Workflow, error) {
 	return s.UoW.Read().Workflows().Current(ctx, slug, false)

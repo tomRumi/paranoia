@@ -450,10 +450,10 @@ func (im *importer) projects() error {
 		if pf.Workflow.Template != nil {
 			tplSlug = *pf.Workflow.Template
 		}
-		id, err := im.insert("project "+slug, `INSERT INTO ao.projects(slug,prefix,kind,description,goals,workflow_id,connector,connector_config,active,max_agents,review_rounds,wip_limit,archived_at,evidence)
-			VALUES ($1,$2,$3,$4,$5,(SELECT id FROM ao.workflows WHERE kind='template' ORDER BY slug=$6 DESC, slug LIMIT 1),$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END,$14)
+		id, err := im.insert("project "+slug, `INSERT INTO ao.projects(slug,prefix,kind,description,goals,workflow_id,connector,connector_config,active,max_agents,review_rounds,wip_limit,archived_at,evidence,shared_places)
+			VALUES ($1,$2,$3,$4,$5,(SELECT id FROM ao.workflows WHERE kind='template' ORDER BY slug=$6 DESC, slug LIMIT 1),$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END,$14,$15)
 			ON CONFLICT (slug) DO NOTHING RETURNING id`,
-			slug, p.Prefix, p.Kind, p.Description, p.Goals, tplSlug, p.Connector, obj(p.ConnectorConfig), p.Active, p.MaxAgents, p.ReviewRounds, p.WipLimit, p.Archived, obj(p.Evidence))
+			slug, p.Prefix, p.Kind, p.Description, p.Goals, tplSlug, p.Connector, obj(p.ConnectorConfig), p.Active, p.MaxAgents, p.ReviewRounds, p.WipLimit, p.Archived, obj(p.Evidence), p.SharedPlaces)
 		if err != nil {
 			return fmt.Errorf("project %s: %w", slug, err)
 		}

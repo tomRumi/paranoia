@@ -83,6 +83,12 @@ func agentChecksAfter(g *graph.Graph, node string) []string {
 			out = append(out, id)
 			return
 		}
+		if id != node && n.Type == graph.Checks {
+			for _, k := range g.ChecksOf(id) {
+				out = append(out, k.ID)
+			}
+			return
+		}
 		for _, e := range g.Out(id) {
 			if !e.Counted() {
 				walk(e.To)

@@ -185,6 +185,10 @@ type cardTagsVM struct {
 	Tags     []tagChip // the card's tags, each linking to the board filtered by it
 	TagOffer []string  // the project's other tag names, offered while typing
 	CanTag   bool
+
+	Checks       []checksVM                    // the card's Checks steps it has reached (card_checks.go)
+	CritChecks   map[string][]store.CheckGrade // by criterion id: each check's grade where they differ
+	ChecksUnread bool
 }
 
 // criteriaAndTags reads the card's criteria, and its tags and waits into the page.

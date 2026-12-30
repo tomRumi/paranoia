@@ -135,6 +135,29 @@ func (x workflowRepo) Templates(ctx context.Context) ([]wf.TemplateRow, error) {
 	return out, rows.Err()
 }
 
+func (x workflowRepo) Projects(ctx context.Context) ([]wf.ProjectRow, error) {
+	rows, err := x.q.Query(ctx, `SELECT p.slug, w.slug, coalesce(v.version,0), coalesce(v.graph::text,''), coalesce(to_char(v.created_at AT TIME ZONE 'UTC','Mon DD HH24:MI "UTC"'),''), coalesce(a.name,''),
+		coalesce(t.slug,''), coalesce(f.version,0)
+		FROM ao.projects p JOIN ao.workflows w ON w.id=p.workflow_id AND w.project_id=p.id LEFT JOIN ao.workflow_versions v ON v.id=w.current_version_id LEFT JOIN ao.actors a ON a.id=v.created_by
+		LEFT JOIN ao.workflow_versions f ON f.id=(SELECT template_version_id FROM ao.workflow_versions s WHERE s.workflow_id=w.id AND s.template_version_id IS NOT NULL ORDER BY s.version DESC LIMIT 1)
+		LEFT JOIN ao.workflows t ON t.id=f.workflow_id WHERE `+ListedProjectSQL+` ORDER BY p.slug`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []wf.ProjectRow
+	for rows.Next() {
+		var t wf.ProjectRow
+		var raw string
+		if err := rows.Scan(&t.Project, &t.Slug, &t.Version, &raw, &t.Updated, &t.By, &t.From, &t.FromVersion); err != nil {
+			return nil, err
+		}
+		t.G, _ = graph.Parse([]byte(raw))
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (x workflowRepo) Versions(ctx context.Context, wid int64) ([]wf.VersionRow, error) {
 	rows, err := x.q.Query(ctx, `SELECT v.id, v.version, v.note, a.name, to_char(v.created_at AT TIME ZONE 'UTC','Mon DD HH24:MI "UTC"'), left(v.graph_sha256,12), v.graph::text,
 		(SELECT count(*) FROM ao.cards c WHERE c.workflow_version_id=v.id AND c.state NOT IN ('idle','done','cancelled')), v.id=w.current_version_id

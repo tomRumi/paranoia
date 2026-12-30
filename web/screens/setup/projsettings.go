@@ -42,6 +42,9 @@ func (s *S) showProjSettings(w http.ResponseWriter, r *http.Request, u *core.Use
 	if refusal != "" && r.PostForm.Has("goals") { // a refused Tags form carries none of the settings form
 		ev = proof.Declared{Kind: r.PostForm.Get("evidence_kind"), URL: r.PostForm.Get("evidence_url"), Pages: projects.PageLines(r.PostForm.Get("evidence_pages"))}
 		goals = r.PostForm.Get("goals")
+		if r.PostForm.Has("shared_places") {
+			p.SharedPlaces = r.PostForm.Get("shared_places")
+		}
 	}
 	evKinds := []opt{{Value: "", Label: "not declared (no pass can be accepted)", On: ev.Kind == ""}}
 	for _, k := range kinds.Built() {
@@ -60,7 +63,7 @@ func (s *S) showProjSettings(w http.ResponseWriter, r *http.Request, u *core.Use
 		http.Error(w, "could not read the tags: "+err.Error(), 500)
 		return
 	}
-	s.page(w, r, u, status, slug+" settings", []core.Crumb{{Label: slug}, {Label: "Settings"}}, "project_settings", map[string]any{"Slug": slug, "Goals": goals, "MaxAgents": p.MaxAgents, "Rounds": roundsText(p.ReviewRounds), "WIP": p.WIPLimit, "Active": p.Active, "System": p.System, "EvKinds": evKinds, "EvURL": ev.URL, "EvPages": strings.Join(ev.Pages, "\n"), "Conn": conn, "Refusal": refusal, "RefusalFixes": r.Context().Value(fixesKey{}), "Ok": ok, "Versions": versions, "Code": code, "Tags": tags,
+	s.page(w, r, u, status, slug+" settings", []core.Crumb{{Label: slug}, {Label: "Settings"}}, "project_settings", map[string]any{"Slug": slug, "Goals": goals, "MaxAgents": p.MaxAgents, "Rounds": roundsText(p.ReviewRounds), "WIP": p.WIPLimit, "Shared": p.SharedPlaces, "Active": p.Active, "System": p.System, "EvKinds": evKinds, "EvURL": ev.URL, "EvPages": strings.Join(ev.Pages, "\n"), "Conn": conn, "Refusal": refusal, "RefusalFixes": r.Context().Value(fixesKey{}), "Ok": ok, "Versions": versions, "Code": code, "Tags": tags,
 		"ConnCreds": s.credNames(r.Context(), domain.For{Use: domain.UseConnector, Project: slug})})
 }
 
@@ -84,6 +87,9 @@ func settingsForm(f map[string][]string) projects.Settings {
 	wip, _ := strconv.Atoi(get("wip_limit"))
 	in := projects.Settings{Goals: get("goals"), MaxAgents: ma, WIPLimit: wip, ReviewRounds: get("review_rounds"), Active: get("active") == "on",
 		EvidenceKind: get("evidence_kind"), EvidenceURL: get("evidence_url"), EvidencePages: get("evidence_pages"), Config: map[string]string{}}
+	if v, sent := f["shared_places"]; sent && len(v) > 0 {
+		in.SharedPlaces = &v[0]
+	}
 	if get("connector_set") != "" {
 		in.Connector = &projects.Pick{Name: get("connector")}
 	}

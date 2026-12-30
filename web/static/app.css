@@ -83,7 +83,11 @@ body.collapsed .nsep{height:12px;flex:none}
 .ph-a{display:flex;align-items:center;gap:var(--sp-2);flex:none}
 /* the workflow editor's header is full: the note about who runs it gives way first, then the page's name, never a button */
 @media (min-width:768px){.ph:has(#wf-used) .ph-a{display:contents}.ph:has(#wf-used) .crumbs{flex:0 1 auto;overflow:hidden;margin-right:auto}#wf-used{flex:1 1 0;max-width:max-content;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#wf-note{flex:0 1 auto;min-width:5rem}}
-@media (min-width:768px) and (max-width:1199px){.ph:has(#wf-used){flex-wrap:wrap}.ph:has(#wf-used) .ph-logo{order:2}.ph:has(#wf-used) .ph-a{display:flex;order:3;flex:1 1 100%;flex-wrap:wrap;justify-content:flex-end;padding-bottom:var(--sp-2)}} /* no room for both on one row: the buttons take their own, as on a phone */
+@media (min-width:768px) and (max-width:1199px){:is(.ph:has(#wf-used),.ph:has(#board-workflow)){flex-wrap:wrap}:is(.ph:has(#wf-used),.ph:has(#board-workflow)) .ph-logo{order:2}:is(.ph:has(#wf-used),.ph:has(#board-workflow)) .ph-a{display:flex;order:3;flex:1 1 100%;flex-wrap:wrap;justify-content:flex-end;padding-bottom:var(--sp-2)}} /* no room for both on one row: the buttons take their own, as on a phone; the board's link to its workflow is as long */
+#board-workflow{flex:0 1 auto;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;padding-block:var(--sp-1);text-align:left} /* a long project name wraps: the label is read whole, also by touch */
+.ph:has(#board-workflow) .ph-a{min-width:0}
+@media (min-width:768px){.ph:has(#board-workflow) .crumbs{flex:1 0 auto}} /* the project switcher stays whole: what does not fit beside it moves or is cut, never the name */
+@media (min-width:1200px){.ph:has(#board-workflow) .ph-a{flex:0 1 auto}}
 .menu-btn{display:none}
 .view{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow-y:auto}
 .scroll{flex:1;min-height:0;overflow:auto}
@@ -480,6 +484,8 @@ a.ctag:hover,a.ctag.on{background:var(--selected);border-color:var(--border3);co
   .bcol:not(:has(.cd)) .backlog-scroll{flex:1;min-width:0}
   .bcol:not(:has(.cd)):has(.backlog-scroll){flex-direction:column;align-items:stretch;padding:0 8px 8px} /* the Backlog has two lanes: its header stays above them, empty or not */
   .bcol:not(:has(.cd)):has(.backlog-scroll) .bh2c{display:flex}
+  .bcol:not(:has(.cd)) .backlog-scroll{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:0 var(--sp-2)} /* an empty lane is one row too: its name, and "No cards" beside it */
+  .bcol:not(:has(.cd)) .backlog-scroll>a{grid-column:1/-1}
   .cue{display:none}
   .detail{padding:var(--sp-4) var(--sp-4) var(--sp-6)}
   .rc{padding-inline:16px}

@@ -68,11 +68,17 @@ func (g *Graph) gone(off []string) map[string]bool {
 			if gone[n.ID] {
 				continue
 			}
-			follows := slices.ContainsFunc(g.Edges, func(e Edge) bool { return e.To == n.ID && !e.Counted() && e.Kind != Policy && gone[e.From] })
+			// what stands behind a Checks step that goes is not about it: an agent's gate there judges its own run
+			follows := slices.ContainsFunc(g.Edges, func(e Edge) bool {
+				return e.To == n.ID && !e.Counted() && e.Kind != Policy && gone[e.From] && g.Node(e.From).Type != Checks
+			})
 			takes := false
 			switch n.Type {
 			case Gate:
 				takes = n.Cfg.Consumes != "" && gone[n.Cfg.Consumes] || follows && (n.Cfg.Gate == "agent" || n.Cfg.Gate == "owner" && n.Cfg.GoesWithStep && !n.Cfg.Publish)
+			case Checks:
+				list := g.ChecksOf(n.ID)
+				takes = len(list) > 0 && !slices.ContainsFunc(list, func(c *Node) bool { return !gone[c.ID] })
 			case Condition:
 				ups, _ := g.Producers(n.ID)
 				takes = len(ups) > 0 && !slices.ContainsFunc(ups, func(id string) bool { return !gone[id] })
@@ -212,6 +218,9 @@ func (h *Graph) unchecked() []Node {
 			}
 			seen[id] = true
 			if n.Type == Gate && n.Cfg.Gate == "agent" && n.Cfg.Approver != w.Cfg.Agent {
+				return false
+			}
+			if n.Type == Checks && slices.ContainsFunc(h.ChecksOf(n.ID), func(c *Node) bool { return c.Cfg.Agent != w.Cfg.Agent }) {
 				return false
 			}
 			if n.Type == Stage && n.Cfg.Kind == "done" {

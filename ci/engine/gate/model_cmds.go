@@ -25,13 +25,16 @@ func (m *M) moveTo(c *mc, to string) {
 		c.passed = map[string]bool{}
 		c.lastV, c.okRun = map[string]string{}, map[string]int{}
 		c.waitSince, c.timed, c.tag, c.blockedIn = 0, false, "", ""
-		c.wip = false
+		c.wip, c.back = false, false
 		m.voidGates(c, to)
 	default: // a jump inside the workflow
 		m.endRun(c)
 		m.voidGates(c, to)
 		c.node, c.state, c.stage = m.stageNodeOf(to), "ready", to
 		c.waitSince, c.timed, c.tag, c.blockedIn = 0, false, "", ""
+		if sn, ok := m.g.StageNode(to); ok && !sn.WIP {
+			c.back = false
+		}
 	}
 }
 
@@ -54,6 +57,7 @@ func (m *M) cmdCancel(c *mc) {
 	c.state, c.tag, c.blockedIn = "blocked", "OWNER", c.stage
 	c.timed = false
 	c.waitSince = 0
+	m.park(c)
 }
 
 func (m *M) cmdRerun(c *mc) {
@@ -133,6 +137,7 @@ func (m *M) gaveUp(c *mc) {
 	c.state, c.tag, c.blockedIn = "blocked", "INFRA", c.stage
 	c.waitSince, c.timed = 0, false
 	c.failing = 0
+	m.park(c)
 }
 
 // failAttempt: a transition of the card fails (the walk armed it). Returns true when the tick did not happen.

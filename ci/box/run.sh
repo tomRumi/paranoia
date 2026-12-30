@@ -22,7 +22,7 @@ if [ "$item" = all ]; then   # every root half, in item order. P6 (Max) is left 
 fi
 ops/sync.sh   # the CI user's tree (SRC), for the parts a root half runs as ao_ci (REVISION says which)
 [ -n "$SUDO_PASS" ] || { echo "$BOX_SUDO_VAR (ops/box-env.sh) is not set"; exit 1; }
-rel=$(ops/release.sh)   # root's tree (REL): HEAD's commit, root-owned, built by root. Root runs, sources and installs only from it, never from SRC (LLD 3.2); commit what a root half needs
+rel=$(ops/release.sh)   # root's tree (REL): HEAD's commit, root-owned, built by root. Root runs, sources and installs only from it, never from SRC (LLD 3.2): commit what a root half needs
 { printf '%s\n' "$SUDO_PASS"; printf 'PROOFS=%q REL=%s SRC=/srv/ao_ci/src AO_CONFIG_DIR=%q\n' "$*" "$rel" "${AO_CONFIG_DIR:-}"
   printf '[ -f "$REL/ci/box/%s.sh" ] || { echo "run: the release $REL has no ci/box/%s.sh (commit it)"; exit 2; }; . "$REL/ops/pins.txt"; . "$REL/ci/box/%s.sh"\n' "$item" "$item" "$item"
 } | ssh "$BOX_ADMIN" "sudo -S -p '' env CI_JOB=box/$item $rel/ci/lock.sh bash -s"

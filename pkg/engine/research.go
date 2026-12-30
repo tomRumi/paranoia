@@ -36,6 +36,19 @@ func (e *eng) parkResearch(tx Tx, c *card, r *liveRun) {
 
 // researchTick wakes a waiting card once no question of it is open, after closing the ones nobody will close.
 func (e *eng) researchTick(tx Tx, c *card) {
+	e.closeLostResearch(tx, c)
+	var open bool
+	tx.Q1(`SELECT EXISTS (SELECT 1 FROM ao.card_research WHERE card_id=$1 AND state IN ('asked','running'))`, []any{c.ID}, &open)
+	if open {
+		tx.X(`UPDATE ao.cards SET due_at=now()+$2::interval WHERE id=$1`, c.ID, researchPoll)
+		return
+	}
+	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID)
+	e.hist(tx, 0, "card", "card.researched", c, 0, "the research has ended: the step goes on")
+}
+
+// closeLostResearch closes the card's research questions nobody will close.
+func (e *eng) closeLostResearch(tx Tx, c *card) {
 	rows, err := tx.Query(tx.ctx, `UPDATE ao.card_research q SET state='failed', closed_at=now(), why='nothing came of it: the research was lost and the engine closed it'
 		WHERE q.card_id=$1 AND q.state IN ('asked','running') AND (
 			(q.research_run_id IS NULL AND q.created_at < now()-$2::interval)
@@ -48,12 +61,4 @@ func (e *eng) researchTick(tx Tx, c *card) {
 	if _, err := pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
 		panic(err)
 	}
-	var open bool
-	tx.Q1(`SELECT EXISTS (SELECT 1 FROM ao.card_research WHERE card_id=$1 AND state IN ('asked','running'))`, []any{c.ID}, &open)
-	if open {
-		tx.X(`UPDATE ao.cards SET due_at=now()+$2::interval WHERE id=$1`, c.ID, researchPoll)
-		return
-	}
-	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID)
-	e.hist(tx, 0, "card", "card.researched", c, 0, "the research has ended: the step goes on")
 }

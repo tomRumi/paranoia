@@ -1,4 +1,4 @@
-// Package workflows is the workflow designer (backlog I8.1, I8.2; mockup routes workflows): the list of templates, a workflow's canvas, who may move what, its versions and
+// Package workflows is the workflow designer (backlog I8.1, I8.2; mockup routes workflows): the list of the projects' workflows and the templates, a workflow's canvas, who may move what, its versions and
 // their differences, Duplicate, and a project's own workflow with Update from template (design fn-projenv 11: each project owns its workflow, copied from a template). The graph of pkg/graph is the only source: the canvas edits it, the server validates it (Check and BindCheck,
 // the same rules the engine runs on), and a save is a NEW version, never a change in place (a trigger forbids it). A card pins the version it was placed on, so a save never
 // touches a card that is running. Every write is the owner's and leaves a history row.
@@ -115,9 +115,14 @@ func (w *W) list(rw http.ResponseWriter, r *http.Request, u *core.User) {
 	w.showList(rw, r, u, 200, "", nil)
 }
 
-// showList draws the templates (design fn-projenv 11: a project's own workflow opens from its project page) and the New workflow form (start from nothing, or from a workflow: ?from= preselects it, which is the row's Duplicate).
+// showList draws the projects' own workflows, the templates (design fn-projenv 11: a project runs its copy, never the template) and the New workflow form (start from nothing, or from a workflow: ?from= preselects it, which is the row's Duplicate).
 func (w *W) showList(rw http.ResponseWriter, r *http.Request, u *core.User, status int, text string, f []graph.Finding) {
 	rows, err := w.Svc.Templates(r.Context())
+	if err != nil {
+		http.Error(rw, "database is not answering", 503)
+		return
+	}
+	projects, err := w.Svc.Projects(r.Context())
 	if err != nil {
 		http.Error(rw, "database is not answering", 503)
 		return
@@ -126,25 +131,42 @@ func (w *W) showList(rw http.ResponseWriter, r *http.Request, u *core.User, stat
 		wfdom.TemplateRow
 		Stages, Gates int
 	}
+	type projectRow struct {
+		wfdom.ProjectRow
+		Stages, Gates int
+	}
 	var out []row
 	for _, t := range rows {
 		x := row{TemplateRow: t}
-		if t.G != nil {
-			for _, n := range t.G.Nodes {
-				switch n.Type {
-				case graph.Stage:
-					x.Stages++
-				case graph.Gate:
-					x.Gates++
-				}
-			}
-		}
+		x.Stages, x.Gates = stagesAndGates(t.G)
 		out = append(out, x)
 	}
+	var own []projectRow
+	for _, p := range projects {
+		x := projectRow{ProjectRow: p}
+		x.Stages, x.Gates = stagesAndGates(p.G)
+		own = append(own, x)
+	}
 	from := r.FormValue("from")
-	data := map[string]any{"Rows": out, "CanEdit": u.CanDecide(), "From": from, "Refusal": text, "Findings": f, "V": map[string]string{"slug": r.PostFormValue("slug"), "name": r.PostFormValue("name")}}
-	w.Core.Render(rw, r, u, status, core.Page{Title: "Workflow templates", Crumbs: []core.Crumb{{Label: "Workflows"}}, Count: len(out),
+	data := map[string]any{"Rows": out, "Projects": own, "CanEdit": u.CanDecide(), "From": from, "Refusal": text, "Findings": f, "V": map[string]string{"slug": r.PostFormValue("slug"), "name": r.PostFormValue("name")}}
+	w.Core.Render(rw, r, u, status, core.Page{Title: "Workflows", Crumbs: []core.Crumb{{Label: "Workflows"}}, Count: len(own) + len(out),
 		Actions: w.render("wf_list_actions", data), Body: w.render("wf_list", data)})
+}
+
+// stagesAndGates counts what the list shows of a graph (nil: none).
+func stagesAndGates(g *graph.Graph) (stages, gates int) {
+	if g == nil {
+		return
+	}
+	for _, n := range g.Nodes {
+		switch n.Type {
+		case graph.Stage:
+			stages++
+		case graph.Gate, graph.Checks:
+			gates++
+		}
+	}
+	return
 }
 
 // header is the part every workflow page shares: crumbs, tabs, version chip, Used by.
@@ -160,10 +182,12 @@ func (w *W) page(rw http.ResponseWriter, r *http.Request, u *core.User, status i
 	data["CanEdit"], data["Saved"] = u.CanDecide(), r.URL.Query().Get("saved")
 	data["Unmarked"] = tab == "canvas" && x.Kind == "project" && x.G != nil && len(x.G.PerCardSteps()) == 0
 	crumbs := []core.Crumb{{Label: "Workflows", Href: "/workflows"}, {Label: x.Name}}
-	if x.Kind == "project" { // a project's own workflow belongs to its project page
-		crumbs = []core.Crumb{{Label: "Projects", Href: "/projects"}, {Label: x.Owner, Href: "/projects/" + x.Owner}, {Label: "Workflow"}}
+	title := x.Name
+	if x.Kind == "project" { // a project's own workflow belongs to its project page, and is named by it: its name is the template's
+		title = x.Owner + "'s workflow"
+		crumbs = []core.Crumb{{Label: "Projects", Href: "/projects"}, {Label: x.Owner, Href: "/projects/" + x.Owner}, {Label: title}}
 	}
-	w.Core.Render(rw, r, u, status, core.Page{Title: x.Name, Crumbs: crumbs, Actions: w.render("wf_actions", data), Body: w.render(tpl, data)})
+	w.Core.Render(rw, r, u, status, core.Page{Title: title, Crumbs: crumbs, Actions: w.render("wf_actions", data), Body: w.render(tpl, data)})
 }
 
 func sortedSet(m map[string]bool) []string {

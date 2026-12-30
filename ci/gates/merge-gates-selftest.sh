@@ -90,3 +90,23 @@ mkdir "$T/tmp/nightly-job.OLD" && echo "999999 1" > "$T/tmp/nightly-job.OLD/owne
 run >/dev/null || true
 [ ! -d "$T/tmp/nightly-job.OLD" ] || { echo "FAIL merge-gates-selftest: the leftover of a killed nightly was not swept"; exit 1; }
 echo "ok   merge-gates-selftest: the leftover of a killed nightly is swept"
+# a card's own check (ci/merge-gates.sh scripts, .forgejo/workflows/card-scripts.yml): no gates; green, red, nothing to run and cancelled leave nothing
+printf '#!/bin/sh\nexit 1\n' > ci/gates/bad.sh; git add -A   # a red gate: this mode runs none
+MODE=scripts
+run() { MERGE_GATES_WORK=$T/tmp TMPDIR=$T/tmp SEEN_CACHE=$T/seen bash ci/merge-gates.sh $MODE 2>&1; }
+printf '# the steps\ncard|60|pass|echo GREEN-SCRIPT-OUTPUT; echo "PART ci/features/x/y.sh GREEN"\n' > "$T/steps"
+want "scripts only, green: the script's own output is printed" 0 '^    | GREEN-SCRIPT-OUTPUT'
+want "scripts only, green: the script's result is printed" 0 '^card-scripts: PART ci/features/x/y.sh GREEN'
+want "scripts only: the runner's user is printed" 0 "^card-scripts: runner user $(id -un)"
+printf '# the steps\ncard|60|pass|echo "== ci/features/x/y.sh 2026-01-01T00:00:00Z"; echo RED-SCRIPT-END; echo "PART ci/features/x/y.sh RED"; exit 1\n' > "$T/steps"
+want "scripts only, red: the script's end comes last" 1 '^---- not green: ci/features/x/y.sh'
+printf '# the steps\n# ci/features/x/lib/z.sh changed: LIB-NOTE\n' > "$T/steps"
+want "scripts only, no script: green, with the note on a lib file" 0 'nothing to run'
+want "the note on a lib file is printed" 0 'LIB-NOTE'
+printf '# the steps\ncard|60|pass|touch %s/started; sleep 3\n' "$T" > "$T/steps"
+MERGE_GATES_WORK=$T/tmp TMPDIR=$T/tmp bash ci/merge-gates.sh scripts >/dev/null 2>&1 & pid=$!
+for _ in $(seq 600); do [ -e "$T/started" ] && break; sleep 0.1; done
+[ -e "$T/started" ] || { echo "FAIL merge-gates-selftest (cancelled scripts run): the step never started"; exit 1; }
+kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
+[ -z "$(left)" ] || { echo "FAIL merge-gates-selftest (cancelled scripts run): files left behind:"; left | sed 's/^/      /'; exit 1; }
+echo "ok   merge-gates-selftest: a cancelled scripts run leaves nothing"

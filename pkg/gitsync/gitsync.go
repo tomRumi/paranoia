@@ -20,10 +20,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"agent_orchestrator/pkg/boximages"
 	"agent_orchestrator/pkg/contract"
@@ -87,6 +89,12 @@ func (s *Store) run(ctx context.Context, args ...string) (string, int, error) {
 
 // runEnv is run with env added to the script's environment.
 func (s *Store) runEnv(ctx context.Context, env []string, args ...string) (string, int, error) {
+	out, rc, err := s.runRaw(ctx, env, "", args...)
+	return strings.TrimSpace(out), rc, err
+}
+
+// runRaw is the call itself: stdin is what the script reads, and the output comes back as it was written.
+func (s *Store) runRaw(ctx context.Context, env []string, stdin string, args ...string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.Script, args...)
@@ -98,6 +106,9 @@ func (s *Store) runEnv(ctx context.Context, env []string, args ...string) (strin
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -110,9 +121,9 @@ func (s *Store) runEnv(ctx context.Context, env []string, args ...string) (strin
 		return "", -1, fmt.Errorf("gitsync %s: %v", args[0], err)
 	}
 	if err != nil {
-		return strings.TrimSpace(out.String()), rc, &scriptError{cmd: args[0], err: err, rc: rc, said: strings.TrimSpace(errb.String())}
+		return out.String(), rc, &scriptError{cmd: args[0], err: err, rc: rc, said: strings.TrimSpace(errb.String())}
 	}
-	return strings.TrimSpace(out.String()), 0, nil
+	return out.String(), 0, nil
 }
 
 // scriptError is a failed call of the script: what it said (stderr) and how it ended.
@@ -508,4 +519,60 @@ func (s *Store) Diff(ctx context.Context, project, cardKey string) (string, erro
 	}
 	out, _, err := s.run(ctx, "diff", repo, Branch(cardKey))
 	return strings.ToValidUTF8(out, "\uFFFD"), err // the cap may fall inside a letter, and a changed file need not be UTF-8
+}
+
+// Compare says which of the other cards change the same place as the first one, against main as the code host has it now (as this box has it when the host does not answer). The places
+// go to the script on its standard input.
+func (s *Store) Compare(ctx context.Context, project string, cards []contract.CardPlaces) (contract.Comparison, error) {
+	var out contract.Comparison
+	_ = s.remote(ctx, "pull", project, "")
+	repo, ok := s.Repo(project)
+	if !ok {
+		return out, fmt.Errorf("%s has no repository to compare the places in", project)
+	}
+	var in strings.Builder
+	for _, c := range cards {
+		in.WriteString("C " + c.Key + "\x00")
+		for _, p := range c.Places {
+			fmt.Fprintf(&in, "P %d %d %s\x00", p.From, p.To, p.Path)
+		}
+	}
+	said, _, err := s.runRaw(ctx, nil, in.String(), "compare", repo)
+	if err != nil {
+		return out, err
+	}
+	for _, line := range strings.Split(strings.ToValidUTF8(said, "\uFFFD"), "\n") {
+		f := strings.SplitN(line, "\t", 3)
+		switch {
+		case len(f) == 2 && f[0] == "F":
+			out.Folders = append(out.Folders, f[1])
+		case len(f) == 3 && f[0] == "X":
+			if c := (contract.Clash{Card: f[1], File: clip(f[2])}); !slices.Contains(out.Clashes, c) {
+				out.Clashes = append(out.Clashes, c)
+			}
+		case line != "":
+			return out, fmt.Errorf("gitsync compare: %.200q is not an answer", line)
+		}
+	}
+	return out, nil
+}
+
+// exitNotShown is handmerge's exit when the commits are not only merges of main, or what was settled by hand in them cannot all be shown.
+const exitNotShown = 14
+
+// HandMerge says whether every commit of head that whoever saw seen has not seen is a merge of main, and if so what those merges settled by hand ("" for none). merged false: not that,
+// or not all of it can be shown.
+func (s *Store) HandMerge(ctx context.Context, project, head, seen string) (hand string, merged bool, err error) {
+	repo, ok := s.Repo(project)
+	if !ok || !commitRe.MatchString(head) || !commitRe.MatchString(seen) {
+		return "", false, nil
+	}
+	out, rc, err := s.runRaw(ctx, nil, "", "handmerge", repo, head, seen)
+	if rc == exitNotShown {
+		return "", false, nil
+	}
+	if err != nil || !utf8.ValidString(out) || strings.ContainsRune(out, 0) {
+		return "", false, err
+	}
+	return out, true, nil
 }

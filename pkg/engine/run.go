@@ -31,13 +31,12 @@ type runPlan struct {
 
 func (e *eng) agentTick(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 	ac := n.Cfg
+	if ac.Mode == "rw" && e.holdForPlaces(tx, c) { // before the WIP place: a card that waits for another holds none
+		return nil
+	}
 	// a way back that passes by the stage node (a red CI at the publish) takes the stage's WIP place here
-	if !c.WipHeld {
-		for _, st := range g.Stages() {
-			if st.WIP && st.Key == g.StageOf(n.ID) && !e.takeWip(tx, c, st.Name) {
-				return nil
-			}
-		}
+	if !e.takeStagePlace(tx, c, g, n) {
+		return nil
 	}
 	// design 4.6: a node that writes takes a restore point before its first wake in a placement. The key is per placement and node, so a send-back round reuses it.
 	if ac.RestorePoint && c.Connector != nil && !e.ensureRestorePoint(tx, c, c.restoreKey(n.ID), "step "+ac.Name) {
@@ -80,6 +79,10 @@ func settingBool(tx Tx, key string) bool {
 }
 
 func (e *eng) wait(tx Tx, c *card, state, detail string, d time.Duration) {
+	if c.beside { // on a Checks step one tick decides the card's state from all its checks (checkstep.go)
+		c.waited = &waiting{state, detail, d}
+		return
+	}
 	tx.X(`UPDATE ao.cards SET state=$2, state_detail=$3, waiting_since=coalesce(waiting_since, now()), due_at=now()+$4::interval WHERE id=$1`, c.ID, state, detail, secs(d))
 }
 
@@ -96,7 +99,7 @@ func (e *eng) startRun(ctx context.Context, tx Tx, c *card, g *graph.Graph, n *g
 		return nil
 	}
 	// provenance: the current versions, resolved now, written once. What is missing blocks the card with words.
-	stop := func(f string, a ...any) error { e.block(tx, c, "INFRA", fmt.Sprintf(f, a...)); return nil }
+	stop := func(f string, a ...any) error { e.cannotStart(tx, c, fmt.Sprintf(f, a...), nil); return nil }
 	var agentID, avID, providerID int64
 	var model, family, effort, harnessName string
 	err := tx.QueryRow(tx.ctx, `SELECT a.id, av.id, av.provider_id, av.model, coalesce(av.model_family,''), av.effort, av.harness_name FROM ao.agents a JOIN ao.agent_versions av ON av.id=a.current_version_id WHERE a.name=$1 AND a.archived_at IS NULL`, pl.agent).
@@ -198,9 +201,21 @@ func (e *eng) pickModel(tx Tx, c *card, providerID int64, model, family string) 
 	if !errors.As(err, &no) {
 		panic(err)
 	}
-	e.block(tx, c, "INFRA", no.Error())
-	e.blockedFix(tx, c, modelsFix(tx, providerID))
+	fix := modelsFix(tx, providerID)
+	e.cannotStart(tx, c, no.Error(), &fix)
 	return "", false
+}
+
+// cannotStart is a run that nothing can start: the card is blocked, or on a Checks step that one check is noted as open (startChecks) and the others go on.
+func (e *eng) cannotStart(tx Tx, c *card, why string, fix *ready.Fix) {
+	if c.beside {
+		c.cant = &cantStart{why, fix}
+		return
+	}
+	e.block(tx, c, "INFRA", why)
+	if fix != nil {
+		e.blockedFix(tx, c, *fix)
+	}
 }
 
 // modelsFix is the Models page of the provider, as a block's fix.
@@ -233,36 +248,39 @@ func (e *eng) watch(x Tx, c *card, g *graph.Graph, n *graph.Node) {
 		return
 	}
 	c.ask = &call{
-		do: func(ctx context.Context) (any, error) {
-			ictx, cancel := context.WithTimeout(ctx, min(e.cfg.TxTimeout/2, 3*time.Second))
-			defer cancel()
-			at := time.Now() // the look, taken before podman answers: the run is judged by the time it was looked at, not by the time the answer is committed
-			st, err := e.d.Launcher.Inspect(ictx, r.Name)
-			l := look{st: st, at: at}
-			if err == nil && st.Exists && st.Status != "exited" { // the two limits of a run (pkg/progress): no progress for N minutes, or the horizon
-				clean := func(line string) (string, error) { return store.CleanQuote(ctx, e.d.Redact, e.d.Mask, r.Key, line) }
-				if v, perr := progress.Check(ctx, e.pool, e.cfg.TimeoutUnit, r.ID, clean); perr != nil {
-					e.lastErr.Store("progress: " + perr.Error()) // not knowing is not a reason to end a run: it is looked at again
-				} else if v.Hung {
-					l.hung, l.hungTag = v.Words, v.Tag
-				} else if v.Done {
-					e.endWithResult(ctx, c.Project, c.ID, r, v.Words) // it is read as ended by the next look
-				}
-			}
-			if err == nil && st.Exists && st.Status == "exited" {
-				// The run's ending includes its work: what an rw run committed goes into the project's repository now, with no lock held and before the transaction that moves the card on.
-				// Nothing wakes the next agent ahead of it, and a take-back that fails or runs out of time is part of what this look saw (classify blocks the card with it).
-				if l.tookBack = e.d.Launcher.TakeWorkBack(ctx, r.Name); l.tookBack != nil && ctx.Err() != nil {
-					l.tookBack = fmt.Errorf("%w (%v)", ctx.Err(), l.tookBack) // the step's time ran out: classify says so in words
-				}
-			}
-			return l, err
-		},
+		do: func(ctx context.Context) (any, error) { return e.lookAt(ctx, c, r) },
 		apply: func(x Tx, c *card, res any, err error) error {
 			l, _ := res.(look)
 			return e.applyOutcome(x, c, g, n, r, l, err)
 		},
 	}
+}
+
+// lookAt is one look at a run's container, with what has to happen off the lock when it is found hung, done or exited.
+func (e *eng) lookAt(ctx context.Context, c *card, r *liveRun) (look, error) {
+	ictx, cancel := context.WithTimeout(ctx, min(e.cfg.TxTimeout/2, 3*time.Second))
+	defer cancel()
+	at := time.Now() // the look, taken before podman answers: the run is judged by the time it was looked at, not by the time the answer is committed
+	st, err := e.d.Launcher.Inspect(ictx, r.Name)
+	l := look{st: st, at: at}
+	if err == nil && st.Exists && st.Status != "exited" { // the two limits of a run (pkg/progress): no progress for N minutes, or the horizon
+		clean := func(line string) (string, error) { return store.CleanQuote(ctx, e.d.Redact, e.d.Mask, r.Key, line) }
+		if v, perr := progress.Check(ctx, e.pool, e.cfg.TimeoutUnit, r.ID, clean); perr != nil {
+			e.lastErr.Store("progress: " + perr.Error()) // not knowing is not a reason to end a run: it is looked at again
+		} else if v.Hung {
+			l.hung, l.hungTag = v.Words, v.Tag
+		} else if v.Done {
+			e.endWithResult(ctx, c.Project, c.ID, r, v.Words) // it is read as ended by the next look
+		}
+	}
+	if err == nil && st.Exists && st.Status == "exited" {
+		// The run's ending includes its work: what an rw run committed goes into the project's repository now, with no lock held and before the transaction that moves the card on.
+		// Nothing wakes the next agent ahead of it, and a take-back that fails or runs out of time is part of what this look saw (classify blocks the card with it).
+		if l.tookBack = e.d.Launcher.TakeWorkBack(ctx, r.Name); l.tookBack != nil && ctx.Err() != nil {
+			l.tookBack = fmt.Errorf("%w (%v)", ctx.Err(), l.tookBack) // the step's time ran out: classify says so in words
+		}
+	}
+	return l, err
 }
 
 // resultTaken is the history row of a run the engine stopped because it had handed in its result and was only left open (pkg/progress Done). The row is written before the stop, so a look
@@ -325,6 +343,10 @@ func (e *eng) applyOutcome(tx Tx, c *card, g *graph.Graph, n *graph.Node, r *liv
 		e.recordLimit(tx, r.ID, *o.limit)
 	}
 	o.hold = e.holdAfter(tx, r, st, o, asked)
+	if g.ChecksStepOf(n.ID) != nil {
+		e.followCheck(tx, c, n, r, o)
+		return nil
+	}
 	return e.follow(tx, c, g, n, r, o, asked)
 }
 
@@ -450,12 +472,13 @@ func (e *eng) hasOpenQuestion(tx Tx, r *liveRun, st contract.ContainerState, ask
 }
 
 // park holds a card whose agent asked the owner and ended its turn (design 5.5): the run is `parked` (its slot is free, its container goes), the card waits for the owner in
-// waiting_owner with the question as its chip, and holds its WIP place. The engine does nothing with it until a person acts on it.
+// waiting_owner with the question as its chip, and holds no WIP place. The engine does nothing with it until a person acts on it.
 func (e *eng) park(tx Tx, c *card, r *liveRun) {
 	var title, question string // the title is the chip, cut for the screen; the history row holds the whole question
 	tx.Q1(`SELECT title, coalesce(nullif(body,''), title) FROM ao.inbox_items WHERE run_id=$1 AND kind='question' AND status='open' ORDER BY id DESC LIMIT 1`, []any{r.ID}, &title, &question)
 	tx.X(`UPDATE ao.cards SET state='waiting_owner', state_detail=$2, waiting_since=coalesce(waiting_since, now()), due_at=NULL WHERE id=$1`, c.ID, "Waiting for you: "+title)
 	e.hist(tx, 0, "run", "run.parked", c, r.ID, "asked the owner: "+question)
+	e.setAside(tx, c)
 }
 
 // seriesCount counts the history rows of one action in this card's series of runs: this placement, node and round, which a rate-limit wait or a Re-run adds runs to without

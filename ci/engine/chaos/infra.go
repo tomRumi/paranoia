@@ -255,14 +255,11 @@ func (e *Env) quiesce(ctx context.Context) {
 	}
 }
 
-// settled: every card is at rest. A card that waits for a WIP place while the project's WIP is full and every holder waits for a PERSON (a Blocked card keeps its place on purpose,
-// design 4.7; a gate waits for the owner) is waiting on a person too: that is a stable place, visibly so (the holder's chip says it).
+// settled: every card is at rest. A card that waits for a person holds no WIP place (pkg/engine/wip.go), so none waits for a place in a world at rest: somebody works on the place, or the card stalls.
 func (e *Env) settled(ctx context.Context) bool {
-	var n, waiters, active int
-	if err := e.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state NOT IN ('idle','done','blocked','waiting_wip')),
-		count(*) FILTER (WHERE state='waiting_wip'),
-		count(*) FILTER (WHERE wip_held AND state NOT IN ('blocked','waiting_gate')) FROM ao.cards`).Scan(&n, &waiters, &active); err != nil {
+	var n int
+	if err := e.Pool.QueryRow(ctx, `SELECT count(*) FROM ao.cards WHERE state NOT IN ('idle','done','blocked')`).Scan(&n); err != nil {
 		return false
 	}
-	return n == 0 && (waiters == 0 || active == 0)
+	return n == 0
 }

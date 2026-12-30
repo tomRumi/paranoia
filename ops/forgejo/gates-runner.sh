@@ -6,6 +6,8 @@
 # Label `gates:host`: the `host` scheme runs a job directly on the runner's machine, as the runner's user, with no container. Source: `forgejo-runner generate-config`
 # (v13.2.1): "Like: [\"macos-arm64:host\", ...]" under runner.labels, and its `host:` section ("The parent directory of a job's working directory" = workdir_parent).
 # ao_ci already runs unreviewed code (the product's CI), so a job as ao_ci adds no user; pull requests to this repo come from the bot and the owner only.
+# A card's own new or changed test scripts run here too, before its review (.forgejo/workflows/card-scripts.yml, PAR-279). The accepted risk: that code is unreviewed and can leave things in ao_ci's home
+# that a later job trusts. The remedy when in doubt: remove ao_ci and set it up anew (ops/install.sh, then this script).
 # The wall around ao_ci (PAR-286): a card's workflow runs here before any approval, so ao_ci and its container ids open no new connection to a private network (nft table
 # inet paranoia_ci, paranoia-ci-wall.service, which the runner requires) and no non-root account reaches Tailscale's socket (tailscaled would connect for it, past the wall).
 #   bash ops/forgejo/gates-runner.sh --print-rules [--resolv FILE] UID [START:COUNT ...]   prints the rules text and does nothing else (ci/features/ops/ci-network.sh loads it)

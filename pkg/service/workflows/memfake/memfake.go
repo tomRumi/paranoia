@@ -399,6 +399,15 @@ func (x wfRepo) VersionNo(_ context.Context, id int64) (int, error) {
 	return 0, nil
 }
 
+func (x wfRepo) Projects(context.Context) ([]wf.ProjectRow, error) {
+	var out []wf.ProjectRow
+	for slug, p := range x.st.projects {
+		out = append(out, wf.ProjectRow{Project: slug, Slug: p.workflow})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Project < out[j].Project })
+	return out, nil
+}
+
 func (x wfRepo) OfProject(_ context.Context, slug string) (string, bool, error) {
 	if p := x.st.projects[slug]; p != nil {
 		return p.workflow, true, nil

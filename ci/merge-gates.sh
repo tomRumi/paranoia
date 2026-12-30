@@ -8,6 +8,8 @@
 # /srv/ao_ci/ci.lock (the chain takes it once), the first red stops the rest.
 # A docs-only change runs the gates only. A base that cannot be found selects every suite.
 # Output: one "RED <gate>" line per red gate or step, every part a gate or step did not run, then one summary line; exit 1 on any red, 3 when /srv has too little room for the engine suite.
+# `ci/merge-gates.sh scripts` (.forgejo/workflows/card-scripts.yml, a card's request to next): build, then only the suite scripts the branch itself adds or changes (features.py card-steps), through the same chain;
+# no gates, harness contract or Go tests. It prints the user it runs as and each script's result, on green their whole output (indented), and ends with the last lines of every script that is not green (the end of the log is what reaches the card).
 # The job removes everything it makes (owner rule 2026-11-23: a job is done only when what it made is gone): one EXIT trap deletes the job's directory under MERGE_GATES_WORK (default
 # TMPDIR, else /tmp): the logs (their tails are printed where a gate is red), the harness-contract copy, the suites' clone and a Go build cache of the job's own (GOCACHE here and
 # AO_JOB_GOCACHE for ci/lib.sh, which pins the shared cache for every other caller). It runs on a green run, a red one, a refusal (exit 3) and a cancelled one (TERM, INT, HUP).
@@ -92,12 +94,53 @@ chain_gate() {
 # Every part a gate or a step said it did not run (ci/lib.sh skip, ci/features/run.sh): a green verdict never hides one. Before cleanup removes the logs.
 not_run() { local f; for f in "$L"/*.log "$J"/chain/*/*.log; do [ ! -f "$f" ] || sed -nE "s/^(NOT RUN  |PART .* NOT RUN).*/merge-gates: $(basename "$f" .log): &/p" "$f"; done | awk '!seen[$0]++'; }
 summary() {
+  [ -z "$scripts" ] || script_results
   not_run
+  [ -z "$scripts" ] || script_ends
   [ $bad = 0 ] || { echo "merge-gates: $bad gate(s) red on $head"; exit 1; }
+  [ -z "$scripts" ] || { echo "card-scripts: green on $head"; exit 0; }
   echo "merge-gates: all gates green on $head${ran:+ (suites: ${ran% })}"; exit 0
 }
 
-ran=
+script_results() {
+  local f; [ $bad != 0 ] || for f in "$J"/chain/*/*.log; do [ ! -f "$f" ] || sed 's/^/    | /' "$f"; done   # green: what the scripts showed (a red step's log is printed where it fails)
+  for f in "$J"/chain/*/*.log; do [ ! -f "$f" ] || sed -n 's/^PART ci\/features\//card-scripts: &/p' "$f"; done
+  for f in "$J"/chain/*/done; do [ ! -f "$f" ] || sed -n 's/^\([^ ]*\) SKIPPED after \(.*\) red$/card-scripts: \1 did not run: \2 is red/p' "$f"; done
+}
+
+# The last lines of every script that did not end green, last in the log and short enough together for what the card is shown (the connector keeps 100 lines, 8000 characters): each script gets its share,
+# so one script's long output never pushes out another's. A script with a header and no PART line (the step was stopped or timed out) counts as not green.
+script_ends() {
+  local d=$J/ends f k; mkdir "$d"
+  for f in "$J"/chain/*/*.log; do
+    [ -f "$f" ] || continue
+    awk -v d="$d" -v id="$(basename "$f" .log)" '
+      function out(   i, o) { o = d "/" id "." ++k; print s > o; for (i = 1; i <= n; i++) print b[i] > o; close(o) }
+      /^== ci\/features\/[^ ]+ [0-9][0-9][0-9][0-9]-/ { s = $2; n = 0; next }
+      s != "" && $1 == "PART" && $2 == s { if ($3 == "RED") out(); s = ""; next }
+      s != "" { b[++n] = $0 }
+      END { if (s != "") out() }' "$f"
+  done
+  k=$(find "$d" -type f | wc -l); [ "$k" -gt 0 ] || return 0
+  for f in "$d"/*; do
+    echo "---- not green: $(head -n 1 "$f"), the end of its output"
+    tail -n +2 "$f" | cut -c1-200 | tail -n $((80 / k > 0 ? 80 / k : 1)) | tail -c $((6500 / k))
+  done
+}
+
+card_scripts() {
+  echo "card-scripts: runner user $(id -un)"
+  python3 -I ci/features/features.py card-steps "${MERGE_GATES_BASE:-origin/next}" >"$J/steps" || { red "selector (ci/features/features.py card-steps)"; summary; }
+  sed -n 's/^# /card-scripts: /p' "$J/steps"
+  grep -qv '^#' "$J/steps" || { echo "card-scripts: nothing to run: this branch adds or changes no suite script"; exit 0; }
+  build >"$L/build.log" 2>&1 || { red "build"; tail_log "$L/build.log"; summary; }
+  grep -q 'engine-gate\.sh' "$J/steps" && disk_guard
+  chain_gate "$J/steps"
+  summary
+}
+
+ran= scripts=
+[ "${1:-}" != scripts ] || { scripts=1; card_scripts; }
 build >"$L/build.log" 2>&1 || { red "build"; tail_log "$L/build.log"; summary; }
 run_gates; gofmt_gate; contract_gate
 if [ $bad != 0 ]; then echo "merge-gates: the suites are skipped (they would only repeat the red above)"; summary; fi

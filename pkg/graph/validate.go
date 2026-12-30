@@ -126,7 +126,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 				bad(Finding{Node: n.ID}, "%s must have exactly one next edge, has %d", n.ID, outKind(n.ID, Next))
 			}
 		default:
-			if outKind(n.ID, Next) != 1 {
+			if g.ChecksStepOf(n.ID) == nil && outKind(n.ID, Next) != 1 {
 				bad(Finding{Node: n.ID}, "%s must have exactly one next edge, has %d", n.ID, outKind(n.ID, Next))
 			}
 		}
@@ -162,7 +162,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 		}
 	}
 	for _, n := range g.Nodes {
-		if n.Type != Consult && n.Type != Notify && !seen[n.ID] {
+		if n.Type != Consult && n.Type != Notify && g.ChecksStepOf(n.ID) == nil && !seen[n.ID] {
 			bad(Finding{Node: n.ID}, "%s is unreachable from the trigger", n.ID)
 		}
 	}
@@ -251,6 +251,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 			}
 		}
 	}
+	checkChecks(g, cat, &errs)
 	for _, n := range g.Nodes {
 		if n.Type == Connector && n.Cfg.Action == "publish" {
 			ok := false
@@ -312,7 +313,7 @@ func Check(g *Graph, cat Catalog) []Finding {
 			}
 			for i := range g.Nodes {
 				n := &g.Nodes[i]
-				if n.Type != Gate || n.Cfg.Gate == "none" {
+				if !n.Holds() {
 					continue
 				}
 				if gi, ok := idx[g.StageOf(n.ID)]; ok && gi >= lo && gi < ti {

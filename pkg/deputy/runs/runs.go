@@ -50,7 +50,7 @@ type Card struct {
 }
 
 // Ask is something that waits for the owner: a never-alone question or a Decision the deputy-owner filed for a block, or a card still blocked after the owner's answer. Each holds only
-// its own card; the last also keeps its place.
+// its own card.
 type Ask struct {
 	Ref   string // stable per ask, part of its alert key
 	Card  string

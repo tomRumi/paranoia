@@ -1,6 +1,8 @@
 package work
 
 import (
+	"context"
+	"html"
 	"io"
 	"net/url"
 	"strings"
@@ -95,4 +97,19 @@ func TestTheOwnerClosesFindsAndReopensACard(t *testing.T) {
 	waiting := get("/card/" + key)
 	has("reopened subtask", waiting, true, `id="parent-waits"`, parent+"</a> is waiting for this subtask")
 	has("reopened subtask", waiting, false, `id="card-close"`)
+}
+
+// PAR-281: the board names the project's own workflow and the template it was copied from, and links to it (the two share a display name).
+func TestTheBoardLinksTheProjectsOwnWorkflow(t *testing.T) {
+	_, pool, c, base := waitsWorldWith(t, true)
+	var from string
+	if err := pool.QueryRow(context.Background(), `SELECT t.slug FROM ao.projects p JOIN ao.workflow_versions v ON v.workflow_id=p.workflow_id AND v.template_version_id IS NOT NULL JOIN ao.workflow_versions tv ON tv.id=v.template_version_id JOIN ao.workflows t ON t.id=tv.workflow_id WHERE p.slug='demo' LIMIT 1`).Scan(&from); err != nil {
+		t.Fatal(err)
+	}
+	page := html.UnescapeString(get(t, c, base+"/board/demo"))
+	for _, want := range []string{`href="/workflows/project-demo"`, "demo's own workflow, copied from " + from + "</span></a>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the board lacks %q", want)
+		}
+	}
 }

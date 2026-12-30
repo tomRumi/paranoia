@@ -80,7 +80,7 @@ func TestADifferentCardStartsItsOwnSession(t *testing.T) {
 }
 
 // Design 5.5: a run that ends its turn (exit 0) with a question open for the owner parks the card instead of routing it on. The run is `parked` and says why, its slot is free, its
-// container is gone, the card waits in waiting_owner with the question as its chip and keeps its WIP place, and nothing routes it until a person acts.
+// container is gone, the card waits in waiting_owner with the question as its chip and holds no WIP place, and nothing routes it until a person acts.
 func TestARunThatEndedItsTurnByAskingParksTheCard(t *testing.T) {
 	r := newRig(t, engine.Config{})
 	r.fl.Script = func(s contract.WakeSpec) fakes.Behaviour {
@@ -106,8 +106,8 @@ func TestARunThatEndedItsTurnByAskingParksTheCard(t *testing.T) {
 	if n := r.count(`SELECT count(*) FROM ao.inbox_items WHERE card_id=$1 AND kind='question' AND status='open'`, id); n != 1 {
 		t.Fatalf("the question is not open in the Inbox")
 	}
-	if n := r.count(`SELECT count(*) FROM ao.cards WHERE id=$1 AND wip_held`, id); n != 1 {
-		t.Fatalf("the card gave up its WIP place while it waits for the owner")
+	if n := r.count(`SELECT count(*) FROM ao.cards WHERE id=$1 AND NOT wip_held`, id); n != 1 {
+		t.Fatalf("the card holds a WIP place while it waits for the owner")
 	}
 }
 

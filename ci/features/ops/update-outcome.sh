@@ -70,7 +70,7 @@ hand() {   # a product install with the memory service, on release mem
 }
 KEPT='The programs and files on disk are still the previous ones\.|The previous programs were put back\. .*'
 PARTS='ops/install\.sh had already started putting these parts of this release in place, and they stay: box setup\.'
-told() {   # <name> <exit> <regex>: as ending(); only the box step is install.sh's own, and what ran before runs on, the memory service included
+told() {   # <name> <exit> <regex>: as ending(), but the box step is install.sh's own, and what ran before runs on, the memory service included
   ending "$1" "$2" "$3"
   cmp -s $RIG/rootbin/hms $T/rel-mem/bin/hms && runs mem || fail "$1: the memory service or the app is not the previous one"
 }

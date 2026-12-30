@@ -145,14 +145,10 @@ func TestOneStartPerPlace(t *testing.T) {
 		t.Fatalf("starts with two places: %d", n)
 	}
 	r.waitState(cards[0], "waiting_gate", 10*time.Second)
-	r.tickRuns(r.runner()) // cards at the gate hold their places
-	if n := r.started(); n != 2 {
+	r.waitState(cards[1], "waiting_gate", 10*time.Second)
+	r.tickRuns(r.runner()) // cards at the owner's gate hold no place (PAR-320): the next two follow
+	if n := r.started(); n != 4 {
 		t.Fatalf("starts while both wait at the gate: %d", n)
-	}
-	for _, c := range cards[2:] {
-		if v := r.view(c); v.State != "idle" {
-			t.Errorf("a third card left the Backlog: %+v", v)
-		}
 	}
 }
 

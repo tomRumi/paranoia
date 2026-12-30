@@ -34,6 +34,9 @@ func (g *Graph) Producers(id string) (steps []string, bare string) {
 			case n.MakesRun():
 				steps = append(steps, n.ID)
 				continue
+			case n.Type == Checks: // the checks' results are decided at their step: no condition reads through it
+				bare = n.ID
+				continue
 			case (n.Type == Stage || n.Type == Trigger) && bare == "":
 				bare = n.ID
 			}
@@ -84,6 +87,10 @@ func withProducerRules(g *Graph, errs []Finding) []Finding {
 		if n.Type == Condition {
 			if _, bare := g.Producers(n.ID); bare != "" {
 				from := g.Node(bare)
+				if from.Type == Checks {
+					bad(n.ID, false, "%q: a way leads from the Checks step %q to this condition, and a condition cannot read what checks said", n.title(), from.title())
+					continue
+				}
 				bad(n.ID, true, "%q: a way leads from the %s %q to this condition with no step that runs an agent on it, so there is no result to read there", n.title(), map[string]string{Stage: "stage", Trigger: "start"}[from.Type], from.title())
 			}
 		}

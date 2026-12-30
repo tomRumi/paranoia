@@ -71,7 +71,7 @@ func TestOnlyAMissingImageReadsAsOne(t *testing.T) {
 
 // PAR-30: a run that filled the disk sends the owner to Health, not to what each run gets.
 func TestAFilledDiskOpensHealth(t *testing.T) {
-	if h, _ := For("INFRA", "jr1", (runlimit.Hit{Disk: true, DiskBytes: 1 << 30}).DiskWords()+" This card keeps its WIP place."); h != "/health" {
+	if h, _ := For("INFRA", "jr1", (runlimit.Hit{Disk: true, DiskBytes: 1 << 30}).DiskWords()+" Its WIP place is free."); h != "/health" {
 		t.Errorf("got %q", h)
 	}
 }

@@ -251,6 +251,25 @@ func scopeOf(ev graph.Evidence, approver int64) (s scope, ok bool) {
 
 // Check returns the labels of the required entries that are missing. approver is the run the reviewer's own entries are judged by (0: none yet, they are skipped).
 func (Checker) Check(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Node, approver int64) ([]string, error) {
+	return missingEvidence(ctx, tx, card, gate, func(ev graph.Evidence) (scope, bool) { return scopeOf(ev, approver) })
+}
+
+// CheckRuns is Check with every entry, the reviewer's own too, judged by these runs alone (a check of a Checks step: its runs of the round, on the commit).
+func (Checker) CheckRuns(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Node, runs []int64) ([]string, error) {
+	return missingEvidence(ctx, tx, card, gate, func(graph.Evidence) (scope, bool) { return scope{sql: `r.id = ANY($2)`, args: []any{runs}}, true })
+}
+
+// NoRepository reads the newest record of the card's branch: whether it says the project keeps none. known is false while there is no record.
+func (Checker) NoRepository(ctx context.Context, tx pgx.Tx, card int64) (none, known bool, err error) {
+	var body string
+	err = tx.QueryRow(ctx, `SELECT coalesce(body,'') FROM ao.evidence WHERE card_id=$1 AND kind='branch_diff' ORDER BY id DESC LIMIT 1`, card).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	return body == NoRepositoryText, err == nil, err
+}
+
+func missingEvidence(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Node, scopeFor func(graph.Evidence) (scope, bool)) ([]string, error) {
 	var missing []string
 	kind, err := projectKindOf(ctx, tx, card)
 	if err != nil {
@@ -261,7 +280,7 @@ func (Checker) Check(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Nod
 			continue
 		}
 		ev = ownLookFor(ev, kind)
-		sc, judged := scopeOf(ev, approver)
+		sc, judged := scopeFor(ev)
 		if !judged {
 			continue
 		}
@@ -278,7 +297,7 @@ func (Checker) Check(ctx context.Context, tx pgx.Tx, card int64, gate *graph.Nod
 		} else if ev.Kind == "diff" {
 			// a file of kind diff is the run's word; the change itself is the product's record of the branch (changed)
 			ev.MadeBy = "" // the record of the branch is the product's, whichever step's run it was taken at
-			all, _ := scopeOf(ev, approver)
+			all, _ := scopeFor(ev)
 			state, err := branchState(ctx, tx, card, all)
 			if err != nil {
 				return nil, err
@@ -415,10 +434,14 @@ func Brief(gates []*graph.Node, node, projectKind string) string {
 	for _, gn := range gates {
 		approver := gn.ID == node || (gn.Cfg.Consumes != "" && gn.Cfg.Consumes == node)
 		for _, ev := range gn.Cfg.Evidence {
-			if !ev.Required || ev.Kind == "restore_point" || !Asked(ev.Kind, projectKind) || (ev.Kind == ownKind) != approver {
+			if !ev.Required || ev.Kind == "restore_point" || !Asked(ev.Kind, projectKind) {
 				continue
 			}
-			if ev.MadeBy != "" && ev.Kind != ownKind && ev.MadeBy != node {
+			if gn.Type == graph.Checks { // a check is asked for its own entries alone, the reviewer's kind among them
+				if ev.MadeBy != node {
+					continue
+				}
+			} else if (ev.Kind == ownKind) != approver || ev.MadeBy != "" && ev.Kind != ownKind && ev.MadeBy != node {
 				continue
 			}
 			text, marker := how(ownLookFor(ev, projectKind))

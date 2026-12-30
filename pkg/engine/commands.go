@@ -143,12 +143,14 @@ func (e *eng) command(ctx context.Context, tx Tx, cmd contract.Command) (res con
 		return e.rerun(ctx, tx, c, cmd, drop2, applied)
 	case "restore":
 		return e.restore(tx, c, cmd, drop2, applied)
+	case "start_anyway":
+		return e.startAnyway(tx, c, cmd, drop2, applied)
 	case "publish_unreviewed":
 		return e.publishUnreviewed(ctx, tx, c, cmd, drop2, applied)
 	case "answer":
 		return e.answer(ctx, tx, c, cmd, drop2, applied)
 	case "answer_for_owner":
-		return e.answerForOwner(tx, c, cmd, drop2, applied)
+		return e.answerForOwner(ctx, tx, c, cmd, drop2, applied)
 	}
 	return res, contract.Refuse(501, "the %q command is not available in this build", cmd.Kind)
 }
@@ -285,7 +287,7 @@ func (e *eng) decide(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 		e.restart(tx, c, count)
 		tx.X(`UPDATE ao.cards SET blocked_tag=NULL, blocked_from_stage=NULL, restore_key=NULL WHERE id=$1`, c.ID)
 		c.State = "ready"
-		if n.Type == graph.Gate { // the send-back that was refused is followed now, as the first round of the new count
+		if n.Type == graph.Gate || n.Type == graph.Checks { // the send-back that was refused is followed now, as the first round of the new count
 			if be, has := g.EdgeOf(node, graph.Back); has {
 				if err := e.applyEdge(tx, c, g, be, "continued by the owner"); err != nil {
 					return contract.Result{}, err
@@ -431,7 +433,7 @@ func (e *eng) runAgain(tx Tx, c *card, g *graph.Graph, actor contract.ActorID, s
 	tx.X(`UPDATE ao.effects SET status='started', ended_at=NULL WHERE key=(SELECT restore_key FROM ao.cards WHERE id=$1) AND status='failed'`, c.ID) // the restore the connector refused, if it is still the card's request, is asked again by Re-run, and only by it
 	// a re-run at a gate is a new visit to it: the gate asks again with its own keys
 	bump := 0
-	if g.Node(c.Node) != nil && g.Node(c.Node).Type == graph.Gate {
+	if n := g.Node(c.Node); n != nil && (n.Type == graph.Gate || n.Type == graph.Checks) {
 		bump = 1
 	}
 	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', blocked_tag=NULL, attempts=0, claimed_until=NULL, last_error=NULL, due_at=now(), waiting_since=NULL, gate_seq=gate_seq+$2 WHERE id=$1`, c.ID, bump)
@@ -457,18 +459,19 @@ func (e *eng) answer(ctx context.Context, tx Tx, c *card, cmd contract.Command, 
 	if err := tx.QueryRow(ctx, `SELECT kind, status, card_id FROM ao.inbox_items WHERE id=$1`, cmd.Item).Scan(&kind, &st, &owner); err != nil || kind != "question" || st != "open" || owner == nil || *owner != c.ID {
 		return drop2(fmt.Sprintf("That question is closed: %s was answered, moved or re-run since. Reload the page.", c.key()))
 	}
-	if c.State != "waiting_owner" { // the question is open, but its agent has not ended its turn (an answer now would start a second run beside the live one)
+	beside := e.onChecks(ctx, tx, c)
+	if !e.asked(tx, c, cmd.Item, beside) { // the question is open, but its agent has not ended its turn (an answer now would start a second run beside the live one)
 		return drop2(fmt.Sprintf("%s is still working: its agent has asked but not ended its turn. Answer when the card waits for you.", c.key()))
 	}
 	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$2 WHERE id=$1`, cmd.Item, text)
-	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID)
+	e.afterAnswer(tx, c, beside)
 	e.hist(tx, cmd.By, "card", "card.answered", c, 0, "answered: "+text)
 	return applied("answered")
 }
 
 // answerForOwner is the deputy-owner's answer to an agent's question, from a source it names. It is a command of its own: answer and Decider stay the owner's. A question its asker
 // marked never-alone is refused.
-func (e *eng) answerForOwner(tx Tx, c *card, cmd contract.Command, drop2 func(string) (contract.Result, error), applied func(string) (contract.Result, error)) (contract.Result, error) {
+func (e *eng) answerForOwner(ctx context.Context, tx Tx, c *card, cmd contract.Command, drop2 func(string) (contract.Result, error), applied func(string) (contract.Result, error)) (contract.Result, error) {
 	text, source := strings.TrimSpace(cmd.Option), strings.TrimSpace(cmd.Source)
 	if text == "" || source == "" {
 		return contract.Result{}, contract.Refuse(400, "an answer needs words and the source it comes from")
@@ -482,12 +485,13 @@ func (e *eng) answerForOwner(tx Tx, c *card, cmd contract.Command, drop2 func(st
 	if mark != "" {
 		return drop2("the question is marked never-alone (" + mark + "): only the owner answers it.")
 	}
-	if c.State != "waiting_owner" {
+	beside := e.onChecks(ctx, tx, c)
+	if !e.asked(tx, c, cmd.Item, beside) {
 		return drop2(fmt.Sprintf("%s is still working: its agent has asked but not ended its turn.", c.key()))
 	}
 	said := text + " (answered by the deputy-owner for the owner; source: " + source + ")"
 	tx.X(`UPDATE ao.inbox_items SET status='resolved', resolved_at=now(), unread=false, answer=$2 WHERE id=$1`, cmd.Item, said)
-	tx.X(`UPDATE ao.cards SET state='ready', state_detail='', due_at=now(), waiting_since=NULL, attempts=0, claimed_until=NULL, last_error=NULL WHERE id=$1`, c.ID)
+	e.afterAnswer(tx, c, beside)
 	e.hist(tx, cmd.By, "card", "card.answered", c, 0, "answered: "+said)
 	return applied("answered")
 }

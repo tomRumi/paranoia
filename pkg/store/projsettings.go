@@ -55,11 +55,11 @@ type projSettingsRepo repos
 
 func (p projSettingsRepo) Get(ctx context.Context, slug string, lock bool) (projects.Project, error) {
 	v := projects.Project{Slug: slug}
-	sql := `SELECT id, goals, max_agents, review_rounds, wip_limit, active, evidence, connector, connector_config, kind='system', code_host_id IS NOT NULL FROM ao.projects WHERE slug=$1 AND archived_at IS NULL`
+	sql := `SELECT id, goals, max_agents, review_rounds, wip_limit, active, evidence, connector, connector_config, kind='system', code_host_id IS NOT NULL, shared_places FROM ao.projects WHERE slug=$1 AND archived_at IS NULL`
 	if lock && !p.readOnly {
 		sql += ` FOR UPDATE`
 	}
-	err := p.q.QueryRow(ctx, sql, slug).Scan(&v.ID, &v.Goals, &v.MaxAgents, &v.ReviewRounds, &v.WIPLimit, &v.Active, &v.Evidence, &v.Connector, &v.Config, &v.System, &v.OnCodeHost)
+	err := p.q.QueryRow(ctx, sql, slug).Scan(&v.ID, &v.Goals, &v.MaxAgents, &v.ReviewRounds, &v.WIPLimit, &v.Active, &v.Evidence, &v.Connector, &v.Config, &v.System, &v.OnCodeHost, &v.SharedPlaces)
 	if errors.Is(err, pgx.ErrNoRows) || slug == "" {
 		return v, contract.Refuse(404, "There is no project %q.", slug)
 	}
@@ -74,8 +74,8 @@ func (p projSettingsRepo) Save(ctx context.Context, v projects.Project, by int64
 	if _, err := w.Exec(ctx, `SELECT set_config('ao.actor', $1, true)`, strconv.FormatInt(by, 10)); err != nil { // the goals trigger (migration 0010) writes the new version in the name of whoever saved
 		return err
 	}
-	tag, err := w.Exec(ctx, `UPDATE ao.projects SET goals=$2, max_agents=$3, review_rounds=$4, wip_limit=$5, active=(active AND $6), evidence=$7, connector=$8, connector_config=$9 WHERE id=$1`,
-		v.ID, v.Goals, v.MaxAgents, v.ReviewRounds, v.WIPLimit, v.Active, v.Evidence, v.Connector, v.Config)
+	tag, err := w.Exec(ctx, `UPDATE ao.projects SET goals=$2, max_agents=$3, review_rounds=$4, wip_limit=$5, active=(active AND $6), evidence=$7, connector=$8, connector_config=$9, shared_places=$10 WHERE id=$1`,
+		v.ID, v.Goals, v.MaxAgents, v.ReviewRounds, v.WIPLimit, v.Active, v.Evidence, v.Connector, v.Config, v.SharedPlaces)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = contract.Refuse(404, "There is no project %q.", v.Slug)
 	}

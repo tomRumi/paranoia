@@ -2,11 +2,11 @@ package work
 
 import (
 	"errors"
-	"fmt"
 	"html/template"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,7 +150,7 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 	if err != nil {
 		return nil, err
 	}
-	rows, err := w.DB.Query(r.Context(), `SELECT p.prefix||'-'||c.no, c.title, c.body_md, c.stage_key, c.state, c.state_detail, c.priority, c.backlog_list, c.wip_held, c.updated_at, c.blocked_tag, coalesce(c.engine_node,''), coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(c.step_choice::text,''), coalesce(c.workflow_version_id,0),
+	rows, err := w.DB.Query(r.Context(), `SELECT p.prefix||'-'||c.no, c.title, c.body_md, c.stage_key, c.state, c.state_detail, c.priority, c.backlog_list, c.updated_at, c.blocked_tag, coalesce(c.engine_node,''), coalesce(c.blocked_fix->>'href',''), coalesce(c.blocked_fix->>'label',''), coalesce(c.step_choice::text,''), coalesce(c.workflow_version_id,0),
 		coalesce((SELECT a.name FROM ao.runs r JOIN ao.agents a ON a.id=r.agent_id WHERE r.card_id=c.id ORDER BY r.id DESC LIMIT 1),''),
 		EXISTS (SELECT 1 FROM ao.decisions d WHERE d.card_id=c.id AND d.kind='choice' AND d.status='decided' AND d.decided_at > coalesce((SELECT max(h.at) FROM ao.history h WHERE h.card_id=c.id AND h.action='card.blocked'), '-infinity')),
 		c.id
@@ -183,12 +183,12 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 	for rows.Next() {
 		var id int64
 		var key, title, body, stage, state, detail, prio, list, tag, node, agent, fixHref, fixText string
-		var wip, answered bool
+		var answered bool
 		var choice string
 		var wfv int64
 		var t time.Time
 		var tg *string
-		if err := rows.Scan(&key, &title, &body, &stage, &state, &detail, &prio, &list, &wip, &t, &tg, &node, &fixHref, &fixText, &choice, &wfv, &agent, &answered, &id); err != nil {
+		if err := rows.Scan(&key, &title, &body, &stage, &state, &detail, &prio, &list, &t, &tg, &node, &fixHref, &fixText, &choice, &wfv, &agent, &answered, &id); err != nil {
 			return nil, err
 		}
 		if tg != nil {
@@ -210,9 +210,6 @@ func (w *W) boardData(r *http.Request, u *core.User, p *projectRow, scope string
 			why := detail
 			if naive.On("plant_chip_lie") { // soak plant: the reason on the card names no cause
 				why = "blocked"
-			}
-			if wip {
-				why = fmt.Sprintf("%s blocked, holds the %s slot. %s", key, stageName[stage], detail)
 			}
 			c.Chips = append(c.Chips, chip{Icon: core.Status("blocked", 12), Text: why, Class: "bad", Title: tag + ": " + detail})
 			nBlocked++
@@ -361,8 +358,25 @@ func (w *W) boardPage(wr http.ResponseWriter, r *http.Request, u *core.User) {
 		return
 	}
 	crumbs := []core.Crumb{{Label: "Board", Href: "/board"}, {HTML: template.HTML(`<button class="row b" id="proj-pick" style="gap:4px" hx-get="/menu/projects" hx-target="#ov-root" hx-swap="innerHTML">` + template.HTMLEscapeString(p.Slug) + string(core.Icon("chevd")) + `</button>`)}}
-	actions := template.HTML(`<span class="badge rounded-pill bg-body-secondary text-body border fw-normal hm" title="Workflow">` + string(core.Icon("flow")) + template.HTMLEscapeString(p.Workflow) + `</span>`)
+	actions, err := w.workflowLink(r, p.Slug)
+	if err != nil {
+		http.Error(wr, err.Error(), 500)
+		return
+	}
 	w.Core.Render(wr, r, u, 200, core.Page{Title: "Board " + p.Slug, Crumbs: crumbs, Actions: actions, BodyClass: "", Body: template.HTML(`<div class="withp board-p">`) + area + template.HTML(`</div>`)})
+}
+
+// workflowLink is the board's way to the workflow its cards run: the project's own copy, which carries the same name as its template.
+func (w *W) workflowLink(r *http.Request, slug string) (template.HTML, error) {
+	h, err := store.ProjectHeadOf(r.Context(), w.DB, slug)
+	if err != nil {
+		return "", err
+	}
+	label := slug + "'s own workflow"
+	if from, _, _ := strings.Cut(h.From, " "); from != "" {
+		label += ", copied from " + from
+	}
+	return template.HTML(`<a class="btn btn-sm btn-outline-secondary" id="board-workflow" href="/workflows/`+template.HTMLEscapeString(url.PathEscape(h.Workflow))+`">`) + core.Icon("flow") + template.HTML(`<span>`+template.HTMLEscapeString(label)+`</span></a>`), nil
 }
 
 // boardMove is the drag: a move command through the engine. The answer is the whole board area, so a refused card jumps back (409 carries the same page with the message).

@@ -69,6 +69,7 @@ type ciLook struct {
 	steps  []judgeStep
 	unseen []contract.Commit
 	clean  bool // this look brought the base branch into the card\'s without a conflict
+	merged map[string]contract.MergeStep
 }
 
 // updateBranch is Branches.Update with its failures sorted: a nil look means it worked.
@@ -180,6 +181,7 @@ func (e *eng) checksTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 		ON CONFLICT (key) DO UPDATE SET status='started', output=NULL, ended_at=NULL WHERE ao.effects.status<>'started'`, key, c.Project, c.ID)
 	head := e.pushedHead(tx, key)
 	slug, cardKey, title := c.Slug, c.key(), c.Title
+	steps := e.judged(tx, c, g, false)
 	c.ask = &call{
 		bound: e.connectorBound(tx, c, 5) + gitTime, // manifest, ci_status, mr_open, ci_status, ci_log
 		do: func(ctx context.Context) (any, error) {
@@ -190,7 +192,11 @@ func (e *eng) checksTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 			if !code {
 				return ciLook{kind: lookOn}, nil
 			}
-			return e.lookCI(ctx, slug, cardKey, title, head, nil), nil
+			l := e.lookCI(ctx, slug, cardKey, title, head, nil)
+			if (l.kind == lookOn || l.kind == lookGreen) && l.head != "" {
+				l.merged = e.mergedSince(ctx, slug, l.head, steps)
+			}
+			return l, nil
 		},
 		apply: func(x Tx, c *card, res any, err error) error {
 			if err != nil {
@@ -200,6 +206,7 @@ func (e *eng) checksTick(tx Tx, c *card, g *graph.Graph, n *graph.Node) error {
 			e.broughtUp(x, c, l.head, l.base, l.moved, l.clean)
 			switch l.kind {
 			case lookOn, lookMerged, lookGreen:
+				e.noteMergeOnly(x, c, g, l.head, l.merged)
 				if l.kind == lookGreen {
 					e.greenEvidence(x, c, l.ci, l.ci.URL)
 				}

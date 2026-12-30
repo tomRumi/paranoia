@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,9 +53,9 @@ var All = []Invariant{
 		"design 4.4 'Real-review rule'; fresh-eyes attack 1 of the engine gate", approvalHasEvidence},
 	{"inbox-iff-gate-waits", "An approval item is open exactly while its card waits at that owner gate; a failure item or an engine question is open only while the card is blocked; a Decision item only while its Decision waits, and every waiting Decision on a card has one; an agent's question is open only while its card runs or waits for the answer, and a card that waits for the answer has one.",
 		"backlog 'Engine gate' 1; design 4.4 step 5, 4.9, 5.5; slices/1-state.md fix list 2; migration 0008", inboxIffGateWaits},
-	{"run-has-position", "A live run belongs to a card whose position allows it: at that agent node (or agent gate), starting or running. A starting or running card has exactly its live run.",
+	{"run-has-position", "A live run belongs to a card whose position allows it: at that agent node (or agent gate), starting or running. A starting or running card has exactly its live run. On a Checks step the live runs are its checks', one each, and a running card there may have none (a check waits for an answer or a start).",
 		"backlog 'Engine gate' 1 (no run without a card position that allows it); design 4.3", runHasPosition},
-	{"one-running-step", "At most one live (starting or running) run per card.", "backlog 'Engine gate' 1 (one running step per card)", oneRunningStep},
+	{"one-running-step", "At most one live (starting or running) run per card, but for the checks of the Checks step a card is at: one each.", "backlog 'Engine gate' 1 (one running step per card)", oneRunningStep},
 	{"history-records-moves", "Every placement, every applied command, every gate outcome and every arrival in Done has its history row; a card has at most one re-run row per changed image.",
 		"backlog 'Engine gate' 1 (history records every move); design 4.9 (history on every command)", historyRecordsMoves},
 	{"only-permitted-moves", "Every recorded hand move is in the role's moves table, Blocked is left only to the stage it came from or Backlog, and no move forward leaves a stage whose exit gates had no approval (nor reaches Done past an unapproved gate).",
@@ -63,8 +64,8 @@ var All = []Invariant{
 		"design 4.1 G1 (counter committed before the work, cap 3), 4.4 step 7 (rounds)", attemptsAndLease},
 	{"slots-match-runs", "A slot is held exactly by a live run; the live runs of the project and of the box never exceed their limits.",
 		"design 4.7 (a slot is a live runs row, held only while a container exists; limits read at each try)", slotsMatchRuns},
-	{"wip-holders", "WIP is held only by cards in a WIP stage (or about to release it), never more than the project's limit; a card inside a WIP stage past the stage node holds it.",
-		"design 4.7 (WIP; a Blocked card keeps its place; released leaving the group)", wipHolders},
+	{"wip-holders", "WIP is held only by cards in a WIP stage (or about to release it), never more than the project's limit; a card that waits for a person holds none, and a card worked on inside a WIP stage past the stage node holds one.",
+		"design 4.7 (WIP; PAR-320: a card that waits for a person is set aside; released leaving the group)", wipHolders},
 	{"run-numbering", "Runs of one position are numbered 1..n without gaps or repeats; a run's key and attempt agree; runs, decisions and commands never name a placement the card has not had.",
 		"design 4.5, 4.6 (keys from coordinates), 4.9 (placement)", runNumbering},
 	{"runs-tidy", "A finished run has an end time and no slot, a live run has no end time, a running run has a start time.", "design 4.5 (collect writes outcome and releases the slot in one transaction)", runsTidy},
@@ -73,6 +74,8 @@ var All = []Invariant{
 		"design 4.4 ('every gate outcome is a Decision row'), 4.9 (engine Decisions in the MVP)", decisionsSane},
 	{"run-env-is-the-projects", "A card's run ran on a version of its own project's env, or of a retired env (a run from before the project owned one); never on another project's env or the template.",
 		"design fn-projenv 4 (startRun resolves the project's env; a running card keeps its run's version)", runEnvIsTheProjects},
+	{"places-wait-one-way", "A card that waits for another one that changes the same place was not let through and has not written in its placement (only such a card is waited for), and no two waiting cards name each other.",
+		"PAR-298, PAR-317 (owner words: parked and not block the workflow; two cards never wait for each other)", placesWaitOneWay},
 }
 
 // Check runs every invariant in one read-only transaction (a single snapshot, so a running engine cannot show the checker half of a transition).
@@ -124,6 +127,8 @@ type cardRow struct {
 	Placement, Attempts    int
 	Lease                  bool
 	WipHeld                bool
+	WipBack                bool // gave its place back to wait for a person, and goes first for the next (PAR-320)
+	PlacesWait             bool // waits for another card that changes the same place (PAR-298)
 	Tag, BlockedFrom       string
 	DoneAt                 bool
 	Rounds                 map[string]int
@@ -136,7 +141,8 @@ func loadCards(ctx context.Context, tx pgx.Tx) ([]cardRow, error) {
 	rows, err := tx.Query(ctx, `SELECT c.id, c.project_id, coalesce(c.workflow_version_id,0), p.prefix||'-'||c.no, c.uid::text, c.stage_key, c.state, c.state_detail, coalesce(c.engine_node,''),
 		c.placement_seq, c.attempts, c.claimed_until IS NOT NULL, c.wip_held, coalesce(c.blocked_tag,''), coalesce(c.blocked_from_stage,''), c.done_at IS NOT NULL, c.rounds::text, coalesce(p.review_rounds,0), p.wip_limit,
 		(SELECT count(*) FROM ao.decisions d WHERE d.card_id=c.id AND d.status='waiting'),
-		(SELECT count(*) FROM ao.card_criteria k WHERE k.card=c.id AND k.passed IS NOT TRUE), (SELECT count(*) FROM ao.card_criteria k WHERE k.card=c.id)
+		(SELECT count(*) FROM ao.card_criteria k WHERE k.card=c.id AND k.passed IS NOT TRUE), (SELECT count(*) FROM ao.card_criteria k WHERE k.card=c.id),
+		c.state='ready' AND coalesce(c.places ? 'waiting' AND (c.places->>'placement')::int = c.placement_seq, false), c.wip_back
 		FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id ORDER BY c.id`)
 	if err != nil {
 		return nil, err
@@ -146,7 +152,7 @@ func loadCards(ctx context.Context, tx pgx.Tx) ([]cardRow, error) {
 	for rows.Next() {
 		var c cardRow
 		var rj string
-		if err := rows.Scan(&c.ID, &c.Project, &c.WFV, &c.Key, &c.UID, &c.Stage, &c.State, &c.Detail, &c.Node, &c.Placement, &c.Attempts, &c.Lease, &c.WipHeld, &c.Tag, &c.BlockedFrom, &c.DoneAt, &rj, &c.RoundsMax, &c.WipLimit, &c.OpenDecisions, &c.CriteriaOpen, &c.Criteria); err != nil {
+		if err := rows.Scan(&c.ID, &c.Project, &c.WFV, &c.Key, &c.UID, &c.Stage, &c.State, &c.Detail, &c.Node, &c.Placement, &c.Attempts, &c.Lease, &c.WipHeld, &c.Tag, &c.BlockedFrom, &c.DoneAt, &rj, &c.RoundsMax, &c.WipLimit, &c.OpenDecisions, &c.CriteriaOpen, &c.Criteria, &c.PlacesWait, &c.WipBack); err != nil {
 			return nil, err
 		}
 		c.Rounds = parseRounds(rj)
@@ -199,12 +205,16 @@ func statesAt(n gnode) map[string]bool {
 		}
 		return map[string]bool{"ready": true, "waiting_wip": true, "blocked": true}
 	case "agent":
-		return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_research": true, "waiting_owner": true, "blocked": true}
+		return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_wip": true, "waiting_research": true, "waiting_owner": true, "blocked": true}
 	case "gate":
 		if n.Cfg.Gate == "agent" { // an agent gate whose approver escalates becomes an owner gate (design 4.4 step 4): it may wait for the owner
-			return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_gate": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_research": true, "waiting_owner": true, "blocked": true}
+			return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_gate": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_wip": true, "waiting_research": true, "waiting_owner": true, "blocked": true}
 		}
-		return map[string]bool{"ready": true, "waiting_gate": true, "blocked": true}
+		return map[string]bool{"ready": true, "waiting_gate": true, "waiting_wip": true, "blocked": true}
+	case "checks":
+		return map[string]bool{"ready": true, "starting": true, "running": true, "waiting_gate": true, "waiting_slot": true, "waiting_infra": true, "waiting_provider": true, "waiting_wip": true, "waiting_research": true, "waiting_owner": true, "blocked": true}
+	case "condition", "connector": // in a stage with a limit they take the place back before they work
+		return map[string]bool{"ready": true, "waiting_wip": true, "blocked": true}
 	}
 	return map[string]bool{"ready": true, "blocked": true}
 }
@@ -404,7 +414,7 @@ func inboxIffGateWaits(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation,
 		   OR (i.kind='failure' AND c.state<>'blocked')
 		   OR (i.kind='decision' AND c.state<>'blocked' AND EXISTS (SELECT 1 FROM ao.decisions d WHERE d.id=i.decision_id AND d.kind='engine'))
 		   OR (i.kind='decision' AND NOT EXISTS (SELECT 1 FROM ao.decisions d WHERE d.id=i.decision_id AND d.status='waiting'))
-		   OR (i.kind='question' AND c.state NOT IN ('starting','running','waiting_owner')))`)
+		   OR (i.kind='question' AND c.state NOT IN ('starting','running','waiting_owner','waiting_wip')))`)
 	if err != nil {
 		return nil, err
 	}
@@ -486,6 +496,13 @@ func runHasPosition(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation, er
 		}
 		n := g.nodes[c.Node]
 		switch {
+		case n.Type == "checks":
+			switch {
+			case !g.checkOf(c.Node, l.Node) || l.Kind != "step":
+				out = append(out, c.v("run-has-position", "live run R-%d (%s of node %s) is no check of the step %s", l.ID, l.Kind, l.Node, c.Node))
+			case l.Status == "running" && c.State != "running", l.Status == "starting" && c.State != "starting" && c.State != "running":
+				out = append(out, c.v("run-has-position", "run R-%d is %s but the card is %s", l.ID, l.Status, c.State))
+			}
 		case l.Node != c.Node:
 			out = append(out, c.v("run-has-position", "live run R-%d is for node %s, the card is at %q", l.ID, l.Node, c.Node))
 		case n.Type != "agent" && !(n.Type == "gate" && n.Cfg.Gate == "agent"):
@@ -502,7 +519,16 @@ func runHasPosition(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation, er
 		}
 	}
 	for _, c := range cards {
-		if c.State == "running" || c.State == "starting" {
+		onChecks := false
+		if g, ok, err := graphOf(ctx, tx, gs, c); err != nil {
+			return nil, err
+		} else if ok {
+			onChecks = g.nodes[c.Node].Type == "checks"
+		}
+		if onChecks && c.State == "starting" && !slices.ContainsFunc(perCard[c.ID], func(l live) bool { return l.Status == "starting" }) {
+			out = append(out, c.v("run-has-position", "card is starting with no starting run"))
+		}
+		if !onChecks && (c.State == "running" || c.State == "starting") {
 			n := 0
 			for _, l := range perCard[c.ID] {
 				if l.Status == c.State {
@@ -519,7 +545,9 @@ func runHasPosition(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation, er
 
 func oneRunningStep(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation, error) {
 	rows, err := tx.Query(ctx, `SELECT p.prefix||'-'||c.no, count(*) FROM ao.runs r JOIN ao.cards c ON c.id=r.card_id JOIN ao.projects p ON p.id=c.project_id
-		WHERE r.status IN ('starting','running') GROUP BY 1 HAVING count(*) > 1`)
+		LEFT JOIN ao.workflow_versions v ON v.id=c.workflow_version_id
+		WHERE r.status IN ('starting','running') GROUP BY 1, c.engine_node, v.graph HAVING count(*) > 1 AND NOT (count(*) = count(DISTINCT r.node_id)
+			AND coalesce(v.graph->'nodes' @> jsonb_build_array(jsonb_build_object('id', c.engine_node, 'type', 'checks')), false))`)
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +813,15 @@ func wipHolders(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violation, error)
 		if c.State == "waiting_wip" && c.WipHeld {
 			out = append(out, c.v("wip-holders", "waits for WIP and holds it"))
 		}
-		if c.State != "idle" && c.State != "done" && c.State != "waiting_wip" && g.wipStage(c.Stage) && has && !atStageNode && !c.WipHeld {
+		parked := c.State == "waiting_gate" || c.State == "waiting_owner" || c.State == "blocked"
+		if c.WipHeld && parked {
+			out = append(out, c.v("wip-holders", "waits for a person (%s) and holds WIP", c.State))
+		}
+		if c.WipBack && (c.WipHeld || c.State == "idle" || c.State == "done" || c.State != "blocked" && !g.wipStage(c.Stage) && !atStageNode) {
+			out = append(out, c.v("wip-holders", "is kept first for a WIP place it cannot need (%s in %q, wip_held=%v)", c.State, c.Stage, c.WipHeld))
+		}
+		// a ready card may be on its way to take one (answered, approved, unblocked)
+		if c.State != "idle" && c.State != "done" && c.State != "waiting_wip" && c.State != "ready" && !parked && g.wipStage(c.Stage) && has && !atStageNode && !c.WipHeld && !c.PlacesWait {
 			out = append(out, c.v("wip-holders", "is %s at %s inside the WIP stage %q without holding WIP", c.State, c.Node, c.Stage))
 		}
 	}
@@ -1013,7 +1049,7 @@ func gateDecisionsAllowed(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violati
 			out = append(out, c.v("gate-decisions-allowed", "decision D-%d at %s: "+f, append([]any{d.id, d.node}, a...)...))
 		}
 		gn, has := g.nodes[d.node]
-		if !ok || !has || gn.Type != "gate" {
+		if !ok || !has || gn.Type != "gate" && gn.Type != "checks" {
 			bad("names a gate the card's pinned graph does not have")
 			continue
 		}
@@ -1027,6 +1063,29 @@ func gateDecisionsAllowed(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violati
 		}
 		if d.chosen != "approve" && d.chosen != "send_back" {
 			bad("chose %q, which is not approve or send_back", d.chosen)
+			continue
+		}
+		if gn.Type == "checks" {
+			if byOwner { // a check escalated
+				continue
+			}
+			passed, faulted, open := 0, 0, 0
+			for _, e := range g.edges {
+				if e.From != d.node || e.Kind != "policy" {
+					continue
+				}
+				switch vs := verdicts[fmt.Sprintf("%d|%d|%s", d.card, d.placement, e.To)] + " "; {
+				case strings.Contains(vs, " send_back "), strings.Contains(vs, " bug "), strings.Contains(vs, " fail "):
+					faulted++
+				case strings.Contains(vs, " approve "), strings.Contains(vs, " pass "):
+					passed++
+				case vs != " ":
+					open++
+				}
+			}
+			if !byEngine || d.chosen == "approve" && (passed == 0 || open > 0) || d.chosen == "send_back" && faulted == 0 {
+				bad("the Checks step was %s with %d checks passed, %d faults, %d without either (by the engine: %v)", d.chosen, passed, faulted, open, byEngine)
+			}
 			continue
 		}
 		switch gn.Cfg.Gate {
@@ -1185,6 +1244,30 @@ func runEnvIsTheProjects(ctx context.Context, tx pgx.Tx, gs *Graphs) ([]Violatio
 		var key, run, env, kind string
 		rows.Scan(&key, &run, &env, &kind)
 		out = append(out, Violation{"run-env-is-the-projects", key, fmt.Sprintf("run %s ran on the env %s (%s), which is not its project's", run, env, kind)})
+	}
+	return out, rows.Err()
+}
+
+func placesWaitOneWay(ctx context.Context, tx pgx.Tx, _ *Graphs) ([]Violation, error) {
+	rows, err := tx.Query(ctx, `WITH w AS (SELECT c.id, p.prefix||'-'||c.no AS key, c.places, 'card:'||c.uid||':p'||c.placement_seq||':' AS runs
+			FROM ao.cards c JOIN ao.projects p ON p.id=c.project_id
+			WHERE c.state='ready' AND c.places ? 'waiting' AND (c.places->>'placement')::int = c.placement_seq),
+		names AS (SELECT w.key, x->>'Card' AS other FROM w, jsonb_array_elements(w.places->'waiting') x)
+		SELECT key, 'waits for a card and is let through or has written itself' FROM w
+			WHERE places ? 'passed' OR EXISTS (SELECT 1 FROM ao.runs r WHERE r.card_id=w.id AND r.mode='rw' AND starts_with(r.run_key, w.runs))
+		UNION SELECT a.key, 'waits for ' || a.other || ', which waits for it' FROM names a JOIN names b ON b.key=a.other AND b.other=a.key
+		ORDER BY 1, 2`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Violation
+	for rows.Next() {
+		var key, detail string
+		if err := rows.Scan(&key, &detail); err != nil {
+			return nil, err
+		}
+		out = append(out, Violation{"places-wait-one-way", key, detail})
 	}
 	return out, rows.Err()
 }
